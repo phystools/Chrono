@@ -1,0 +1,44 @@
+# Chrono Studio (GUI & CLI)
+
+**Chrono Studio** (`chrono/studio.py`) is a zero-dependency local web application and command-line utility built purely on Python's standard library (`http.server`, binds strictly to `127.0.0.1`). It helps robotics engineers and newcomers inspect MJCF robots, translate existing RL training pipelines into hardware-tuned Chrono scripts, convert policy checkpoints, and run live Sim2Sim parity checks against MuJoCo.
+
+---
+
+## Launch the Web Studio
+
+```bash
+chrono-studio --port 8765
+# or without entry-point install:
+python -m chrono.studio --port 8765
+```
+
+Open `http://127.0.0.1:8765` in your browser to access all three tabs:
+
+### Tab 1 — MJCF Robot Inspector
+- Parses any MuJoCo `.xml` (including recursive `<include file="..."/>`, `<default class="...">` inheritance, and `<frame>` containers).
+- Reports exact body count (`nb`), coordinates (`nq`), degrees of freedom (`nv`), actuators (`nu`), **Branch-Slot compression ratio**, and compatibility diagnostics (warning if any `mesh` collision proxies should be replaced with primitive shapes).
+- Estimates VRAM footprint and throughput across **NVIDIA Blackwell / Hopper / Ada / Ampere / Turing**, **AMD RDNA2/3/4 & CDNA**, **Apple Silicon M1–M5+**, and **CPU Integrated GPUs (`iGPU Turbo`)**.
+
+### Tab 2 — Pipeline Translator
+- Translates training configurations from **`rsl_rl`**, **`mjlab` / `mujoco-warp`**, **Isaac Lab / Isaac Gym**, or **Gymnasium / SB3** into a standalone, ready-to-run `train_chrono.py` script.
+- Auto-fills optimal `CHRONO_USE_GRAPH`, `CHRONO_PPO_PRECISION`, `CHRONO_PPO_ACTIVATION`, `CHRONO_IGPU_MODE`, `CHRONO_PHYS_TILE`, and `CHRONO_PPO_MICRO_MB` launch commands for both Linux/macOS bash and Windows PowerShell.
+
+### Tab 3 — Checkpoint Converter & Sim2Sim Parity
+- **Inspect `.pt`:** Reads `rsl_rl`, Isaac Lab, or Chrono checkpoints and displays actor/critic MLP dimensions and observation normalizer sample counts.
+- **Convert / Export:** Remaps legacy key prefixes (`actor.0.weight` ↔ `mlp.0.weight`) or exports a **self-contained fused ONNX / TorchScript** inference graph that bakes running observation normalization (`(x - mean) / (std + 1e-2)`) directly ahead of the 4-layer Actor MLP for C++ / real-robot deployment.
+- **Live Sim2Sim Parity Check:** Runs a side-by-side 50-step open-loop trajectory comparison between `ChronoPhysics` and standard `mujoco.mj_step` and reports millimeter root position and radian joint-angle errors.
+
+---
+
+## Headless CLI Reference
+
+```bash
+# Inspect any MuJoCo MJCF robot XML
+chrono-studio --inspect path/to/robot.xml
+
+# Export a trained Chrono / rsl_rl .pt checkpoint to fused ONNX (or TorchScript fallback)
+chrono-studio --export-onnx checkpoints/model_100.pt exported_policy.onnx
+
+# Run a live 50-step Chrono <-> MuJoCo Sim2Sim parity verification
+chrono-studio --sim2sim path/to/robot.xml --steps 50 --decimation 5
+```

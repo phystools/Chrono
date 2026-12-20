@@ -1,0 +1,59 @@
+# Benchmarks & Hardware Roofline Analysis
+
+Every benchmark reported below is measured with **CUDA Graphs enabled** and **overflow device-printf warnings disabled (`warn_overflow=0`)** on `mujoco-warp 4.1.0` so neither host launch overhead nor console logging throttles the baseline.
+
+---
+
+## 1. Chrono v1.0 vs. `mujoco-warp 4.1.0`
+
+![Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0](figures/chart7_chrono_vs_mujoco_warp.png)
+
+### Raw Physics Scaling (`decimation=5`, `dt=0.004 s`)
+
+| Robot Benchmark | GPU Silicon | Batch `B` | `mujoco-warp 4.1.0` (Graph ON) | **Chrono v1.0** | **Speedup** | Chrono Substeps/s |
+|---|---|---:|---:|---:|---:|---:|
+| **78-Body / 79-DoF Humanoid + Dual Hands** (21 contacts/env) | `1× Tesla T4` (70W) | `128` | `7,624` | **`30,590`** | `4.01×` | `152,949 / s` |
+| **78-Body / 79-DoF Humanoid + Dual Hands** | `1× Tesla T4` (70W) | `512` | `14,251` | **`131,873`** | `9.25×` | `659,365 / s` |
+| **78-Body / 79-DoF Humanoid + Dual Hands** | `1× Tesla T4` (70W) | `1,024` | `14,964` | **`204,706`** | `13.68×` | `1.02M / s` |
+| **78-Body / 79-DoF Humanoid + Dual Hands** | `1× Tesla T4` (70W) | `2,048` | `15,429` *(peak)* | **`306,743`** | `19.88×` | `1.53M / s` |
+| **78-Body / 79-DoF Humanoid + Dual Hands** | `1× Tesla T4` (70W) | `4,096` | `15,419` | **`386,121`** | `25.04×` | `1.93M / s` |
+| **78-Body / 79-DoF Humanoid + Dual Hands** | `1× Tesla T4` (70W) | `8,192` | *(saturates @ 15.4K)* | **`414,802`** | **`26.88×`** | **`2.07M / s`** |
+| **13-Body / 18-DoF Quadruped** (4 contacts/env) | `1× Tesla T4` (70W) | `8,192` | `550,717` | **`2,471,780`** *(2.72M SDK)* | **`4.49×`** *(4.94×)* | **`12.36M–13.61M / s`** |
+| **78-Body / 79-DoF Humanoid + Dual Hands** | `1× H100 80GB` | `4,096` / `65,536` | `82,114` *(89.7K @ B=8K)* | **`807,996`** *(4.81M @ B=64K)* | **`9.84×`** *(53.6× peak)* | **`24.05M / s`** |
+
+### End-to-End Humanoid RL Training (`T=24`, 5 Epochs × 4 Minibatches, `[512, 256, 128]` MLP)
+
+| Stack | Silicon | Batch `B` | Throughput (`env-steps/s`) | Speedup vs. `1× H100` `mujoco-warp` | Time for `100M` Steps |
+|---|---|---:|---:|---:|---:|
+| MuJoCo 4.1 CPU C++20 Pool (16t) | Ryzen 9 6900HS | `64` | `4,853` | `0.17×` | `5.7 hr` |
+| Standard `mujoco-warp 4.1.0 + rsl_rl` | `1× H100 80GB` | `4,096` | `28,627` | `1.0×` (Base) | `58.2 min` |
+| **Chrono v1.0** (`iGPU_TURBO`, `256.4 MiB`) | `1× Tesla T4` | `1,024` | **`93,119`** (`95,075` peak) | `3.3×` | `17.9 min` |
+| **Chrono v1.0** (Laptop ROCm, 80W) | `1× AMD RX 6800S` | `4,096` | **`201,553`** | **`7.0×`** | `8.3 min` |
+| **Chrono v1.0** (`RELU_BIAS` cuBLASLt) | `1× Tesla T4` (70W) | `8,192` | **`252,452`** (`ppo=309ms`, `15.7 TF/s`) | **`8.8×`** | `6.6 min` |
+| **Chrono v1.0** (Default BF16) | `1× H100 80GB` | `65,536` | **`2,799,436`** | **`97.8×`** | **`35.7 s`** |
+| **Chrono v1.0** (Native FP8) | `1× H100 80GB` | `65,536` | **`2,905,617`** | **`101.5×`** | **`34.4 s`** |
+| **Chrono v1.0 DDP** (Native FP8, `94–96%` eff.) | `4× H100 80GB` | `262,144` | **`10,935,090`** | **`382.0×`** | **`9.1 s`** |
+
+---
+
+## 2. Hardware Roofline & Occupancy-vs-L2 Duality
+
+![Chrono v1.0 Hardware Roofline & Tesla T4 Occupancy Sweeps](figures/chart6_chrono_roofline_analysis.png)
+
+### Occupancy-vs-L2 Tile Sweep on Tesla T4 (`40` SMs, `4 MB` L2, `B=8,192`)
+
+| Configuration | Active Blocks / SM | Physics (`ms`) | PPO (`ms`) | Throughput (`env-steps/s`) | Total VRAM (`MiB`) |
+|---|---:|---:|---:|---:|---:|
+| `phys_tile=1024` | `0.4` | `1,244.2` | `367.3` | `115,411` | `1,404.9` |
+| `phys_tile=2048` | `0.8` | `731.3` | `367.3` | `164,508` | `1,404.9` |
+| `phys_tile=4096` | `1.6` | `484.1` | `367.3` | `208,742` | `1,404.9` |
+| `phys_tile=8192` | `3.2` | `384.0` | `367.3` | `232,813` | `1,404.9` |
+| **Chrono v1.0 Auto-Tune (ELU)** | **`3.2`** | **`359.0`** | **`367.3`** (`13.2 TF/s`) | **`251,851`** (`262K` peak) | **`1,404.9`** |
+| **Chrono v1.0 `RELU_BIAS` (cuBLASLt)** | **`3.2`** | `417.3` | **`309.0`** (**`15.7 TF/s`**) | **`252,452`** | `1,404.9` |
+| **Chrono v1.0 `iGPU_TURBO` (`B=2048`)** | `0.8` | — | — | **`132,337`** | **`406.7`** |
+| **Chrono v1.0 `iGPU_TURBO` (`B=1024`)** | `0.4` | — | — | **`93,119`** | **`256.4`** |
+
+!!! tip "Reproduce on Your GPU"
+    ```bash
+    python benchmarks/run_roofline_suite.py --backend auto --out benchmarks/roofline_out.json
+    ```

@@ -2,6 +2,7 @@
 
 **Hardware-Roofline Multi-Vendor GPU Articulated Physics Simulator & Standalone RL SDK**
 
+[![Docs: Material](https://img.shields.io/badge/Docs-phystools.github.io%2FChrono-3f51b5.svg)](https://phystools.github.io/Chrono/)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 [![Backends: CUDA | ROCm | Metal](https://img.shields.io/badge/Backends-CUDA%20%7C%20ROCm%20%7C%20Apple%20Metal-10b981.svg)](#multi-vendor-hardware-matrix)
 [![MuJoCo Compatible](https://img.shields.io/badge/MuJoCo-4.1%20MJCF%20Compatible-6366f1.svg)](#quickstart)
@@ -120,6 +121,8 @@ python benchmarks/run_roofline_suite.py --backend auto  # Reproducible roofline 
 ---
 
 ## Documentation
+
+Full searchable documentation (Material Design): **[https://phystools.github.io/Chrono/](https://phystools.github.io/Chrono/)**
 
 Chrono ships with tailored documentation for three audiences:
 

@@ -28,7 +28,7 @@ Chrono eliminates the Python/PyTorch/simulator boundary by running physics, envi
 
 ## 2. Per-GPU Microarchitectural Optimization Matrix
 
-`gpu_sim::query_arch_tuning(profile, l2_bytes)` in [gpu_runtime.hpp](../chrono/native/gpu_runtime.hpp) automatically detects silicon family and hardware L2 cache size:
+`gpu_sim::query_arch_tuning(profile, l2_bytes)` in [gpu_runtime.hpp](https://github.com/phystools/Chrono/blob/main/chrono/native/gpu_runtime.hpp) automatically detects silicon family and hardware L2 cache size:
 
 | Target Silicon | Arch / ISA | L2 / Cache | Auto `phys_tile` | Auto `ppo_micro_mb` | Recommended Precision | Notes |
 |---|---|---:|---:|---:|---|---|
