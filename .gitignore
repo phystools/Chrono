@@ -9,6 +9,7 @@ node_modules/
 .astro/
 .pytest_cache/
 .venv/
+.lake/
 
 # Compiled native binaries & GPU modules (built per target GPU)
 *.so

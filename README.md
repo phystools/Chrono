@@ -18,7 +18,8 @@
 [![Docs: Starlight](https://img.shields.io/badge/Docs-phystools.github.io%2FChrono-4f46e5.svg)](https://phystools.github.io/Chrono/)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 [![Backends: CUDA | ROCm | Metal](https://img.shields.io/badge/Backends-CUDA%20%7C%20ROCm%20%7C%20Apple%20Metal-10b981.svg)](#multi-vendor-hardware-matrix)
-[![MuJoCo Compatible](https://img.shields.io/badge/MuJoCo-4.1%20MJCF%20Compatible-6366f1.svg)](#quickstart)
+[![Lean 4 Proofs: 29 Verified](https://img.shields.io/badge/Lean%204%20Proofs-29%20Verified%20(0%20sorry)-6366f1.svg)](proofs/lean4/)
+[![MuJoCo / URDF / SDF / USD](https://img.shields.io/badge/Formats-MJCF%20%7C%20URDF%20%7C%20SDF%20%7C%20USD-0ea5e9.svg)](#dual-fidelity-physics-domain-randomization--lean-4-proofs-v20)
 
 **Chrono** is a zero-dependency, single-source GPU rigid-body physics engine and standalone PPO/DDP RL runtime designed from first principles around modern GPU memory hierarchies (L2 residency, Wave32/Warp coalescing, register-resident contact solvers, and lossless kinematic state compression). It runs **drop-in MuJoCo MJCF models** across **NVIDIA CUDA (`sm_75..sm_120`)**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, and AMD iGPUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** — scaling from **256 MiB CPU integrated GPUs** to **multi-node H100/Blackwell clusters**.
 
@@ -61,6 +62,23 @@
 | **Chrono v1.0** (Default BF16) | `1× H100 80GB` | `65,536` | **`2,799,436`** | **`97.8×`** | **`35.7 s`** |
 | **Chrono v1.0** (Native FP8) | `1× H100 80GB` | `65,536` | **`2,905,617`** | **`101.5×`** | **`34.4 s`** |
 | **Chrono v1.0 DDP** (Native FP8) | `4× H100 80GB` | `262,144` | **`10,935,090`** | **`382.0×`** | **`9.1 s`** |
+
+---
+
+## Dual-Fidelity Physics, Domain Randomization & Lean 4 Proofs (v2.0)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/chart8_chrono_v2_light_vs_accurate_dark.png">
+  <img alt="Chrono v2.0 --light vs --accurate Throughput & Verified Physics Fidelity" src="docs/figures/chart8_chrono_v2_light_vs_accurate.png">
+</picture>
+
+- **`--light` vs. `--accurate` Modes (`chrono/physics_config.py`):** Toggle between maximum roofline speed (`--light`) and ultra-realistic real-world physics (`--accurate`) at **>95% of `--light` throughput** (`0 bytes` register spills across `sm_75..sm_120`):
+  - **Contacts & Friction:** Smooth $C^1$ Stribeck static-to-kinetic stick-slip friction, non-adhesive Hunt–Crossley viscoelastic damping, and discrete-time contractive 3D torsional spin + rolling resistance contact couples.
+  - **Electromechanical Motors:** Back-EMF torque–speed ceiling ($\omega_{\max}$), thermal derating ($s_T \in [0, 1]$), gearbox backlash deadzone, and smooth Coulomb + viscous joint friction.
+  - **ISA Atmosphere & Aerodynamics:** Defaults to **sea-level ground (`elevation = 0 m`, `ρ = 1.225 kg/m³`, zero wind `[0, 0, 0] m/s`)**; configurable elevation and 3D wind fields (`--elevation`, `--wind`).
+- **Built-In GPU-Native Domain Randomization (`ChronoDR`):** Zero-recompilation per-env GPU randomization of mass, friction, stiffness, PD gains, motor strength, gravity, air density, Ornstein–Uhlenbeck wind gusts, encoder offsets, control latency ring buffers, and sensor noise with curriculum strength ramping (`0.0 → 1.0`).
+- **Multi-Format Loaders & Real Motor Characterization (`chrono/characterization.py`):** Native ingestion of **MuJoCo MJCF (`.xml`)**, **URDF (`.urdf`)**, **Gazebo SDF (`.sdf`)**, and **OpenUSD (`.usda`)**, built-in hardware presets (Unitree, Dynamixel, ODrive, MIT QDD), and real-world bench CSV Sys-ID (`chrono-studio --fit-motor-data bench.csv`).
+- **Machine-Checked Lean 4 Formal Proofs ([`proofs/lean4/`](proofs/lean4/)):** **29 zero-`sorry`, zero-dependency Lean 4 theorems** (CI-gated via `lake build`) verifying `condim=3/6` friction cones, Stribeck bounds, 3D rotational couple passivity & discrete contractivity, Hunt–Crossley non-adhesion, Delassus QP strict positive-definiteness, ISA ground-level atmosphere & drag passivity, motor torque/back-EMF/backlash bounds, and `bv_decide` lossless 32-bit GPU contact packing.
 
 ---
 
@@ -129,19 +147,22 @@ chrono-studio --port 8765
 ### 4. Verify & Benchmark
 
 ```bash
-python tests/audit_kernels.py                           # Static 72/72 CUDA/ROCm/Metal ABI & hygiene check
-python tests/test_chrono_sdk.py --backend auto          # Live GPU physics parity, PPO & DDP verification
-python examples/01_quadruped_parity.py --backend auto   # 50-step MuJoCo parity demo
-python examples/02_standalone_ppo.py --backend auto     # Standalone GPU PPO convergence demo
-python examples/03_igpu_turbo_demo.py --backend auto    # Low-memory iGPU Turbo Mode demo
-python benchmarks/run_roofline_suite.py --backend auto  # Reproducible roofline benchmark
+python tests/audit_kernels.py                                           # Static 72/72 CUDA/ROCm/Metal ABI, struct lockstep & LF check
+python tests/test_chrono_v2_features.py --gpu --backend auto            # Live GPU --light/--accurate, ChronoDR, URDF/SDF/USD, Sys-ID & Lean 4
+python tests/test_chrono_sdk.py --backend auto                          # Live GPU MuJoCo parity, PPO & DDP verification
+cd proofs/lean4 && lake build                                           # Build & verify all 29 zero-sorry Lean 4 physics proofs
+python examples/01_quadruped_parity.py --backend auto                   # 50-step MuJoCo parity demo
+python examples/02_standalone_ppo.py --backend auto                     # Standalone GPU PPO convergence demo
+python examples/03_igpu_turbo_demo.py --backend auto                    # Low-memory iGPU Turbo Mode demo
+python examples/04_v2_accurate_dr_and_characterization.py --accurate    # v2.0 URDF + Motor Sys-ID + --accurate + ChronoDR demo
+python benchmarks/run_roofline_suite.py --accurate --backend auto       # Reproducible roofline benchmark (--light or --accurate)
 ```
 
 ---
 
 ## Documentation
 
-Full searchable documentation (Material Design): **[https://phystools.github.io/Chrono/](https://phystools.github.io/Chrono/)**
+Full searchable documentation (Astro Starlight): **[https://phystools.github.io/Chrono/](https://phystools.github.io/Chrono/)**
 
 Chrono ships with tailored documentation for three audiences:
 

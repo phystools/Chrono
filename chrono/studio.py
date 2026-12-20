@@ -604,7 +604,7 @@ def main() -> None:
         desired_kl={desired_kl},
         backend="{preset["backend"]}",
     )
-    print(f"[Chrono v1.0] Backend={{sim.backend_name}} | Device={{sim.device_name}} | B={{B}} T={{T}}")
+    print(f"[Chrono v2.0] Backend={{sim.backend_name}} | Device={{sim.device_name}} | B={{B}} T={{T}}")
 
     q0 = mj_model.qpos0.astype(np.float32).copy()
     v0 = np.zeros((hs_model.nv,), dtype=np.float32)
@@ -655,7 +655,7 @@ def main() -> None:
                     f"surr={{m['surr_loss']:+.4f}} | vloss={{m['val_loss']:.4f}} | kl={{m['kl']:.4f}} | lr={{m['lr']:.5f}}"
                 )
             if (it + 1) % 100 == 0:
-                ppo.save_checkpoint(f"logs/hypersim_model_{{it+1}}.pt", iteration=it + 1)
+                ppo.save_checkpoint(f"logs/chrono_model_{{it+1}}.pt", iteration=it + 1)
     finally:
         sim.close()
         ppo.close()
@@ -899,7 +899,7 @@ sim.close()
 '''
 
 
-def run_live_sim2sim_check(xml_path: str, steps: int = 50, decim: int = 5, backend: str = "auto") -> dict[str, Any]:
+def run_live_sim2sim_check(xml_path: str, steps: int = 50, decim: int = 5, backend: str = "auto", physics_config=None) -> dict[str, Any]:
     """Run live Chrono <-> MuJoCo 4.1.0 parity if native libs & mujoco are present, else return script."""
     p = Path(xml_path)
     if not p.is_absolute() and (REPO_ROOT / p).exists():
@@ -913,7 +913,7 @@ def run_live_sim2sim_check(xml_path: str, steps: int = 50, decim: int = 5, backe
         m = mujoco.MjModel.from_xml_path(str(p))
         d = mujoco.MjData(m)
         hm = extract_mujoco_model(m)
-        sim = ChronoPhysics(hm, B=1, backend=backend)
+        sim = ChronoPhysics(hm, B=1, backend=backend, physics_config=physics_config)
         try:
             q0 = m.qpos0.astype(np.float32).copy()
             v0 = np.zeros((m.nv,), dtype=np.float32)
@@ -1401,10 +1401,10 @@ class StudioHandler(http.server.BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Chrono Studio v1.0 (GUI & CLI)")
+    ap = argparse.ArgumentParser(description="Chrono Studio v2.0 (GUI & CLI)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--inspect", type=str, default="", help="CLI: inspect MJCF file and print JSON report")
+    ap.add_argument("--inspect", type=str, default="", help="CLI: inspect MJCF/URDF/SDF/USDA robot file and print JSON report")
     ap.add_argument("--translate", action="store_true", help="CLI: generate translated Chrono pipeline")
     ap.add_argument("--framework", type=str, default="rsl_rl", choices=["rsl_rl", "mjlab", "isaac_lab", "gym"])
     ap.add_argument("--gpu", type=str, default="rtx_pro_6000", choices=list(GPU_PRESETS.keys()))
@@ -1413,10 +1413,43 @@ def main() -> None:
     ap.add_argument("--convert-ckpt", type=str, default="", help="CLI: input .pt checkpoint path")
     ap.add_argument("--to", type=str, default="onnx", choices=["onnx", "rsl_rl", "isaac"])
     ap.add_argument("--sim2sim-check", type=str, default="", help="CLI: run live Sim2Sim parity check on MJCF")
+    ap.add_argument("--fit-motor-data", type=str, default="", help="CLI: fit realistic motor characterization from real bench CSV")
+    from chrono.physics_config import add_physics_mode_args, physics_config_from_args
+    add_physics_mode_args(ap)
     args = ap.parse_args()
+    pcfg = physics_config_from_args(args)
 
+    if args.fit_motor_data:
+        from dataclasses import asdict
+        from chrono.characterization import fit_motor_characterization_from_csv
+        act, diag = fit_motor_characterization_from_csv(args.fit_motor_data)
+        res = {"actuator": asdict(act), "fit_diagnostics": diag, "physics_mode": pcfg.mode}
+        if args.out:
+            Path(args.out).write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(res, indent=2))
+        return
     if args.inspect:
-        print(json.dumps(inspect_mjcf(args.inspect), indent=2))
+        insp_path = Path(args.inspect)
+        if insp_path.suffix.lower() in (".urdf", ".sdf", ".usda", ".usd"):
+            import tempfile
+            from chrono.characterization import sdf_to_mjcf_xml, urdf_to_mjcf_xml, usda_to_mjcf_xml
+            ext = insp_path.suffix.lower()
+            xml_txt = (
+                urdf_to_mjcf_xml(insp_path)
+                if ext == ".urdf"
+                else (sdf_to_mjcf_xml(insp_path) if ext == ".sdf" else usda_to_mjcf_xml(insp_path))
+            )
+            with tempfile.TemporaryDirectory() as td:
+                tmp_xml = Path(td) / f"{insp_path.stem}.xml"
+                tmp_xml.write_text(xml_txt, encoding="utf-8")
+                rep = inspect_mjcf(str(tmp_xml))
+                rep["source_format"] = ext.lstrip(".")
+                rep["physics_mode"] = pcfg.mode
+                print(json.dumps(rep, indent=2))
+                return
+        rep = inspect_mjcf(args.inspect)
+        rep["physics_mode"] = pcfg.mode
+        print(json.dumps(rep, indent=2))
         return
     if args.translate:
         res = generate_translated_pipeline({"framework": args.framework, "gpu": args.gpu, "xml_path": args.xml})
@@ -1431,13 +1464,13 @@ def main() -> None:
         print(json.dumps(convert_checkpoint(args.convert_ckpt, args.to, out_p), indent=2))
         return
     if args.sim2sim_check:
-        print(json.dumps(run_live_sim2sim_check(args.sim2sim_check), indent=2))
+        print(json.dumps(run_live_sim2sim_check(args.sim2sim_check, physics_config=pcfg), indent=2))
         return
 
     url = f"http://127.0.0.1:{args.port}"
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(("127.0.0.1", args.port), StudioHandler) as httpd:
-        print(f"Chrono Studio v6.0 running at {url} (Ctrl+C to stop)", flush=True)
+        print(f"Chrono Studio ({pcfg.mode} mode) running at {url} (Ctrl+C to stop)", flush=True)
         if not args.no_browser:
             threading.Timer(0.6, lambda: webbrowser.open(url)).start()
         try:

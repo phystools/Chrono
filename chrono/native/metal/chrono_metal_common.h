@@ -424,6 +424,23 @@ struct HsModelDev {
     const device int*   body_br_slot;
     int                 n_br_slots;
     int                 _pad_br;
+
+    // Chrono v2.0 --light (0) / --accurate (1) physics mode, ISA atmosphere, Stribeck, viscoelastic & motor tables
+    int                 physics_mode;
+    float               air_density;
+    float               elevation_m;
+    float               wind_vel[3];
+    float               aero_drag_cd;
+    float               stribeck_ratio;
+    float               stribeck_vs;
+    float               contact_restitution;
+    float               contact_rolling_mu;
+    int                 _pad_v2;
+    const device float* body_aero_area;
+    const device float* motor_omega_max;
+    const device float* motor_thermal_scale;
+    const device float* motor_coulomb_fric;
+    const device float* motor_backlash;
 };
 
 struct HsStateDev {
@@ -483,7 +500,58 @@ struct HsStateDev {
     device float* ws_lam;
     device float* dr_finger_scale;
     device float* spg_work;
+
+    // Chrono v2.0 GPU-Native Domain Randomization per-env buffers (all nullable)
+    device float* dr_mass_scale;
+    device float* dr_motor_scale;
+    device float* dr_wind_vel;
+    device float* dr_air_density;
+    device float* dr_gravity_z;
+    device float* dr_joint_offset;
 };
+
+inline float hs_backlash_deadzone_mtl(float theta, float half_gap) {
+    if (half_gap <= 0.0f) return theta;
+    if (theta > half_gap) return theta - half_gap;
+    if (theta < -half_gap) return theta + half_gap;
+    return 0.0f;
+}
+
+inline float hs_motor_envelope_mtl(float tau_peak, float thermal_sc, float omega_max, float qd, float tau_cmd) {
+    float tau_eff = tau_peak * hs_clampf(thermal_sc, 0.0f, 1.0f);
+    if (omega_max <= 0.0f) return hs_clampf(tau_cmd, -tau_eff, tau_eff);
+    float inv_w = 1.0f / omega_max;
+    float hi_pos = fmin(tau_eff, fmax(0.0f, tau_eff * (1.0f - qd * inv_w)));
+    float lo_neg = fmax(-tau_eff, fmin(0.0f, -tau_eff * (1.0f + qd * inv_w)));
+    return hs_clampf(tau_cmd, lo_neg, hi_pos);
+}
+
+inline float hs_stribeck_mu_mtl(float mu_k, float stribeck_ratio, float v_s, float v_slip) {
+    if (stribeck_ratio <= 1.0f || v_s <= 0.0f) return mu_k;
+    float r = v_slip / v_s;
+    return mu_k * (1.0f + (stribeck_ratio - 1.0f) / (1.0f + r * r));
+}
+
+inline float3s hs_rot_contact_couple_mtl(
+    float ln, float c_rot, float mu_s, float mu_r,
+    float3s nw, float3s t1, float3s t2, float3s wb)
+{
+    if (ln <= 0.0f || c_rot <= 0.0f || mu_r <= 0.0f) return {0.0f, 0.0f, 0.0f};
+    float ms = (mu_s > 1e-6f) ? mu_s : mu_r;
+    float wn = v3_dot(wb, nw);
+    float w1 = v3_dot(wb, t1);
+    float w2 = v3_dot(wb, t2);
+    float tn  = -(c_rot * wn);
+    float tr1 = -(c_rot * w1);
+    float tr2 = -(c_rot * w2);
+    float qn = tn / ms, q1 = tr1 / mu_r, q2 = tr2 / mu_r;
+    float e2 = fma(qn, qn, fma(q1, q1, q2 * q2));
+    if (e2 > ln * ln) {
+        float sc = ln * rsqrt(e2);
+        tn *= sc; tr1 *= sc; tr2 *= sc;
+    }
+    return v3_add(v3_mul(nw, tn), v3_add(v3_mul(t1, tr1), v3_mul(t2, tr2)));
+}
 
 struct HsParamBatch {
     device float*       p[9];

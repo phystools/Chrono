@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phystools-chrono"
-version = "1.0.0"
+version = "2.0.0-dev"
 description = "Chrono — Hardware-Roofline Multi-Vendor GPU Physics Simulator & RL SDK (CUDA, ROCm, Apple Metal, CPU iGPUs)"
 readme = "README.md"
 license = "LicenseRef-MITNC-1.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "phystools" }]
-keywords = ["robotics", "physics-simulation", "mujoco", "reinforcement-learning", "gpu", "cuda", "rocm", "metal", "ppo"]
+keywords = ["robotics", "physics-simulation", "mujoco", "reinforcement-learning", "sim2real", "domain-randomization", "lean4", "gpu", "cuda", "rocm", "metal", "ppo"]
 dependencies = [
     "numpy>=1.24",
 ]

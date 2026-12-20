@@ -91,7 +91,7 @@ QUADRUPED_XML = """<mujoco model="chrono_quadruped">
 """
 
 
-def bench_chrono_raw(mj_model, backend: str, batch_sizes: list[int], steps: int = 100, decim: int = 5, pg_iters: int = 16) -> list[dict[str, Any]]:
+def bench_chrono_raw(mj_model, backend: str, batch_sizes: list[int], steps: int = 100, decim: int = 5, pg_iters: int = 16, physics_config=None) -> list[dict[str, Any]]:
     from chrono import ChronoPhysics, extract_mujoco_model
 
     hm = extract_mujoco_model(mj_model)
@@ -100,7 +100,7 @@ def bench_chrono_raw(mj_model, backend: str, batch_sizes: list[int], steps: int 
     u0 = np.zeros((max(hm.nu, 1),), dtype=np.float32)
     out = []
     for B in batch_sizes:
-        sim = ChronoPhysics(hm, B=B, backend=backend)
+        sim = ChronoPhysics(hm, B=B, backend=backend, physics_config=physics_config)
         try:
             sim.set_state(np.broadcast_to(q0, (B, hm.nq)).copy(), np.broadcast_to(v0, (B, hm.nv)).copy(), np.broadcast_to(u0, (B, max(hm.nu, 1))).copy())
             sim.step(10, decimation=decim, pg_iters=pg_iters, sync=True)
@@ -122,16 +122,25 @@ def bench_chrono_raw(mj_model, backend: str, batch_sizes: list[int], steps: int 
 
 
 def main() -> None:
+    from chrono.physics_config import add_physics_mode_args, physics_config_from_args
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", default="auto", choices=["auto", "cuda", "rocm", "metal"])
     ap.add_argument("--batch-sizes", default="128,512,1024,2048,4096,8192")
     ap.add_argument("--out", default="benchmarks/roofline_out.json")
+    add_physics_mode_args(ap)
     args = ap.parse_args()
+    pcfg = physics_config_from_args(args)
 
     import mujoco
     bs = [int(x.strip()) for x in args.batch_sizes.split(",") if x.strip()]
     mj_quad = mujoco.MjModel.from_xml_string(QUADRUPED_XML)
-    res = {"quadruped_13b_18dof": bench_chrono_raw(mj_quad, args.backend, bs)}
+    res = {
+        "physics_mode": pcfg.mode,
+        "air_density": pcfg.atmosphere.air_density,
+        "elevation_m": pcfg.atmosphere.elevation_m,
+        "wind_vel": list(pcfg.atmosphere.wind_vel),
+        "quadruped_13b_18dof": bench_chrono_raw(mj_quad, args.backend, bs, physics_config=pcfg),
+    }
     for r in res["quadruped_13b_18dof"]:
         print(f"Quadruped B={r['B']:5d}: {r['env_sps']:10,.0f} env-steps/s | {r['substep_sps']:11,.0f} substeps/s | {r['device']}")
     out_p = Path(args.out)

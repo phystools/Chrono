@@ -36,12 +36,15 @@ Open `http://127.0.0.1:8765` in your browser to access all three tabs:
 ## Headless CLI Reference
 
 ```bash
-# Inspect any MuJoCo MJCF robot XML
+# Inspect any MuJoCo MJCF (.xml), URDF (.urdf), Gazebo SDF (.sdf), or OpenUSD (.usda) robot
 chrono-studio --inspect path/to/robot.xml
 
 # Export a trained Chrono / rsl_rl .pt checkpoint to fused ONNX (or TorchScript fallback)
 chrono-studio --convert-ckpt checkpoints/model_100.pt --to onnx --out exported_policy.onnx
 
-# Run a live Chrono <-> MuJoCo Sim2Sim parity verification
-chrono-studio --sim2sim-check path/to/robot.xml
+# Run a live Chrono <-> MuJoCo Sim2Sim parity verification (--light or --accurate)
+chrono-studio --sim2sim-check path/to/robot.xml --accurate
+
+# Fit real-world motor characterization (PD, damping, Coulomb friction, back-EMF) from a bench CSV
+chrono-studio --fit-motor-data path/to/motor_bench.csv --out robot_characterization.json
 ```

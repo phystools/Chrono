@@ -170,6 +170,22 @@ $env:CHRONO_IGPU_MODE = "1"; python your_train_script.py
 
 Chrono automatically shrinks tile sizes (`512–1024` envs), caps PPO micro-batches to `1024`, drops FP32 hidden buffers, and keeps the working set inside your iGPU's on-chip L2 cache.
 
+### Choosing `--light` vs. `--accurate` Physics Modes
+
+Chrono includes two built-in physics fidelity modes:
+
+- **`--light` (default):** Maximum roofline throughput for fast early exploration and large-batch training.
+- **`--accurate`:** Adds real-world **Stribeck stick-slip friction**, **non-adhesive Hunt–Crossley viscoelastic compliance**, **3D torsional spin & rolling contact resistance**, **electromechanical motor envelopes** (back-EMF, thermal derating, backlash, dry friction), and **ground-level ISA aerodynamics** (defaults to `0 m` elevation, `1.225 kg/m³` air density, zero wind — customizable with `--elevation` and `--wind`). Every law is formally verified in **Lean 4** (`proofs/lean4/`, `29` zero-`sorry` theorems).
+
+```python
+from chrono import ChronoDR, ChronoPhysics, DRConfig, load_robot_model
+
+# Load MJCF (.xml), URDF (.urdf), Gazebo SDF (.sdf), or OpenUSD (.usda)
+md, _ = load_robot_model("your_robot.urdf")
+sim = ChronoPhysics(md, B=2048, mode="accurate")
+sim.apply_domain_randomization(ChronoDR(DRConfig.sim2real_default(), B=2048, nu=md.nu), strength=0.5)
+```
+
 ---
 
 ## 4. Glossary of Key Terms

@@ -176,6 +176,7 @@ For the absolute hardware ceiling (zero Python loop between physics steps), keep
 1. **Direct PyTorch (`rsl_rl`) Deployment:** Any `.pt` saved by `ChronoPPO.save_checkpoint()` loads directly into standard `rsl_rl` pipelines on MuJoCo 4.1.0 with zero conversion.
 2. **ONNX Export (For C++ / Real-Robot Deployment):** Use **Chrono Studio → Sim2Sim Transfer** tab (or `chrono-studio --convert-ckpt model.pt --to onnx --out out.onnx`) to fuse the running observation normalizer (`(x - mean) / (std + 1e-2)`) and the 4-layer Actor MLP into a single self-contained ONNX / TorchScript graph!
 3. **Multi-GPU Scaling (DDP):** Combine `chrono/ddp.py` (`fedavg_state_dicts` + `chan_merge_normalizers`) across ranks for exact synchronous parameter & `ObsNorm` averaging with zero sample-count drift.
+4. **Dual-Fidelity `--light` / `--accurate`, GPU-Native `ChronoDR` & Lean 4 Proofs:** See **[Accurate Physics, DR & Proofs](/Chrono/guides/v2-physics-and-verification/)** for Stribeck stick-slip friction, Hunt–Crossley compliance, 3D torsional/rolling couples, electromechanical motors, ISA ground-level air drag, URDF/SDF/USDA loaders, bench CSV motor Sys-ID, and all 29 zero-`sorry` Lean 4 theorems.
 
 ---
 

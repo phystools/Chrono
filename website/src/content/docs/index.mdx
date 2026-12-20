@@ -16,8 +16,8 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   </p>
   <div class="chrono-cta-row">
     <a class="chrono-btn chrono-btn--primary" href="/Chrono/guides/beginner/">Get Started &rarr;</a>
+    <a class="chrono-btn" href="/Chrono/guides/v2-physics-and-verification/">v2.0 Accurate Physics &amp; Proofs</a>
     <a class="chrono-btn" href="/Chrono/benchmarks/">Benchmarks</a>
-    <a class="chrono-btn" href="/Chrono/guides/advanced/">Porting Guide</a>
     <a class="chrono-btn" href="/Chrono/guides/studio/">Chrono Studio</a>
   </div>
 </div>
@@ -33,6 +33,12 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   </Card>
   <Card title="Standalone Zero-Copy GPU PPO & DDP" icon="setting">
     Task-agnostic `ChronoPPO` accepting NumPy arrays or zero-copy PyTorch GPU tensors, with `rsl_rl`-compatible `.pt` checkpoints, fused `cuBLASLt RELU_BIAS`, Dynamic Scaled FP8 (`fp8_l0bf16`), and exact `float64` incremental Chan DDP merging.
+  </Card>
+  <Card title="Dual-Fidelity Physics &amp; Lean 4 Proofs" icon="approve-check">
+    Toggle `--light` (roofline speed) or `--accurate` (Stribeck stick-slip, Hunt–Crossley compliance, 3D spin/rolling couples, back-EMF/thermal/backlash motors, sea-level ISA air) — backed by **29 zero-`sorry` Lean 4 proofs** in `proofs/lean4/`.
+  </Card>
+  <Card title="GPU Domain Randomization &amp; Characterization" icon="puzzle">
+    Built-in `ChronoDR` vectorized randomization (curriculum ramp, OU wind gusts, latency ring buffers), native **MJCF / URDF / SDF / OpenUSD** loaders, hardware presets, and real-world bench CSV motor Sys-ID (`--fit-motor-data`).
   </Card>
   <Card title="Built for Humans & AI Agents" icon="open-book">
     Ships with Beginner &amp; Advanced guides, **Chrono Studio** (local GUI &amp; CLI for MJCF inspection, pipeline translation, ONNX export, and Sim2Sim parity), plus `AGENTS.md` and `AGENT_GUIDE.md` for autonomous coding workflows.

@@ -70,6 +70,7 @@ export default defineConfig({
           collapsed: false,
           items: [
             { label: 'Advanced & Porting Guide', link: '/guides/advanced/' },
+            { label: 'Accurate Physics, DR & Proofs', link: '/guides/v2-physics-and-verification/' },
             { label: 'Chrono Studio (GUI & CLI)', link: '/guides/studio/' },
           ],
         },

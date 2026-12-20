@@ -53,7 +53,24 @@ Every benchmark reported below is measured with **CUDA Graphs enabled** and **ov
 | **Chrono v1.0 `iGPU_TURBO` (`B=2048`)** | `0.8` | — | — | **`132,337`** | **`406.7`** |
 | **Chrono v1.0 `iGPU_TURBO` (`B=1024`)** | `0.4` | — | — | **`93,119`** | **`256.4`** |
 
-!!! tip "Reproduce on Your GPU"
-    ```bash
-    python benchmarks/run_roofline_suite.py --backend auto --out benchmarks/roofline_out.json
-    ```
+> **Reproduce on Your GPU:**
+> ```bash
+> python benchmarks/run_roofline_suite.py --light --backend auto --out benchmarks/roofline_light.json
+> python benchmarks/run_roofline_suite.py --accurate --backend auto --out benchmarks/roofline_accurate.json
+> ```
+
+---
+
+## 3. Chrono v2.0 Dual-Fidelity Overhead (`--light` vs. `--accurate` vs. `ChronoDR`)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/chart8_chrono_v2_light_vs_accurate_dark.png">
+  <img alt="Chrono v2.0 --light vs --accurate Throughput &amp; Verified Physics Fidelity" src="figures/chart8_chrono_v2_light_vs_accurate.png">
+</picture>
+
+Measured on the 13-body / 18-DoF quadruped (`decimation = 5`, `pg_iters = 16`, `0 bytes` register spills across `sm_75..sm_120`):
+
+| GPU Silicon | Batch `B` | `--light` (`env-steps/s`) | `--accurate` (`env-steps/s`) | `--accurate + ChronoDR` (`env-steps/s`) | `--accurate` Retention |
+|---|---:|---:|---:|---:|---:|
+| **AMD RX 6800S** (80W, ROCm) | `4,096` | `3,646,854` | `3,480,825` | `3,323,158` | **`95.4%`** (`4.6%` overhead) |
+| **NVIDIA Tesla T4** (70W, CUDA) | `8,192` | `2,599,342` | `2,490,126` | `2,246,464` | **`95.8%`** (`4.2%` overhead) |

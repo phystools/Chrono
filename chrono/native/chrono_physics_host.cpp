@@ -6,6 +6,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "gpu_runtime.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -122,6 +123,23 @@ struct HsModelDev {
     const int32_t* body_br_slot;
     int32_t        n_br_slots;
     int32_t        _pad_br;
+
+    // Chrono v2.0 --light (0) / --accurate (1) physics mode, ISA atmosphere, Stribeck, viscoelastic & motor tables
+    int32_t        physics_mode;
+    float          air_density;
+    float          elevation_m;
+    float          wind_vel[3];
+    float          aero_drag_cd;
+    float          stribeck_ratio;
+    float          stribeck_vs;
+    float          contact_restitution;
+    float          contact_rolling_mu;
+    int32_t        _pad_v2;
+    const float*   body_aero_area;
+    const float*   motor_omega_max;
+    const float*   motor_thermal_scale;
+    const float*   motor_coulomb_fric;
+    const float*   motor_backlash;
 };
 
 // Must match `HsStateDev` in `gpu_physics.gpu` layout byte-for-byte!
@@ -181,6 +199,14 @@ struct HsStateDev {
     float*   ws_lam;
     float*   dr_finger_scale;
     float*   spg_work;
+
+    // Chrono v2.0 GPU-Native Domain Randomization per-env buffers (all nullable)
+    float*   dr_mass_scale;
+    float*   dr_motor_scale;
+    float*   dr_wind_vel;
+    float*   dr_air_density;
+    float*   dr_gravity_z;
+    float*   dr_joint_offset;
 };
 
 struct HyperSimCtx {
@@ -213,6 +239,12 @@ struct HyperSimCtx {
     int32_t* d_tgt_slot = nullptr;
     int32_t* d_tgt_smear = nullptr;
     float*   d_tgt_pos = nullptr;
+
+    // Reusable Chrono v2.0 motor parameter buffers (zero VRAM leak on repeated set_physics_config calls)
+    float*   d_motor_omega_max = nullptr;
+    float*   d_motor_thermal_scale = nullptr;
+    float*   d_motor_coulomb_fric = nullptr;
+    float*   d_motor_backlash = nullptr;
 
     // Track all device allocations for clean teardown
     std::vector<void*> dev_allocs;
@@ -561,9 +593,145 @@ HS_EXPORT int hsim_upload_model(
     }
     M.n_br_slots = (n_br > 0) ? n_br : nb;
     M._pad_br = 0;
+    // Default Chrono v2.0 parameters (--light mode, ISA sea-level ground default, zero wind)
+    M.physics_mode = 0;
+    M.air_density = 1.225f;
+    M.elevation_m = 0.0f;
+    M.wind_vel[0] = 0.0f; M.wind_vel[1] = 0.0f; M.wind_vel[2] = 0.0f;
+    M.aero_drag_cd = 0.47f;
+    M.stribeck_ratio = 1.0f;
+    M.stribeck_vs = 0.08f;
+    M.contact_restitution = 0.0f;
+    M.contact_rolling_mu = 0.0f;
+    M._pad_v2 = 0;
+    M.body_aero_area = nullptr;
+    M.motor_omega_max = nullptr;
+    M.motor_thermal_scale = nullptr;
+    M.motor_coulomb_fric = nullptr;
+    M.motor_backlash = nullptr;
+    // Precompute per-body aerodynamic cross-section areas from collision geoms
+    std::vector<float> aero_area(static_cast<size_t>(nb), 0.008f);
+    if (rg_body && rg_type && rg_size && n_rob_geom > 0) {
+        std::fill(aero_area.begin(), aero_area.end(), 0.0f);
+        for (int g = 0; g < n_rob_geom; ++g) {
+            int b = rg_body[g];
+            if (b < 0 || b >= nb) continue;
+            int gt = rg_type[g];
+            float sx = rg_size[g * 3 + 0], sy = rg_size[g * 3 + 1], sz = rg_size[g * 3 + 2];
+            float a = 0.01f;
+            if (gt == 2)      a = 3.1415926f * sx * sx;
+            else if (gt == 3) a = 4.0f * sx * sy + 3.1415926f * sx * sx;
+            else if (gt == 5) a = 4.0f * sx * sy;
+            else              a = 2.0f * (sx * sy + sy * sz + sz * sx);
+            aero_area[b] += a;
+        }
+        for (int b = 0; b < nb; ++b) {
+            if (aero_area[b] < 1e-4f) aero_area[b] = 0.005f;
+        }
+    }
+    if (ok) ok = upload_const(ctx, M.body_aero_area, aero_area.data(), static_cast<size_t>(nb));
     if (ok) ok = upload_const(ctx, M.body_br_slot, br_slots.data(), static_cast<size_t>(nb));
     if (!ok) return -1;
     return ctx->gpu->memcpy_h2d(ctx->d_M, &ctx->M, sizeof(HsModelDev)) ? 0 : -1;
+}
+
+HS_EXPORT int hsim_set_physics_v2(
+    void* handle,
+    int32_t physics_mode,
+    float air_density,
+    float elevation_m,
+    float wind_x,
+    float wind_y,
+    float wind_z,
+    float aero_drag_cd,
+    float stribeck_ratio,
+    float stribeck_vs,
+    float contact_restitution,
+    float contact_rolling_mu,
+    const float* motor_omega_max,
+    const float* motor_thermal_scale,
+    const float* motor_coulomb_fric,
+    const float* motor_backlash)
+{
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx) return -1;
+    auto& M = ctx->M;
+    M.physics_mode        = (physics_mode != 0) ? 1 : 0;
+    M.air_density         = (air_density >= 0.0f) ? air_density : 1.225f;
+    M.elevation_m         = elevation_m;
+    M.wind_vel[0]         = wind_x;
+    M.wind_vel[1]         = wind_y;
+    M.wind_vel[2]         = wind_z;
+    M.aero_drag_cd        = (aero_drag_cd >= 0.0f) ? aero_drag_cd : 0.47f;
+    M.stribeck_ratio      = (stribeck_ratio >= 1.0f) ? stribeck_ratio : 1.0f;
+    M.stribeck_vs         = (stribeck_vs > 1e-5f) ? stribeck_vs : 0.08f;
+    M.contact_restitution = (contact_restitution >= 0.0f) ? contact_restitution : 0.0f;
+    M.contact_rolling_mu  = (contact_rolling_mu >= 0.0f) ? contact_rolling_mu : 0.0f;
+    size_t nu_sz = static_cast<size_t>(ctx->nu > 0 ? ctx->nu : 0);
+    auto set_motor_buf = [&](float*& dev_buf, const float*& model_ptr, const float* src) -> bool {
+        if (!src || nu_sz == 0) {
+            model_ptr = nullptr;
+            return true;
+        }
+        if (!dev_buf && !alloc_dev(ctx, dev_buf, nu_sz, false)) return false;
+        if (!ctx->gpu->memcpy_h2d(dev_buf, src, nu_sz * sizeof(float))) return false;
+        model_ptr = dev_buf;
+        return true;
+    };
+    bool ok =
+        set_motor_buf(ctx->d_motor_omega_max, M.motor_omega_max, motor_omega_max) &&
+        set_motor_buf(ctx->d_motor_thermal_scale, M.motor_thermal_scale, motor_thermal_scale) &&
+        set_motor_buf(ctx->d_motor_coulomb_fric, M.motor_coulomb_fric, motor_coulomb_fric) &&
+        set_motor_buf(ctx->d_motor_backlash, M.motor_backlash, motor_backlash);
+    if (!ok) return -1;
+    return ctx->gpu->memcpy_h2d(ctx->d_M, &ctx->M, sizeof(HsModelDev)) ? 0 : -1;
+}
+
+HS_EXPORT int hsim_set_domain_randomization(
+    void* handle,
+    const float* friction_scale_b,
+    const float* stiffness_scale_b,
+    const float* pd_scale_b,
+    const float* mass_scale_b,
+    const float* motor_scale_b,
+    const float* gravity_z_b,
+    const float* air_density_b,
+    const float* wind_vel_b3,
+    const float* joint_offset_bnu)
+{
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx) return -1;
+    uint32_t B = ctx->B;
+    uint32_t NU = static_cast<uint32_t>(ctx->nu > 0 ? ctx->nu : 1);
+    auto& S = ctx->S;
+
+    auto upload_b = [&](float*& dev_ptr, const float* src) -> bool {
+        if (!src) return true;
+        if (!dev_ptr && !alloc_dev(ctx, dev_ptr, B, false)) return false;
+        return ctx->gpu->memcpy_h2d(dev_ptr, src, static_cast<size_t>(B) * sizeof(float));
+    };
+
+    if (!upload_b(S.dr_friction_scale, friction_scale_b)) return -1;
+    if (!upload_b(S.dr_stiff_scale, stiffness_scale_b)) return -1;
+    if (!upload_b(S.dr_pd_scale, pd_scale_b)) return -1;
+    if (!upload_b(S.dr_mass_scale, mass_scale_b)) return -1;
+    if (!upload_b(S.dr_motor_scale, motor_scale_b)) return -1;
+    if (!upload_b(S.dr_gravity_z, gravity_z_b)) return -1;
+    if (!upload_b(S.dr_air_density, air_density_b)) return -1;
+
+    if (wind_vel_b3) {
+        if (!S.dr_wind_vel && !alloc_dev(ctx, S.dr_wind_vel, static_cast<size_t>(B) * 3u, false)) return -1;
+        std::vector<float> tmp(static_cast<size_t>(B) * 3u);
+        aos_to_soa(wind_vel_b3, tmp.data(), B, 3u);
+        if (!ctx->gpu->memcpy_h2d(S.dr_wind_vel, tmp.data(), tmp.size() * sizeof(float))) return -1;
+    }
+    if (joint_offset_bnu && ctx->nu > 0) {
+        if (!S.dr_joint_offset && !alloc_dev(ctx, S.dr_joint_offset, static_cast<size_t>(B) * NU, false)) return -1;
+        std::vector<float> tmp(static_cast<size_t>(B) * NU);
+        aos_to_soa(joint_offset_bnu, tmp.data(), B, NU);
+        if (!ctx->gpu->memcpy_h2d(S.dr_joint_offset, tmp.data(), tmp.size() * sizeof(float))) return -1;
+    }
+    return ctx->gpu->memcpy_h2d(ctx->d_S, &ctx->S, sizeof(HsStateDev)) ? 0 : -1;
 }
 
 HS_EXPORT int hsim_upload_hold_grid(

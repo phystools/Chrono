@@ -98,7 +98,7 @@ def main() -> int:
             continue
         if p.resolve() == pathlib.Path(__file__).resolve():
             continue
-        if any(part in {".git", "__pycache__", ".pytest_cache", "node_modules", ".astro", "dist"} for part in p.parts):
+        if any(part in {".git", "__pycache__", ".pytest_cache", "node_modules", ".astro", "dist", ".lake"} for part in p.parts):
             continue
         if p.suffix in {".pyc", ".pyo", ".png", ".jpg", ".svg", ".mp4", ".pt", ".so", ".dll", ".dylib", ".fatbin", ".hsaco", ".metallib"}:
             continue
@@ -109,7 +109,29 @@ def main() -> int:
     if leaks:
         errors.append("Repo hygiene leaks:\n  - " + "\n  - ".join(leaks))
 
-    # 5. License check (MITNC-1.0)
+    # 5. Exact 3-way HsModelDev & HsStateDev struct field lockstep across CUDA/HIP, C++ Host & Metal
+    def _parse_struct_fields(path: pathlib.Path, sname: str) -> list[str]:
+        m = re.search(rf"struct\s+{sname}\s*\{{(.*?)\}};", path.read_text(encoding="utf-8"), re.S)
+        if not m:
+            return []
+        out: list[str] = []
+        for ln in m.group(1).splitlines():
+            ln = re.sub(r"//.*", "", ln).strip()
+            if not ln or not ln.endswith(";"):
+                continue
+            fm = re.search(r"([A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?)\s*;$", ln)
+            if fm:
+                out.append(fm.group(1))
+        return out
+
+    for sname in ("HsModelDev", "HsStateDev"):
+        fg = _parse_struct_fields(NATIVE_DIR / "gpu_physics.gpu", sname)
+        fh = _parse_struct_fields(NATIVE_DIR / "chrono_physics_host.cpp", sname)
+        fm = _parse_struct_fields(METAL_DIR / "chrono_metal_common.h", sname)
+        if not (fg and fg == fh == fm):
+            errors.append(f"{sname} struct field lockstep mismatch: gpu={len(fg)}, host={len(fh)}, metal={len(fm)}")
+
+    # 6. License check (MITNC-1.0)
     lic = REPO_ROOT / "LICENSE"
     if not lic.exists() or "MITNC-1.0" not in lic.read_text(encoding="utf-8"):
         errors.append("LICENSE missing or does not contain MITNC-1.0")

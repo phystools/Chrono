@@ -17,7 +17,9 @@ from pathlib import Path
 import numpy as np
 
 from .autotune import GpuDeviceProfileC, GpuProfile, resolve_gpu_module, shared_lib_path
+from .domain_randomization import ChronoDR, DRSample
 from .model_extractor import ChronoModelData
+from .physics_config import PhysicsConfig, PhysicsMode
 
 
 def _keep_ptr(keep: list[np.ndarray], arr: np.ndarray | None, dtype: np.dtype) -> c_void_p:
@@ -42,10 +44,20 @@ class ChronoPhysics:
         backend: str = "auto",
         device_id: int = -1,
         module_path: str | Path | None = None,
+        mode: PhysicsMode | None = None,
+        physics_config: PhysicsConfig | None = None,
     ) -> None:
         self.B = int(B)
         self.md = model_data
         self._closed = False
+        if physics_config is not None:
+            self.physics_config = physics_config
+        elif mode == "accurate":
+            self.physics_config = PhysicsConfig.accurate()
+        elif mode == "light":
+            self.physics_config = PhysicsConfig.light()
+        else:
+            self.physics_config = PhysicsConfig.from_env("light")
 
         dll_p = shared_lib_path("chrono_physics_host")
         mod_p, eff_backend, _ = resolve_gpu_module("physics", backend, module_path, device_id)
@@ -77,6 +89,7 @@ class ChronoPhysics:
         self.device_name = d_buf.value.decode("utf-8", errors="replace")
         self.device_profile: GpuProfile | None = self.get_device_profile()
         self._upload_model(model_data)
+        self.set_physics_config(self.physics_config)
 
     def _bind(self) -> None:
         d = self._dll
@@ -120,6 +133,22 @@ class ChronoPhysics:
         if hasattr(d, "hsim_upload_jnt_tau_lim"):
             d.hsim_upload_jnt_tau_lim.argtypes = [c_void_p, c_void_p]
             d.hsim_upload_jnt_tau_lim.restype = c_int
+        if hasattr(d, "hsim_set_physics_v2"):
+            d.hsim_set_physics_v2.argtypes = [
+                c_void_p,
+                c_int32,
+                c_float, c_float, c_float, c_float, c_float, c_float,
+                c_float, c_float, c_float, c_float,
+                c_void_p, c_void_p, c_void_p, c_void_p,
+            ]
+            d.hsim_set_physics_v2.restype = c_int
+        if hasattr(d, "hsim_set_domain_randomization"):
+            d.hsim_set_domain_randomization.argtypes = [
+                c_void_p,
+                c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
+                c_void_p, c_void_p, c_void_p, c_void_p,
+            ]
+            d.hsim_set_domain_randomization.restype = c_int
         d.hsim_set_state.argtypes = [c_void_p, c_void_p, c_void_p, c_void_p]
         d.hsim_set_state.restype = c_int
         d.hsim_step_physics.argtypes = [
@@ -209,6 +238,56 @@ class ChronoPhysics:
             rc_j = self._dll.hsim_upload_jnt_tau_lim(self._h, _keep_ptr(keep, md.jnt_tau_lim, np.float32))
             assert rc_j == 0, "hsim_upload_jnt_tau_lim failed"
 
+    def set_physics_config(self, cfg: PhysicsConfig) -> None:
+        """Apply Chrono v2.0 `--light` / `--accurate` atmosphere, contact & motor settings on GPU."""
+        self.physics_config = cfg
+        if not hasattr(self._dll, "hsim_set_physics_v2"):
+            return
+        keep: list[np.ndarray] = []
+        atm = cfg.atmosphere
+        con = cfg.contact
+        mot = cfg.motor
+        rc = self._dll.hsim_set_physics_v2(
+            self._h,
+            int(cfg.mode_id),
+            float(atm.air_density),
+            float(atm.elevation_m),
+            float(atm.wind_vel[0]),
+            float(atm.wind_vel[1]),
+            float(atm.wind_vel[2]),
+            float(atm.drag_cd if atm.enabled else 0.0),
+            float(con.stribeck_ratio),
+            float(con.stribeck_vs),
+            float(con.restitution_damping),
+            float(con.rolling_mu),
+            _keep_ptr(keep, mot.omega_max, np.float32),
+            _keep_ptr(keep, mot.thermal_scale, np.float32),
+            _keep_ptr(keep, mot.coulomb_fric, np.float32),
+            _keep_ptr(keep, mot.backlash, np.float32),
+        )
+        assert rc == 0, "hsim_set_physics_v2 failed"
+
+    def apply_domain_randomization(self, dr_or_sample: ChronoDR | DRSample, *, strength: float = 1.0) -> DRSample:
+        """Upload vectorized per-env Domain Randomization parameters directly to GPU memory."""
+        sample = dr_or_sample.sample(strength=strength) if isinstance(dr_or_sample, ChronoDR) else dr_or_sample
+        if not hasattr(self._dll, "hsim_set_domain_randomization"):
+            return sample
+        keep: list[np.ndarray] = []
+        rc = self._dll.hsim_set_domain_randomization(
+            self._h,
+            _keep_ptr(keep, sample.friction_scale, np.float32),
+            _keep_ptr(keep, sample.stiffness_scale, np.float32),
+            _keep_ptr(keep, sample.pd_scale, np.float32),
+            _keep_ptr(keep, sample.mass_scale, np.float32),
+            _keep_ptr(keep, sample.motor_scale, np.float32),
+            _keep_ptr(keep, sample.gravity_z, np.float32),
+            _keep_ptr(keep, sample.air_density, np.float32),
+            _keep_ptr(keep, sample.wind_vel, np.float32),
+            _keep_ptr(keep, sample.joint_offset if self.md.nu > 0 else None, np.float32),
+        )
+        assert rc == 0, "hsim_set_domain_randomization failed"
+        return sample
+
     def set_state(self, qpos: np.ndarray | None, qvel: np.ndarray | None, ctrl: np.ndarray | None) -> None:
         keep: list[np.ndarray] = []
         rc = self._dll.hsim_set_state(
@@ -229,12 +308,13 @@ class ChronoPhysics:
         tgt_pos: np.ndarray | None = None,
         sync: bool = True,
     ) -> None:
+        eff_pg = int(pg_iters) * max(1, int(self.physics_config.contact.pg_iters_scale))
         keep: list[np.ndarray] = []
         rc = self._dll.hsim_step_physics(
             self._h,
             int(num_steps),
             int(decimation),
-            int(pg_iters),
+            eff_pg,
             _keep_ptr(keep, tgt_slot, np.int32),
             _keep_ptr(keep, tgt_smear, np.int32),
             _keep_ptr(keep, tgt_pos, np.float32),

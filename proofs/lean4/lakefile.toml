@@ -1,0 +1,6 @@
+name = "chrono_proofs"
+version = "2.0.0"
+defaultTargets = ["ChronoProofs"]
+
+[[lean_lib]]
+name = "ChronoProofs"

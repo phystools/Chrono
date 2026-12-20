@@ -87,7 +87,9 @@ kernel void hypersim_aba_substep_f32(
     const int q0_off = is_free ? 7 : 0;
     const int v0_off = is_free ? 6 : 0;
     const float dt = M.dt;
-    const float gz = M.gravity_z;
+    const float gz = (valid_e && S.dr_gravity_z) ? S.dr_gravity_z[e] : M.gravity_z;
+    const float mass_sc = (valid_e && S.dr_mass_scale) ? S.dr_mass_scale[e] : 1.0f;
+    const float motor_sc = (valid_e && S.dr_motor_scale) ? S.dr_motor_scale[e] : 1.0f;
     const float pd_sc = (valid_e && S.dr_pd_scale) ? S.dr_pd_scale[e] : 1.0f;
     const bool use_mask = (NB <= 128);
     const int NBR = (M.n_br_slots > 0 && M.body_br_slot != nullptr) ? M.n_br_slots : NB;
@@ -243,7 +245,7 @@ kernel void hypersim_aba_substep_f32(
             }
         }
 
-        float m = M.body_mass[b];
+        float m = M.body_mass[b] * mass_sc;
         float3s wb = {0.0f, 0.0f, 0.0f}, vOb = {0.0f, 0.0f, 0.0f};
         if (m > 0.0f) {
             float3s xb = {SOA(S.xpos, b*3+0, B, e), SOA(S.xpos, b*3+1, B, e), SOA(S.xpos, b*3+2, B, e)};
@@ -257,7 +259,7 @@ kernel void hypersim_aba_substep_f32(
             float r00 = 1.0f - 2.0f*(y*y + z*z), r01 = 2.0f*(x*y - w*z), r02 = 2.0f*(x*z + w*y);
             float r10 = 2.0f*(x*y + w*z), r11 = 1.0f - 2.0f*(x*x + z*z), r12 = 2.0f*(y*z - w*x);
             float r20 = 2.0f*(x*z - w*y), r21 = 2.0f*(y*z + w*x), r22 = 1.0f - 2.0f*(x*x + y*y);
-            float ix = M.body_inertia[b*3+0], iy = M.body_inertia[b*3+1], iz = M.body_inertia[b*3+2];
+            float ix = M.body_inertia[b*3+0] * mass_sc, iy = M.body_inertia[b*3+1] * mass_sc, iz = M.body_inertia[b*3+2] * mass_sc;
 
             float cx = cw.x, cy = cw.y, cz = cw.z;
             float c2 = cx*cx + cy*cy + cz*cz;
@@ -300,6 +302,23 @@ kernel void hypersim_aba_substep_f32(
             float r4 = pa_v.y;
             float r5 = pa_v.z - mgz;
             pAb[0] += r0; pAb[1] += r1; pAb[2] += r2; pAb[3] += r3; pAb[4] += r4; pAb[5] += r5;
+            if (M.physics_mode != 0) {
+                float rho = S.dr_air_density ? S.dr_air_density[e] : M.air_density;
+                if (rho > 0.0f && M.aero_drag_cd > 0.0f) {
+                    float area = M.body_aero_area ? M.body_aero_area[b] : 0.02f;
+                    float wx = S.dr_wind_vel ? SOA(S.dr_wind_vel, 0, B, e) : M.wind_vel[0];
+                    float wy = S.dr_wind_vel ? SOA(S.dr_wind_vel, 1, B, e) : M.wind_vel[1];
+                    float wz = S.dr_wind_vel ? SOA(S.dr_wind_vel, 2, B, e) : M.wind_vel[2];
+                    float3s v_com = v3_add(vOb, v3_cross(wb, cw));
+                    float3s v_rel = {v_com.x - wx, v_com.y - wy, v_com.z - wz};
+                    float v2 = v3_dot(v_rel, v_rel);
+                    float coeff = (0.5f * M.aero_drag_cd * sqrt(v2) + 0.01f) * rho * area;
+                    float3s fd_neg = v3_mul(v_rel, coeff);
+                    float3s td_neg = v3_cross(cw, fd_neg);
+                    pAb[0] += td_neg.x; pAb[1] += td_neg.y; pAb[2] += td_neg.z;
+                    pAb[3] += fd_neg.x; pAb[4] += fd_neg.y; pAb[5] += fd_neg.z;
+                }
+            }
             if (!skip_diag) {
                 f_rnea[0] += r0; f_rnea[1] += r1; f_rnea[2] += r2; f_rnea[3] += r3; f_rnea[4] += r4; f_rnea[5] += r5;
             }
@@ -321,22 +340,39 @@ kernel void hypersim_aba_substep_f32(
             }
 
             float q_j = SOA(S.qpos, q0_off + j, B, e);
+            if (S.dr_joint_offset != nullptr) q_j += SOA(S.dr_joint_offset, j, B, e);
             float qd_j = SOA(S.qvel, v0_off + j, B, e);
             bool is_hand_j = (NU == HS_NU) && ((j >= 22 && j < 44) || (j >= 51 && j < 73));
             float f_sc = (is_hand_j && S.dr_finger_scale) ? S.dr_finger_scale[e] : 1.0f;
             float kp_j = M.kp[j] * pd_sc * f_sc;
             float kd_j = M.kd[j] * pd_sc * f_sc;
-            float raw_act = kp_j * (SOA(S.ctrl, j, B, e) - q_j) - kd_j * qd_j;
-            float tlim = M.tau_lim[j] * f_sc;
-            if (!skip_diag) {
-                SOA(S.act_force, j, B, e) = hs_clampf(raw_act, -tlim, tlim);
+            float err_q = SOA(S.ctrl, j, B, e) - q_j;
+            if (M.physics_mode != 0 && M.motor_backlash != nullptr) {
+                err_q = hs_backlash_deadzone_mtl(err_q, M.motor_backlash[j]);
             }
-            float jlim = M.jnt_tau_lim ? (M.jnt_tau_lim[j] * f_sc) : tlim;
+            float raw_act = kp_j * err_q - kd_j * qd_j;
+            float tlim = M.tau_lim[j] * f_sc * motor_sc;
+            float jlim = M.jnt_tau_lim ? (M.jnt_tau_lim[j] * f_sc * motor_sc) : tlim;
             float eff_lim = fmin(tlim, jlim);
-            float tau_jnt = hs_clampf(raw_act, -eff_lim, eff_lim);
+            float tau_jnt;
+            if (M.physics_mode != 0) {
+                float th_sc = M.motor_thermal_scale ? M.motor_thermal_scale[j] : 1.0f;
+                float om_max = M.motor_omega_max ? M.motor_omega_max[j] : 0.0f;
+                tau_jnt = hs_motor_envelope_mtl(eff_lim, th_sc, om_max, qd_j, raw_act);
+            } else {
+                tau_jnt = hs_clampf(raw_act, -eff_lim, eff_lim);
+            }
+            if (!skip_diag) {
+                SOA(S.act_force, j, B, e) = (M.physics_mode != 0) ? tau_jnt : hs_clampf(raw_act, -tlim, tlim);
+            }
 
             float st_pa = Sb[0]*pAb[0] + Sb[1]*pAb[1] + Sb[2]*pAb[2] + Sb[3]*pAb[3] + Sb[4]*pAb[4] + Sb[5]*pAb[5];
-            float tau_net = tau_jnt - M.damping[j] * qd_j;
+            float tau_fric = M.damping[j] * qd_j;
+            if (M.physics_mode != 0 && M.motor_coulomb_fric != nullptr) {
+                float fc = M.motor_coulomb_fric[j];
+                if (fc > 0.0f) tau_fric += fc * qd_j * rsqrt(qd_j * qd_j + 1e-4f);
+            }
+            float tau_net = tau_jnt - tau_fric;
             float kd_impl = M.damping[j] + ((fabs(raw_act) < eff_lim) ? kd_j : 0.0f);
 
             float U[6];
@@ -1412,12 +1448,10 @@ inline void hs_delassus_spg_reg_core(
     // PHASE 2: Diagonal CFM + Warm-Start + Register-Resident SPG!
     const float stiff_sc  = S.dr_stiff_scale ? S.dr_stiff_scale[e] : 1.0f;
     const float cfm_rel   = 0.032f / fmax(stiff_sc, 0.5f);
-    const float cfm_eff   = 1.0f + cfm_rel;
-    const float cfm_ratio = 1.0f + fmax(stiff_sc, 0.5f) * (1.0f / 0.032f);
     const float baum_gain = clamp(22.0f * stiff_sc, 12.0f, 32.0f);
 
     sm.s.p2.sf[tid] = w_diag;
-    sm.s.p2.x[tid]  = 0.0f;
+    sm.s.p2.x[tid]  = (M.physics_mode != 0 && valid_k) ? jv : 0.0f;
     hs_blk_sync<N_WARPS>();
 
     if (static_cast<int>(tid) < nc) {
@@ -1425,12 +1459,29 @@ inline void hs_delassus_spg_reg_core(
         float wn = sm.s.p2.sf[c * 3 + 0], w1 = sm.s.p2.sf[c * 3 + 1], w2 = sm.s.p2.sf[c * 3 + 2];
         float w_blk = fmax(wn, 0.5f * (w1 + w2));
         float cf_c = w_blk * cfm_rel + 1e-6f;
+        float vn_target = clamp(baum_gain * my_depth, 0.0f, 1.0f);
+        if (M.physics_mode != 0) {
+            float vn_c = sm.s.p2.x[c * 3 + 0];
+            float vt1  = sm.s.p2.x[c * 3 + 1];
+            float vt2  = sm.s.p2.x[c * 3 + 2];
+            float v_slip = sqrt(vt1 * vt1 + vt2 * vt2);
+            my_mu = hs_stribeck_mu_mtl(my_mu, M.stribeck_ratio, M.stribeck_vs, v_slip);
+            if (M.contact_restitution > 0.0f) {
+                float v_app = fmax(0.0f, -vn_c);
+                cf_c *= (1.0f + M.contact_restitution * fmin(v_app, 5.0f) * 0.25f);
+                vn_target = fmax(0.0f, vn_target - M.contact_restitution * fmax(0.0f, vn_c) * 0.15f);
+            }
+        }
         sm.s.p2.cf[c]     = cf_c;
-        sm.s.p2.pinv[c]   = 1.0f / (w_blk * cfm_eff + 1e-6f);
-        sm.s.p2.p_sc[c]   = fma(cf_c - 1e-6f, cfm_ratio, 1e-6f);
-        sm.s.p2.vn_des[c] = clamp(baum_gain * my_depth, 0.0f, 1.0f);
+        sm.s.p2.pinv[c]   = 1.0f / (w_blk + cf_c);
+        sm.s.p2.p_sc[c]   = w_blk + cf_c;
+        sm.s.p2.vn_des[c] = vn_target;
     }
     hs_blk_sync<N_WARPS>();
+    if (M.physics_mode != 0) {
+        sm.s.p2.x[tid] = 0.0f;
+        hs_blk_sync<N_WARPS>();
+    }
 
     float b_rhs = 0.0f, pinv_r = 0.0f, psc_r = 0.0f, cf_r = 0.0f;
     if (valid_k) {
@@ -1615,6 +1666,24 @@ inline void hs_delassus_spg_reg_core(
                 float3s t2 = {sm.u_dir[d0 + 6], sm.u_dir[d0 + 7], sm.u_dir[d0 + 8]};
                 float3s F  = v3_add(v3_mul(nw, x0_fin), v3_add(v3_mul(t1, x1_fin), v3_mul(t2, x2_fin)));
                 float3s tO = v3_cross(P, F);
+                if (M.physics_mode != 0 && M.contact_rolling_mu > 0.0f && x0_fin > 0.0f) {
+                    int cb_rot = sm.cb[c];
+                    if (cb_rot >= 0 && cb_rot < NB) {
+                        const device float* p_vel_e = S.vel + ((w32_e * static_cast<ulong>(NB) * 6ul) << 5) + l32_e;
+                        float3s wb = {
+                            p_vel_e[static_cast<ulong>(cb_rot * 6 + 0) << 5],
+                            p_vel_e[static_cast<ulong>(cb_rot * 6 + 1) << 5],
+                            p_vel_e[static_cast<ulong>(cb_rot * 6 + 2) << 5]
+                        };
+                        float i_min = fmin(M.body_inertia[cb_rot * 3 + 0], fmin(M.body_inertia[cb_rot * 3 + 1], M.body_inertia[cb_rot * 3 + 2]));
+                        float m_sc = S.dr_mass_scale ? S.dr_mass_scale[e] : 1.0f;
+                        int k_same = 0;
+                        for (int q = 0; q < nc; ++q) { if (sm.cb[q] == cb_rot) ++k_same; }
+                        float c_rot = 0.5f * fmax(i_min * m_sc, 1e-6f) / static_cast<float>(k_same > 0 ? k_same : 1);
+                        float mu_r = M.contact_rolling_mu * (S.dr_friction_scale ? S.dr_friction_scale[e] : 1.0f);
+                        tO = v3_add(tO, hs_rot_contact_couple_mtl(x0_fin, c_rot, 1.5f * mu_r, mu_r, nw, t1, t2, wb));
+                    }
+                }
                 sm.s.p1b.y[0][c] = tO.x; sm.s.p1b.y[1][c] = tO.y; sm.s.p1b.y[2][c] = tO.z;
                 sm.s.p1b.y[3][c] = F.x;  sm.s.p1b.y[4][c] = F.y;  sm.s.p1b.y[5][c] = F.z;
             } else {
@@ -1836,6 +1905,19 @@ kernel void hypersim_epilogue_euler_f32(
                     build_tangent_basis_mtl(nw, t1, t2);
                     float3s F  = v3_add(v3_mul(nw, x0), v3_add(v3_mul(t1, x1), v3_mul(t2, x2)));
                     float3s tO = v3_cross(P, F);
+                    if (M.physics_mode != 0 && M.contact_rolling_mu > 0.0f && x0 > 0.0f && cb >= 0 && cb < NB) {
+                        const device float* p_vel_e = S.vel + ((w32 * static_cast<ulong>(NB6)) << 5);
+                        float3s wb = {
+                            p_vel_e[(static_cast<ulong>(cb * 6 + 0) << 5) + lane32],
+                            p_vel_e[(static_cast<ulong>(cb * 6 + 1) << 5) + lane32],
+                            p_vel_e[(static_cast<ulong>(cb * 6 + 2) << 5) + lane32]
+                        };
+                        float i_min = fmin(M.body_inertia[cb * 3 + 0], fmin(M.body_inertia[cb * 3 + 1], M.body_inertia[cb * 3 + 2]));
+                        float m_sc = S.dr_mass_scale ? S.dr_mass_scale[e] : 1.0f;
+                        float c_rot = 0.5f * fmax(i_min * m_sc, 1e-6f) / static_cast<float>(nc > 0 ? nc : 1);
+                        float mu_r = M.contact_rolling_mu * (S.dr_friction_scale ? S.dr_friction_scale[e] : 1.0f);
+                        tO = v3_add(tO, hs_rot_contact_couple_mtl(x0, c_rot, 1.5f * mu_r, mu_r, nw, t1, t2, wb));
+                    }
                     if (cb == acc_cb) {
                         acc_tO = v3_add(acc_tO, tO);
                         acc_F  = v3_add(acc_F,  F);

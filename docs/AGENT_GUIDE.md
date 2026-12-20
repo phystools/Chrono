@@ -20,7 +20,11 @@ Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migra
 | `chrono/native/chrono_physics_host.cpp` | Standalone generic physics C-ABI (`hsim_*`) -> `libchrono_physics_host.so` / `chrono_physics_host.dll` / `.dylib` | Must mirror `HsModelDev` (`body_br_slot`, `n_br_slots`, `_pad_br`), `S.vel(Bs_pad)`, `S.con_i(0)`, `S.con_f(12*HS_MAX_CON*Bs_pad)` |
 | `chrono/native/chrono_ppo_host.cpp` | Standalone generic PPO C-ABI (`hstr_ppo_*`, `hstr_*`) + PPO CUDA/HIP Graphs -> `libchrono_ppo_host.so` / `.dll` / `.dylib` | Zero task-specific structs or dependencies |
 | `chrono/model_extractor.py` | `extract_mujoco_model(mj_model)` -> `ChronoModelData` | Supports `nb <= 128`, free/hinge/weld joints, sphere/capsule/cylinder/box/plane geoms |
-| `chrono/physics.py` | `ChronoPhysics(model_data, B, backend="auto", device_id=-1)` | Zero PyTorch dependencies |
+| `chrono/physics.py` | `ChronoPhysics(model_data, B, backend="auto", mode="light", physics_config=...)` | Zero PyTorch dependencies; supports `set_physics_config()` & `apply_domain_randomization()` |
+| `chrono/physics_config.py` | `PhysicsConfig.light()`, `PhysicsConfig.accurate()`, `AtmosphereConfig`, `ContactConfig`, `MotorConfig`, `compute_isa_air_density` | Ground-level ISA default (`elevation=0 m`, `rho=1.225 kg/m^3`, zero wind); `--light`/`--accurate` CLI helpers |
+| `chrono/domain_randomization.py` | `DRConfig`, `DRSample`, `ChronoDR` | Vectorized per-env GPU DR with curriculum strength, `env_mask`, OU wind gusts & latency ring buffers |
+| `chrono/characterization.py` | `RobotCharacterization`, `fit_motor_characterization_from_csv`, `load_robot_model` | Native MJCF/URDF/SDF/USDA loaders + hardware presets + bench CSV motor Sys-ID |
+| `proofs/lean4/` | Self-contained Lean 4 formal proof suite (`ChronoProofs`) | `29` machine-checked theorems (`0 sorry`, `0 admit`, CI-gated via `lake build`) |
 | `chrono/ppo.py` | `ChronoPPO(obs_dim, act_dim, critic_dim=..., hidden_dims=(h0,h1,h2), ...)` | Accepts NumPy arrays OR zero-copy PyTorch CUDA/HIP tensors (`.data_ptr()`) |
 | `chrono/ddp.py` | `fedavg_state_dicts` + `chan_merge_normalizers` (exact float64 incremental Chan merge) | Prevents exponential count drift across multi-GPU DDP workers |
 | `chrono/autotune.py` | `detect_gpu_profile()`, `resolve_gpu_module()`, `shared_lib_path()` | Auto-selects best native binary per backend/arch |
@@ -76,6 +80,9 @@ ppo.close()
 | `CHRONO_PHYS_TILE` | integer `>= 128` (Wave32-rounded) | Overrides auto-tuned L2 physics batch tile size |
 | `CHRONO_PPO_MICRO_MB` | integer `>= 256` | Overrides auto-tuned L2 PPO micro-batch size (exact gradients via `beta=1.0f` accum) |
 | `CHRONO_PHYS_BLK` | `32`, `64`, `128` | Overrides physics block size (default `64` on CUDA/RDNA/Metal, `128` on CDNA) |
+| `CHRONO_PHYSICS_MODE` | `light` (default) / `accurate` | Selects default `--light` (roofline) or `--accurate` (Stribeck, viscoelastic, 3D rolling/spin, motors, ISA air) mode |
+| `CHRONO_ELEVATION_M` | float (`0.0` default) | Elevation in meters for ISA air density in `--accurate` mode |
+| `CHRONO_WIND_X/Y/Z` | float (`0.0` default) | World wind velocity vector components (m/s) in `--accurate` mode |
 
 ---
 
@@ -96,6 +103,8 @@ Whenever an agent edits any `.gpu`, `.metal`, `.hpp`, or `.cpp` file in `chrono/
    - Metal (macOS): `bash chrono/native/build_metal.sh`
 5. **Verification Gates (ALL MUST PASS):**
    - `python tests/audit_kernels.py` (72/72 kernel parity, 0 Metal lambdas, pure LF, zero stray leaks)
+   - `cd proofs/lean4 && lake build` (29 machine-checked Lean 4 theorems, 0 `sorry` / `admit`)
+   - `python tests/test_chrono_v2_features.py --gpu --backend <cuda|rocm|metal>` (`--light`/`--accurate`, ISA ground-level drag, Stribeck, 3D rolling/spin couple, motor back-EMF/thermal/backlash, `ChronoDR`, URDF/SDF/USDA & CSV Sys-ID)
    - `python tests/test_chrono_sdk.py --backend <cuda|rocm|metal>` (Quadruped + FixedArm MuJoCo parity, Standalone PPO convergence, DDP Chan merge, checkpoint exactness, Chrono Studio smoke tests).
 
 ---

@@ -1,30 +1,74 @@
 """Chrono — Hardware-Roofline Multi-Vendor GPU Physics Simulator & RL SDK.
 
-Runs exact MuJoCo-compatible articulated rigid-body dynamics (branch-compressed
-World-Origin Featherstone ABA + analytical SDF narrowphase + 3-tier register-resident
-Delassus SPG contact solver) and standalone task-agnostic GPU PPO / Multi-GPU DDP
-across NVIDIA CUDA (sm_75..sm_120), AMD ROCm (RDNA2/3/4, CDNA, iGPU APUs),
-and Apple Silicon Metal 3/4 (M1..M5+).
+Runs exact MuJoCo-compatible articulated rigid-body dynamics in `--light` (maximum
+roofline throughput) or `--accurate` (Lean-4-verified Stribeck stick-slip contacts,
+Hunt-Crossley viscoelasticity, electromechanical motor envelopes, and ISA ground-level
+aerodynamics) modes with built-in GPU-native Domain Randomization (`ChronoDR`),
+multi-format robot importers (MJCF / URDF / SDF / USDA), real-world robot & motor
+characterization sys-id, and standalone GPU PPO / Multi-GPU DDP across NVIDIA CUDA,
+AMD ROCm, Apple Silicon Metal 3/4, and CPU iGPUs.
 """
 
 from .autotune import GpuProfile, detect_gpu_profile, resolve_gpu_module, shared_lib_path
+from .characterization import (
+    ACTUATOR_PRESETS,
+    CONTACT_MATERIAL_PRESETS,
+    ActuatorCharacterization,
+    ContactMaterialPair,
+    RobotCharacterization,
+    fit_motor_characterization_from_csv,
+    load_robot_model,
+    sdf_to_mjcf_xml,
+    urdf_to_mjcf_xml,
+    usda_to_mjcf_xml,
+)
 from .ddp import chan_merge_normalizers, fedavg_state_dicts
+from .domain_randomization import ChronoDR, DRConfig, DRSample
 from .model_extractor import ChronoModelData, extract_mujoco_model
 from .physics import ChronoPhysics
+from .physics_config import (
+    AtmosphereConfig,
+    ContactConfig,
+    MotorConfig,
+    PhysicsConfig,
+    add_physics_mode_args,
+    compute_isa_air_density,
+    physics_config_from_args,
+)
 from .ppo import ChronoPPO
 
-__version__ = "1.0.0"
+__version__ = "2.0.0-dev"
 
 __all__ = [
     "__version__",
+    "ACTUATOR_PRESETS",
+    "CONTACT_MATERIAL_PRESETS",
+    "ActuatorCharacterization",
+    "AtmosphereConfig",
+    "ChronoDR",
     "ChronoModelData",
     "ChronoPhysics",
     "ChronoPPO",
+    "ContactConfig",
+    "ContactMaterialPair",
+    "DRConfig",
+    "DRSample",
     "GpuProfile",
+    "MotorConfig",
+    "PhysicsConfig",
+    "RobotCharacterization",
+    "add_physics_mode_args",
     "chan_merge_normalizers",
+    "compute_isa_air_density",
     "detect_gpu_profile",
     "extract_mujoco_model",
     "fedavg_state_dicts",
+    "fit_motor_characterization_from_csv",
+    "load_robot_model",
+    "physics_config_from_args",
     "resolve_gpu_module",
+    "sdf_to_mjcf_xml",
     "shared_lib_path",
+    "urdf_to_mjcf_xml",
+    "usda_to_mjcf_xml",
 ]

@@ -18,7 +18,22 @@ jobs:
         run: python -m pip install --upgrade pip numpy
       - name: Run CUDA/ROCm/Metal kernel ABI, 0-lambda & LF audit
         run: python tests/audit_kernels.py
-      - name: Verify Python package syntax & Chrono Studio CPU tests
+      - name: Verify Python package syntax, SDK & v2.0 feature tests
         run: |
           python -m compileall -q chrono benchmarks examples tests
           python tests/test_chrono_sdk.py --cpu-only
+          python tests/test_chrono_v2_features.py
+
+  lean4-formal-proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lean 4 toolchain via elan
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build & verify zero-sorry Lean 4 physics proofs
+        working-directory: proofs/lean4
+        run: |
+          lake build
+          ! grep -rnE '\b(sorry|admit)\b' ChronoProofs.lean ChronoProofs/
