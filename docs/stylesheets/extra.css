@@ -1,9 +1,20 @@
 /* Chrono Material Design Docs Polish */
 
 .md-typeset img {
+  width: 100%;
+  height: auto;
   border-radius: 8px;
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
   border: 1px solid var(--md-default-fg-color--lightest);
+  cursor: zoom-in;
+}
+
+.md-header__button.md-logo img {
+  width: auto;
+  box-shadow: none;
+  border: none;
+  border-radius: 0;
+  cursor: pointer;
 }
 
 .md-typeset .grid.cards > ul > li {
