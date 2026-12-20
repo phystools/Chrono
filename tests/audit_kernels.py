@@ -98,9 +98,9 @@ def main() -> int:
             continue
         if p.resolve() == pathlib.Path(__file__).resolve():
             continue
-        if any(part in {".git", "__pycache__", ".pytest_cache"} for part in p.parts):
+        if any(part in {".git", "__pycache__", ".pytest_cache", "node_modules", ".astro", "dist"} for part in p.parts):
             continue
-        if p.suffix in {".pyc", ".pyo", ".png", ".jpg", ".mp4", ".pt", ".so", ".dll", ".dylib", ".fatbin", ".hsaco", ".metallib"}:
+        if p.suffix in {".pyc", ".pyo", ".png", ".jpg", ".svg", ".mp4", ".pt", ".so", ".dll", ".dylib", ".fatbin", ".hsaco", ".metallib"}:
             continue
         txt = p.read_text(encoding="utf-8", errors="replace")
         for pat in forbidden:

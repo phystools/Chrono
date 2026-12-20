@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Chrono Hourglass Favicon">
+  <rect x="4" y="4" width="120" height="120" rx="24" fill="#3f51b5"/>
+  <g fill="#ffffff" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" xml:space="preserve">
+    <text x="26" y="21">&#160;_________&#160;</text>
+    <text x="26" y="31">|_________|</text>
+    <text x="26" y="41">&#160;\:::::::/&#160;</text>
+    <text x="26" y="51">&#160;&#160;\:::::/&#160;&#160;</text>
+    <text x="26" y="61">&#160;&#160;&#160;\:::/&#160;&#160;&#160;</text>
+    <text x="26" y="71">&#160;&#160;&#160;&#160;):(&#160;&#160;&#160;&#160;</text>
+    <text x="26" y="81">&#160;&#160;&#160;/&#160;.&#160;\&#160;&#160;&#160;</text>
+    <text x="26" y="91">&#160;&#160;/&#160;.:.&#160;\&#160;&#160;</text>
+    <text x="26" y="101">&#160;/:::::::\&#160;</text>
+    <text x="26" y="111">|_________|</text>
+  </g>
+</svg>

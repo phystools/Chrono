@@ -1,4 +1,4 @@
-name: Deploy Docs (Material for MkDocs)
+name: Deploy Docs (Astro Starlight)
 
 on:
   push:
@@ -19,21 +19,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Install Material for MkDocs
-        run: |
-          python -m pip install --upgrade pip
-          pip install "mkdocs-material>=9.5,<10" "mkdocs-glightbox>=0.4"
-      - name: Build static site (strict)
-        run: mkdocs build --strict
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Install dependencies
+        working-directory: website
+        run: npm ci
+      - name: Build Astro Starlight docs
+        working-directory: website
+        run: npm run build
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: website/dist
 
   deploy:
     environment:

@@ -1,0 +1,75 @@
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+
+export default defineConfig({
+  site: 'https://phystools.github.io',
+  base: '/Chrono',
+  markdown: {
+    remarkPlugins: [remarkMath],
+    rehypePlugins: [rehypeKatex],
+  },
+  integrations: [
+    starlight({
+      title: 'Chrono',
+      description: 'Hardware-Roofline Multi-Vendor GPU Articulated Physics Simulator & Standalone RL SDK',
+      logo: {
+        light: './src/assets/logo-light.svg',
+        dark: './src/assets/logo-dark.svg',
+        alt: 'Chrono ASCII Hourglass Logo',
+      },
+      favicon: '/favicon.svg',
+      social: [
+        { icon: 'github', label: 'GitHub', href: 'https://github.com/phystools/Chrono' },
+      ],
+      editLink: {
+        baseUrl: 'https://github.com/phystools/Chrono/edit/main/website/',
+      },
+      customCss: ['./src/styles/custom.css'],
+      head: [
+        { tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.googleapis.com' } },
+        { tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' } },
+        {
+          tag: 'link',
+          attrs: {
+            rel: 'stylesheet',
+            href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap',
+          },
+        },
+        {
+          tag: 'link',
+          attrs: {
+            rel: 'stylesheet',
+            href: 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css',
+          },
+        },
+        { tag: 'meta', attrs: { property: 'og:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Chrono v1.0 — 100M humanoid RL steps in 9.1 seconds' } },
+        { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
+        {
+          tag: 'script',
+          attrs: { type: 'module', src: '/Chrono/enhance.js' },
+        },
+      ],
+      sidebar: [
+        { label: 'Overview', link: '/' },
+        {
+          label: 'Guides',
+          items: [
+            { label: "Beginner's Guide", link: '/guides/beginner/' },
+            { label: 'Advanced & Porting Guide', link: '/guides/advanced/' },
+            { label: 'Chrono Studio (GUI & CLI)', link: '/guides/studio/' },
+          ],
+        },
+        { label: 'Benchmarks & Roofline', link: '/benchmarks/' },
+        { label: 'AI Agents & API', link: '/reference/agent-guide/' },
+        { label: 'License (MITNC-1.0)', link: '/license/' },
+        { label: 'phystools Portal ↗', link: 'https://phystools.github.io/' },
+      ],
+    }),
+  ],
+});

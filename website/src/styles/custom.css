@@ -1,0 +1,146 @@
+/* Unified Modern Minimalist Astro Starlight Design System (Chrono) */
+
+:root {
+  --sl-font: 'Inter', system-ui, -apple-system, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Dark mode — clean zinc + electric indigo */
+  --sl-color-accent-low: #1e1b4b;
+  --sl-color-accent: #6366f1;
+  --sl-color-accent-high: #c7d2fe;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #eef2ff;
+  --sl-color-accent: #4f46e5;
+  --sl-color-accent-high: #312e81;
+  --sl-color-bg: #ffffff;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #fafafa;
+}
+
+.site-title img {
+  height: 1.85rem;
+  width: auto;
+}
+
+.chrono-hero-grid {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  flex-wrap: wrap;
+  padding: 1.25rem 0 1.75rem 0;
+}
+
+.chrono-ascii-card {
+  margin: 0 !important;
+  padding: 1rem 1.35rem !important;
+  border-radius: 14px;
+  border: 1px solid var(--sl-color-hairline-light);
+  background: var(--sl-color-bg-sidebar);
+  color: var(--sl-color-accent-high);
+  font-family: var(--sl-font-mono);
+  font-size: 0.92rem;
+  line-height: 1.18;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
+  user-select: all;
+  flex-shrink: 0;
+}
+
+[data-theme='light'] .chrono-ascii-card {
+  color: #18181b;
+  background: #fafafa;
+  border-color: #e4e4e7;
+}
+
+.chrono-hero-copy {
+  flex: 1 1 360px;
+}
+
+.chrono-hero-copy h1 {
+  font-size: clamp(2rem, 4vw, 3rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  margin: 0 0 0.65rem 0 !important;
+  line-height: 1.1;
+}
+
+.chrono-hero-copy p {
+  font-size: 1.08rem;
+  color: var(--sl-color-gray-2);
+  margin: 0 0 1.3rem 0;
+  line-height: 1.6;
+}
+
+.chrono-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+}
+
+.chrono-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.62rem 1.15rem;
+  border-radius: 999px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-decoration: none !important;
+  border: 1px solid var(--sl-color-hairline-light);
+  color: var(--sl-color-text) !important;
+  background: var(--sl-color-bg);
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.chrono-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--sl-color-accent);
+}
+
+.chrono-btn--primary {
+  background: var(--sl-color-accent);
+  border-color: var(--sl-color-accent);
+  color: #ffffff !important;
+}
+
+.chrono-btn--primary:hover {
+  opacity: 0.92;
+}
+
+/* High-legibility zoomable figures */
+.sl-markdown-content img {
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--sl-color-hairline-light);
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+  cursor: zoom-in;
+}
+
+dialog.chrono-lightbox {
+  padding: 0;
+  border: none;
+  background: transparent;
+  max-width: 96vw;
+  max-height: 94vh;
+  overflow: visible;
+}
+
+dialog.chrono-lightbox::backdrop {
+  background: rgba(9, 9, 11, 0.82);
+  backdrop-filter: blur(4px);
+}
+
+dialog.chrono-lightbox img {
+  max-width: 96vw;
+  max-height: 92vh;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  background: #ffffff;
+  cursor: zoom-out;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
