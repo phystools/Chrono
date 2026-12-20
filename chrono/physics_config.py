@@ -181,7 +181,7 @@ def add_physics_mode_args(parser: argparse.ArgumentParser) -> None:
         dest="physics_mode",
         action="store_const",
         const="light",
-        help="Chrono --light mode: maximum roofline throughput (branch-slot ABA + 3-tier SPG)",
+        help="Chrono --light mode: maximum roofline throughput (branch-slot ABA + 4-tier level-sync SPG)",
     )
     grp.add_argument(
         "--accurate",

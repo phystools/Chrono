@@ -142,7 +142,8 @@ inline float3s q_rot_inv(float4s q, float3s v) {
 
 inline float4s q_from_axis_angle(float3s axis, float ang) {
     float ha = 0.5f * ang;
-    float s = sin(ha), c = cos(ha);
+    float c;
+    float s = sincos(ha, c);
     return {c, axis.x * s, axis.y * s, axis.z * s};
 }
 

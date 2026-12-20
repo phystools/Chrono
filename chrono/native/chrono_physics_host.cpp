@@ -215,10 +215,16 @@ struct HyperSimCtx {
     std::string backend_name;
     std::string device_name;
     void* stream = nullptr;
+    void* stream_t1 = nullptr;
+    void* stream_t2 = nullptr;
+    void* ev_fork = nullptr;
+    void* ev_j1 = nullptr;
+    void* ev_j2 = nullptr;
     void* mod = nullptr;
 
     void* k_aba = nullptr;
     void* k_narrow = nullptr;
+    void* k_del_reg5 = nullptr;
     void* k_del_reg10 = nullptr;
     void* k_del_reg21 = nullptr;
     void* k_del_reg32 = nullptr;
@@ -246,9 +252,38 @@ struct HyperSimCtx {
     float*   d_motor_coulomb_fric = nullptr;
     float*   d_motor_backlash = nullptr;
 
+    // Static 1-step CUDA/HIP Graph cache (zero host launch overhead per physics step)
+    void*    step_graph_exec = nullptr;
+    int32_t  g_decim = -1;
+    int32_t  g_pg_iters = -1;
+    uint32_t g_tgt_mask = 0xFFFFFFFFu;
+    uint32_t g_tile_envs = 0u;
+    bool     graph_failed = false;
+
     // Track all device allocations for clean teardown
     std::vector<void*> dev_allocs;
 };
+
+void invalidate_step_graph(HyperSimCtx* ctx) {
+    if (ctx && ctx->step_graph_exec) {
+        ctx->gpu->sync_stream(ctx->stream);
+        ctx->gpu->graph_exec_destroy(ctx->step_graph_exec);
+        ctx->step_graph_exec = nullptr;
+    }
+}
+
+bool chrono_env_disabled(const char* name) {
+#ifdef _WIN32
+    char buf[16] = {};
+    if (GetEnvironmentVariableA(name, buf, static_cast<DWORD>(sizeof(buf))) > 0) {
+        return buf[0] == '0' || buf[0] == 'f' || buf[0] == 'F' || buf[0] == 'n' || buf[0] == 'N';
+    }
+    return false;
+#else
+    const char* v = std::getenv(name);
+    return (v != nullptr) && (v[0] == '0' || v[0] == 'f' || v[0] == 'F' || v[0] == 'n' || v[0] == 'N');
+#endif
+}
 
 template <typename T>
 bool alloc_dev(HyperSimCtx* ctx, T*& ptr, size_t count, bool zero = true) {
@@ -331,6 +366,7 @@ HS_EXPORT void* hsim_create_generic(
         : "hypersim_delassus_reg10_blk32_w32_f32";
     if (!ctx->gpu->get_function(ctx->mod, "hypersim_aba_substep_f32", ctx->k_aba) ||
         !ctx->gpu->get_function(ctx->mod, "hypersim_narrowphase_f32", ctx->k_narrow) ||
+        !ctx->gpu->get_function(ctx->mod, "hypersim_delassus_reg5_pack2_w32_f32", ctx->k_del_reg5) ||
         !ctx->gpu->get_function(ctx->mod, reg10_name, ctx->k_del_reg10) ||
         !ctx->gpu->get_function(ctx->mod, "hypersim_delassus_reg21_w32_f32", ctx->k_del_reg21) ||
         !ctx->gpu->get_function(ctx->mod, "hypersim_delassus_reg32_w32_f32", ctx->k_del_reg32) ||
@@ -340,6 +376,21 @@ HS_EXPORT void* hsim_create_generic(
         ctx->gpu->destroy_stream(ctx->stream);
         delete ctx;
         return nullptr;
+    }
+    if (ctx->gpu->has_events() && ctx->gpu->has_graphs()) {
+        if (ctx->gpu->create_stream(ctx->stream_t1) &&
+            ctx->gpu->create_stream(ctx->stream_t2) &&
+            ctx->gpu->event_create(ctx->ev_fork) &&
+            ctx->gpu->event_create(ctx->ev_j1) &&
+            ctx->gpu->event_create(ctx->ev_j2)) {
+            // Multi-stream DAG fork-join enabled
+        } else {
+            if (ctx->ev_j2) { ctx->gpu->event_destroy(ctx->ev_j2); ctx->ev_j2 = nullptr; }
+            if (ctx->ev_j1) { ctx->gpu->event_destroy(ctx->ev_j1); ctx->ev_j1 = nullptr; }
+            if (ctx->ev_fork) { ctx->gpu->event_destroy(ctx->ev_fork); ctx->ev_fork = nullptr; }
+            if (ctx->stream_t2) { ctx->gpu->destroy_stream(ctx->stream_t2); ctx->stream_t2 = nullptr; }
+            if (ctx->stream_t1) { ctx->gpu->destroy_stream(ctx->stream_t1); ctx->stream_t1 = nullptr; }
+        }
     }
 
     size_t Bs = static_cast<size_t>(B);
@@ -355,8 +406,8 @@ HS_EXPORT void* hsim_create_generic(
         alloc_dev(ctx, S.ctrl, NU * Bs) &&
         alloc_dev(ctx, S.act_force, NU * Bs) &&
         alloc_dev(ctx, S.qfrc_bias, NV * Bs) &&
-        alloc_dev(ctx, S.xpos, NB * 3 * Bs, false) &&
-        alloc_dev(ctx, S.xquat, NB * 4 * Bs, false) &&
+        alloc_dev(ctx, S.xpos, NB * 3 * Bs_pad, false) &&
+        alloc_dev(ctx, S.xquat, NB * 4 * Bs_pad, false) &&
         alloc_dev(ctx, S.vel, NB * 6 * Bs_pad, false) &&
         alloc_dev(ctx, S.S_ax, 0, false) &&
         alloc_dev(ctx, S.S_tr, 0, false) &&
@@ -395,7 +446,7 @@ HS_EXPORT void* hsim_create_generic(
         alloc_dev(ctx, S.ws_nc, Bs, true) &&
         alloc_dev(ctx, S.ws_key, static_cast<size_t>(HS_MAX_CON) * Bs_pad, false) &&
         alloc_dev(ctx, S.ws_lam, static_cast<size_t>(3 * HS_MAX_CON) * Bs_pad, false) &&
-        alloc_dev(ctx, S.spg_work, static_cast<size_t>(12) * Bs_pad + 16u, true) &&
+        alloc_dev(ctx, S.spg_work, static_cast<size_t>(13) * Bs_pad + 16u, true) &&
         alloc_dev(ctx, ctx->d_tgt_slot, 4 * Bs) &&
         alloc_dev(ctx, ctx->d_tgt_smear, 4 * Bs) &&
         alloc_dev(ctx, ctx->d_tgt_pos, 12 * Bs) &&
@@ -426,8 +477,16 @@ HS_EXPORT void* hsim_create(
 HS_EXPORT void hsim_destroy(void* handle) {
     auto* ctx = static_cast<HyperSimCtx*>(handle);
     if (!ctx) return;
+    invalidate_step_graph(ctx);
     ctx->gpu->sync_stream(ctx->stream);
+    if (ctx->stream_t1) ctx->gpu->sync_stream(ctx->stream_t1);
+    if (ctx->stream_t2) ctx->gpu->sync_stream(ctx->stream_t2);
     for (void* p : ctx->dev_allocs) ctx->gpu->free_dev(p);
+    if (ctx->ev_j2) ctx->gpu->event_destroy(ctx->ev_j2);
+    if (ctx->ev_j1) ctx->gpu->event_destroy(ctx->ev_j1);
+    if (ctx->ev_fork) ctx->gpu->event_destroy(ctx->ev_fork);
+    if (ctx->stream_t2) ctx->gpu->destroy_stream(ctx->stream_t2);
+    if (ctx->stream_t1) ctx->gpu->destroy_stream(ctx->stream_t1);
     if (ctx->mod) ctx->gpu->unload_module(ctx->mod);
     if (ctx->stream) ctx->gpu->destroy_stream(ctx->stream);
     delete ctx;
@@ -820,9 +879,18 @@ HS_EXPORT int hsim_step_physics(
     if (!ctx || num_steps <= 0 || decimation <= 0) return -1;
     uint32_t B = ctx->B;
     uint32_t blk = (ctx->dev_prof.phys_block_size > 0u) ? ctx->dev_prof.phys_block_size : 64u;
+    if (std::strcmp(ctx->dev_prof.backend, "cuda") == 0 && ctx->dev_prof.wave_size == 32 &&
+        ctx->dev_prof.num_multiprocessors <= 80 && ctx->nb >= 48) {
+        blk = 32u; // Finer wave-granularity scheduling cuts SM tail quantization on large-NB L2-tiled batches
+    }
+    if (const char* eb = std::getenv("CHRONO_PHYS_BLK")) {
+        int bv = std::atoi(eb);
+        if (bv == 32 && ctx->dev_prof.wave_size == 32) blk = 32u;
+        else if (bv == 64 || bv == 128) blk = static_cast<uint32_t>(bv);
+    }
     const size_t l2_b = ctx->gpu->l2_cache_bytes();
     const auto arch_tun = gpu_sim::query_arch_tuning(ctx->dev_prof, l2_b);
-    uint32_t tile_envs = gpu_sim::recommended_phys_tile_envs(ctx->dev_prof, l2_b);
+    uint32_t tile_envs = gpu_sim::recommended_phys_tile_envs(ctx->dev_prof, l2_b, ctx->nb, ctx->M.n_br_slots);
 
     if (tgt_slot_b4) ctx->gpu->memcpy_h2d_async(ctx->d_tgt_slot, tgt_slot_b4, static_cast<size_t>(B) * 4 * sizeof(int32_t), ctx->stream);
     if (tgt_smear_b4) ctx->gpu->memcpy_h2d_async(ctx->d_tgt_smear, tgt_smear_b4, static_cast<size_t>(B) * 4 * sizeof(int32_t), ctx->stream);
@@ -831,16 +899,41 @@ HS_EXPORT int hsim_step_physics(
     const int32_t* ts_p = tgt_slot_b4 ? ctx->d_tgt_slot : nullptr;
     const int32_t* sm_p = tgt_smear_b4 ? ctx->d_tgt_smear : nullptr;
     const float*   tp_p = tgt_pos_b12 ? ctx->d_tgt_pos : nullptr;
+    const uint32_t tgt_mask = (ts_p ? 1u : 0u) | (sm_p ? 2u : 0u) | (tp_p ? 4u : 0u);
+    const bool prof_on = gpu_sim::hs_env_flag_on("CHRONO_PROFILE");
+    const bool use_graph = !prof_on && arch_tun.prefer_graph && ctx->gpu->has_graphs() && !ctx->graph_failed &&
+                           !chrono_env_disabled("CHRONO_USE_GRAPH") && !chrono_env_disabled("HYPERSIM_USE_GRAPH");
 
-    for (int32_t st = 0; st < num_steps; ++st) {
+    const bool can_dag = !prof_on && ctx->stream_t1 && ctx->stream_t2 && ctx->ev_fork && ctx->ev_j1 && ctx->ev_j2;
+    struct ProfSpan { int cat; void* ev0; void* ev1; };
+    auto emit_one_step = [&](bool record_prof, std::vector<ProfSpan>* spans) -> bool {
+        auto launch_prof = [&](int cat, void* fn, uint32_t gx, uint32_t bx, void* strm, void** args) -> bool {
+            void* ev0 = nullptr;
+            void* ev1 = nullptr;
+            if (record_prof && spans) {
+                ctx->gpu->event_create(ev0);
+                ctx->gpu->event_create(ev1);
+                ctx->gpu->event_record(ev0, strm);
+            }
+            bool ok = ctx->gpu->launch(fn, gx, 1, 1, bx, 1, 1, 0, strm, args);
+            if (record_prof && spans && ev0 && ev1) {
+                ctx->gpu->event_record(ev1, strm);
+                spans->push_back({cat, ev0, ev1});
+            }
+            return ok;
+        };
+
+        uint32_t r10_blk = (ctx->dev_prof.wave_size == 64u) ? 64u : 32u;
+        uint32_t mp = (ctx->dev_prof.num_multiprocessors > 0) ? static_cast<uint32_t>(ctx->dev_prof.num_multiprocessors) : 16u;
+        uint32_t mult = (arch_tun.delspg_grid_mult > 0u) ? arch_tun.delspg_grid_mult : 1u;
+        uint32_t g5  = mp * 24u * mult;
+        uint32_t g10 = mp * 16u * mult, g21 = mp * 8u * mult, g32 = mp * 6u * mult;
         for (uint32_t e_off = 0u; e_off < B; e_off += tile_envs) {
             uint32_t e_end = (e_off + tile_envs < B) ? (e_off + tile_envs) : B;
             uint32_t n_tile = e_end - e_off;
             uint32_t grd = (n_tile + blk - 1u) / blk;
-            uint32_t r10_blk = (ctx->dev_prof.wave_size == 64u) ? 64u : 32u;
-            uint32_t mp = (ctx->dev_prof.num_multiprocessors > 0) ? static_cast<uint32_t>(ctx->dev_prof.num_multiprocessors) : 16u;
-            uint32_t mult = (arch_tun.delspg_grid_mult > 0u) ? arch_tun.delspg_grid_mult : 1u;
-            uint32_t g10 = mp * 16u * mult, g21 = mp * 8u * mult, g32 = mp * 6u * mult;
+            uint32_t r5_max  = (n_tile + 3u) / 4u;
+            uint32_t r5_grd  = (r5_max < g5) ? r5_max : g5;
             uint32_t r10_max = (ctx->dev_prof.wave_size == 64u) ? ((n_tile + 1u) / 2u) : n_tile;
             uint32_t r10_grd = (r10_max < g10) ? r10_max : g10;
             uint32_t r21_grd = (n_tile < g21) ? n_tile : g21;
@@ -849,19 +942,110 @@ HS_EXPORT int hsim_step_physics(
                 uint32_t e_end_aba = (sub + 1 < decimation) ? (e_end | 0x80000000u) : e_end;
                 void* aba_args[] = {&ctx->d_M, &ctx->d_S, &B, &e_off, &e_end_aba};
                 void* a_args[] = {&ctx->d_M, &ctx->d_S, &B, &e_off, &e_end};
-                if (!ctx->gpu->launch(ctx->k_aba, grd, 1, 1, blk, 1, 1, 0, ctx->stream, aba_args)) return -1;
-                if (!ctx->gpu->launch(ctx->k_narrow, grd, 1, 1, blk, 1, 1, 0, ctx->stream, a_args)) return -1;
+                if (!launch_prof(0, ctx->k_aba, grd, blk, ctx->stream, aba_args)) return false;
+                if (!launch_prof(1, ctx->k_narrow, grd, blk, ctx->stream, a_args)) return false;
 
                 int32_t pg_sub = (sub + 1 < decimation) ? (pg_iters | 0x40000000) : pg_iters;
                 void* r10_args[] = {&ctx->d_M, &ctx->d_S, &pg_sub, &B, &e_off, &e_end};
-                if (!ctx->gpu->launch(ctx->k_del_reg10, r10_grd, 1, 1, r10_blk, 1, 1, 0, ctx->stream, r10_args)) return -1;
                 void* rt_args[] = {&ctx->d_M, &ctx->d_S, &pg_sub, &B};
-                if (!ctx->gpu->launch(ctx->k_del_reg21, r21_grd, 1, 1, 64, 1, 1, 0, ctx->stream, rt_args)) return -1;
-                if (!ctx->gpu->launch(ctx->k_del_reg32, r32_grd, 1, 1, 96, 1, 1, 0, ctx->stream, rt_args)) return -1;
-                if (!ctx->gpu->launch(ctx->k_epilogue, grd, 1, 1, blk, 1, 1, 0, ctx->stream, a_args)) return -1;
+                if (can_dag) {
+                    // Concurrent DAG fork-join across disjoint contact tiers (captured natively into cudaGraph/hipGraph!)
+                    ctx->gpu->event_record(ctx->ev_fork, ctx->stream);
+                    ctx->gpu->stream_wait_event(ctx->stream_t1, ctx->ev_fork);
+                    ctx->gpu->stream_wait_event(ctx->stream_t2, ctx->ev_fork);
+                    if (!launch_prof(2, ctx->k_del_reg5,  r5_grd,  64,      ctx->stream,    r10_args)) return false;
+                    if (!launch_prof(3, ctx->k_del_reg10, r10_grd, r10_blk, ctx->stream_t1, r10_args)) return false;
+                    if (!launch_prof(4, ctx->k_del_reg21, r21_grd, 64,      ctx->stream_t1, rt_args)) return false;
+                    if (!launch_prof(5, ctx->k_del_reg32, r32_grd, 96,      ctx->stream_t2, rt_args)) return false;
+                    ctx->gpu->event_record(ctx->ev_j1, ctx->stream_t1);
+                    ctx->gpu->event_record(ctx->ev_j2, ctx->stream_t2);
+                    ctx->gpu->stream_wait_event(ctx->stream, ctx->ev_j1);
+                    ctx->gpu->stream_wait_event(ctx->stream, ctx->ev_j2);
+                } else {
+                    if (!launch_prof(2, ctx->k_del_reg5,  r5_grd,  64,      ctx->stream, r10_args)) return false;
+                    if (!launch_prof(3, ctx->k_del_reg10, r10_grd, r10_blk, ctx->stream, r10_args)) return false;
+                    if (!launch_prof(4, ctx->k_del_reg21, r21_grd, 64,      ctx->stream, rt_args)) return false;
+                    if (!launch_prof(5, ctx->k_del_reg32, r32_grd, 96,      ctx->stream, rt_args)) return false;
+                }
+                if (!launch_prof(6, ctx->k_epilogue, grd, blk, ctx->stream, a_args)) return false;
             }
             void* r_args[] = {&ctx->d_M, &ctx->d_S, &ts_p, &sm_p, &tp_p, &B, &e_off, &e_end};
-            if (!ctx->gpu->launch(ctx->k_rec_con, grd, 1, 1, blk, 1, 1, 0, ctx->stream, r_args)) return -1;
+            if (!launch_prof(7, ctx->k_rec_con, grd, blk, ctx->stream, r_args)) return false;
+        }
+        return true;
+    };
+
+    if (use_graph) {
+        const bool need_cap = (ctx->step_graph_exec == nullptr) ||
+                              ctx->g_decim != decimation ||
+                              ctx->g_pg_iters != pg_iters ||
+                              ctx->g_tgt_mask != tgt_mask ||
+                              ctx->g_tile_envs != tile_envs;
+        if (need_cap) {
+            invalidate_step_graph(ctx);
+            if (ctx->gpu->stream_begin_capture(ctx->stream)) {
+                bool body_ok = emit_one_step(false, nullptr);
+                void* graph = nullptr;
+                bool end_ok = ctx->gpu->stream_end_capture(ctx->stream, graph);
+                if (body_ok && end_ok && graph) {
+                    void* gexec = nullptr;
+                    if (ctx->gpu->graph_instantiate(gexec, graph) && gexec) {
+                        ctx->step_graph_exec = gexec;
+                        ctx->g_decim = decimation;
+                        ctx->g_pg_iters = pg_iters;
+                        ctx->g_tgt_mask = tgt_mask;
+                        ctx->g_tile_envs = tile_envs;
+                    } else {
+                        ctx->graph_failed = true;
+                    }
+                    ctx->gpu->graph_destroy(graph);
+                } else {
+                    if (graph) ctx->gpu->graph_destroy(graph);
+                    ctx->graph_failed = true;
+                }
+            } else {
+                ctx->graph_failed = true;
+            }
+        }
+    }
+
+    if (use_graph && ctx->step_graph_exec) {
+        for (int32_t st = 0; st < num_steps; ++st) {
+            if (!ctx->gpu->graph_launch(ctx->step_graph_exec, ctx->stream)) return -1;
+        }
+    } else if (prof_on) {
+        std::vector<ProfSpan> spans;
+        spans.reserve(static_cast<size_t>(num_steps) * static_cast<size_t>(decimation * 7 + 1));
+        for (int32_t st = 0; st < num_steps; ++st) {
+            if (!emit_one_step(true, &spans)) return -1;
+        }
+        if (!ctx->gpu->sync_stream(ctx->stream)) return -1;
+        double acc_ms[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (const auto& sp : spans) {
+            float ms = 0.0f;
+            ctx->gpu->event_elapsed_ms(ms, sp.ev0, sp.ev1);
+            acc_ms[sp.cat] += static_cast<double>(ms);
+            ctx->gpu->event_destroy(sp.ev0);
+            ctx->gpu->event_destroy(sp.ev1);
+        }
+        double tot = acc_ms[0] + acc_ms[1] + acc_ms[2] + acc_ms[3] + acc_ms[4] + acc_ms[5] + acc_ms[6] + acc_ms[7];
+        std::fprintf(
+            stderr,
+            "[CHRONO_PROFILE] B=%u tile=%u steps=%d dec=%d | tot=%.3fms | aba=%.3f(%.1f%%) narrow=%.3f(%.1f%%) "
+            "reg5=%.3f(%.1f%%) reg10=%.3f(%.1f%%) reg21=%.3f(%.1f%%) reg32=%.3f(%.1f%%) epi=%.3f(%.1f%%) rec=%.3f(%.1f%%)\n",
+            B, tile_envs, num_steps, decimation, tot,
+            acc_ms[0], 100.0 * acc_ms[0] / (tot + 1e-9),
+            acc_ms[1], 100.0 * acc_ms[1] / (tot + 1e-9),
+            acc_ms[2], 100.0 * acc_ms[2] / (tot + 1e-9),
+            acc_ms[3], 100.0 * acc_ms[3] / (tot + 1e-9),
+            acc_ms[4], 100.0 * acc_ms[4] / (tot + 1e-9),
+            acc_ms[5], 100.0 * acc_ms[5] / (tot + 1e-9),
+            acc_ms[6], 100.0 * acc_ms[6] / (tot + 1e-9),
+            acc_ms[7], 100.0 * acc_ms[7] / (tot + 1e-9));
+        return 0;
+    } else {
+        for (int32_t st = 0; st < num_steps; ++st) {
+            if (!emit_one_step(false, nullptr)) return -1;
         }
     }
     if (sync_after) {

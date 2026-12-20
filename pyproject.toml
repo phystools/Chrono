@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phystools-chrono"
-version = "2.0.0-dev"
+version = "2.0.0"
 description = "Chrono — Hardware-Roofline Multi-Vendor GPU Physics Simulator & RL SDK (CUDA, ROCm, Apple Metal, CPU iGPUs)"
 readme = "README.md"
 license = "LicenseRef-MITNC-1.0"

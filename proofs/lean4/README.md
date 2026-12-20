@@ -1,10 +1,10 @@
 # Chrono v2.0 — Machine-Checked Lean 4 Physics Proofs
 
-Self-contained, zero-dependency **Lean 4** formal verification suite (`29` theorems, **`0 sorry`**, **`0 admit`**) verifying the mathematical and physical invariants of Chrono v2.0's `--accurate` contact solver, viscoelastic compliance, atmosphere/aerodynamics, electromechanical motors, and lossless 32-bit GPU contact bit-packing.
+Self-contained, zero-dependency **Lean 4** formal verification suite (`35` headline physics & solver theorems, `129` total verified theorems across all modules, **`0 sorry`**, **`0 admit`**) verifying the mathematical and physical invariants of Chrono v2.0's `--accurate` contact solver, viscoelastic compliance, level-synchronous concurrent-branch Delassus tree elimination, atmosphere/aerodynamics, electromechanical motors, and lossless 32-bit GPU contact bit-packing.
 
 Because `ChronoProofs` builds purely on Lean 4's core `Init` and `Std.Tactic.BVDecide` (zero Mathlib download), `lake build` compiles from scratch in ~3 seconds locally and in GitHub Actions CI.
 
-## Verified Theorem Inventory (`29` Theorems, `0 sorry`)
+## Verified Theorem Inventory (`35` Headline Theorems, `0 sorry`)
 
 ### `ChronoProofs/ContactCone.lean` (`15` Theorems)
 - **3D Coulomb Cone (`hs_proj_cone_3`):**
@@ -44,6 +44,15 @@ Because `ChronoProofs` builds purely on Lean 4's core `Init` and `Std.Tactic.BVD
   - `backlashDeadzone_zero_inside` — Exact zero transmitted deflection inside $[-\delta_b, +\delta_b]$.
 - **GPU Contact Bit-Packing (`hs_pack_ci` / `hs_unpack_*`):**
   - `hsPackCi_roundtrip` — `bv_decide`-verified lossless 32-bit `UInt32` round-trip for all `body < 1024`, `geom < 1024`, and `etag + 4 < 4096`.
+
+### `ChronoProofs/TreeElimination.lean` (`6` Headline / `13` Total Theorems)
+- **Level-Synchronous Concurrent-Branch Delassus Elimination (`hs_delassus_spg_reg5_core`, `hs_delassus_spg_reg_core`):**
+  - `KinematicTree.depth_step_exact` — Advancing `cur_b := parent cur_b` decreases tree depth by exactly `1` (`depth b = 1 + depth (parent b)`).
+  - `KinematicTree.depth_lt_of_proper_ancestor` — Every proper ancestor has strictly smaller depth (`depth a < depth b`), ensuring all descendants (`> d`) are eliminated strictly before level `d`.
+  - `KinematicTree.equal_depth_not_ancestor` — Two distinct bodies `u ≠ v` at equal tree depth cannot be ancestors of one another.
+  - `KinematicTree.equal_depth_disjoint_subtrees` — Distinct bodies at equal depth have completely disjoint subtrees (`∀ x, IsAncestor u x → ¬ IsAncestor v x`), guaranteeing zero cross-branch coupling or race conditions.
+  - `KinematicTree.levelSweep_reaches_root` — Exact termination in at most `max_depth` level-synchronous barriers (`3` instead of `12` on a 4-legged quadruped).
+  - `levelSync_rank1_exact` — Exact algebraic equivalence between serial single-body elimination and Chrono's concurrent `__match_any_sync`-gated rank-1 update (`body i = body j`).
 
 ## Build & Verify
 

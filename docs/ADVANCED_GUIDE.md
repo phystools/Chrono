@@ -1,6 +1,6 @@
 # Chrono — Advanced Engineering & Porting Guide
 
-This guide is for robotics engineers, RL researchers, and GPU performance engineers porting existing **MuJoCo**, **`rsl_rl`**, **`mjlab` / `mujoco-warp`**, or **Isaac Lab** environments and training pipelines into **Chrono (`v1.0`)**.
+This guide is for robotics engineers, RL researchers, and GPU performance engineers porting existing **MuJoCo**, **`rsl_rl`**, **`mjlab` / `mujoco-warp`**, or **Isaac Lab** environments and training pipelines into **Chrono (`v2.0.0`)**.
 
 ---
 
@@ -9,13 +9,13 @@ This guide is for robotics engineers, RL researchers, and GPU performance engine
 Chrono eliminates the Python/PyTorch/simulator boundary by running physics, environment logic, and PPO on **one GPU stream** and **one contiguous VRAM pool** across **CUDA (`sm_75..sm_120`)**, **ROCm (`gfx1032..gfx1200`, CDNA)**, and **Apple Metal 3/4 (`Apple7..Apple10+`)**.
 
 ### 1.1 Lossless Physics Compression (`gpu_physics.gpu` / `metal/gpu_physics.metal`)
-| Buffer | Traditional SoA | Chrono v1.0 Layout | Savings / Impact |
+| Buffer | Traditional SoA | Chrono v2.0.0 Layout | Savings / Impact |
 |---|---|---|---|
 | `S.IA` (6×6 sym inertia) | `NB × 21 × B` (`53.7 MB` @ 78b, B=8192) | **Branch-Slot Compressed** `N_BR × 21 × B_pad` (`N_BR = 4` for a 78-body dexterous humanoid) | **~19.5× smaller** active working set (`2.75 MB`), 100% lossless! |
 | `S.pA` & `S.acc` | `NB × 6 × B` | **Branch-Slot Compressed** `N_BR × 6 × B_pad` (single-parent chain bodies stay in registers!) | **~13× lower** pass-2/pass-3 DRAM traffic |
-| `S.vel` | Plain SoA (`32 KB` channel stride) | **Wave32 AoSoA32** `[w32][b][6][lane32]` | 100% coalesced 128B warp loads, L2-hot per tile |
-| `S.con_f` + `S.con_i` | `16` floats + `3` ints (`76 B`/contact) | **12-float `float4`-aligned** `S.con_f` (`48 B`/contact), `S.con_i = nullptr` (`pack_ci(b:10, g:10, etag+4:12)`) | **-37% contact VRAM**, **-53% substep contact DRAM traffic**, 0 spills |
-| Contact Solver | Dense global PGS / Newton | **3-Tier Register-Resident Delassus SPG** (`reg10_blk32` / `reg10` / `reg21` / `reg32`) | Entire `32×32` Delassus block solves in registers + wave shuffles |
+| `S.vel`, `S.xpos`/`S.xquat`, `S.U_aba[15]` | Plain SoA (`32 KB` channel stride) | **Wave32 AoSoA32** `[w32][b][...][lane32]` + 4-arg `GPU_NOINLINE` pose loader | 100% coalesced 128B warp loads, L2-hot per tile (`~368 GB/s` = `123%` L4 DRAM peak) |
+| `S.con_f` + `S.con_i` + `ws` | `16` floats + `3` ints (`76 B`/contact) | **Coalesced AoSoA32 12-float `float4`** `S.con_f` (`48 B`/contact), `S.con_i = nullptr` (`pack_ci(b:10, g:10, etag+4:12)`) | **-37% contact VRAM**, **-44% narrowphase time**, `0B` spill all 6 CUDA archs |
+| Contact Solver | Dense global PGS / Newton | **4-Tier Level-Synchronous Register-Resident Delassus SPG** (`reg5_pack2` / `reg10_blk32` / `reg10` / `reg21` / `reg32`) | 2 envs/warp Tier-0 (`80` regs), `__match_any_sync` concurrent-branch elimination (`4×` fewer barriers), register-shuffle cone projection, multi-stream DAG |
 
 ### 1.2 PPO Memory Compression & Graph Capture (`ppo_kernels.gpu` / `chrono_ppo_host.cpp`)
 - **Direct 2-Byte FP16/BF16 Hidden Pyramid:** `need_f32_hidden = !use_tc`. Forward writes `Y_tc` directly from cuBLAS/MPS (`2 B/elem`); backward keeps FP16 `dX` `1024×`-scaled (`alpha_dx = 1.0f`) so gradients stay dead-center in FP16's normal range while `elu_bwd_mul_tc_f32` unscales `prev_db_out` by `1/1024` once per block. Saves **~235 MB VRAM** and **~40% hidden-layer DRAM traffic** on FP16 GPUs & iGPUs.
@@ -173,7 +173,7 @@ For the absolute hardware ceiling (zero Python loop between physics steps), keep
 1. **Direct PyTorch (`rsl_rl`) Deployment:** Any `.pt` saved by `ChronoPPO.save_checkpoint()` loads directly into standard `rsl_rl` pipelines on MuJoCo 4.1.0 with zero conversion.
 2. **ONNX Export (For C++ / Real-Robot Deployment):** Use **Chrono Studio → Sim2Sim Transfer** tab (or `chrono-studio --convert-ckpt model.pt --to onnx --out out.onnx`) to fuse the running observation normalizer (`(x - mean) / (std + 1e-2)`) and the 4-layer Actor MLP into a single self-contained ONNX / TorchScript graph!
 3. **Multi-GPU Scaling (DDP):** Combine `chrono/ddp.py` (`fedavg_state_dicts` + `chan_merge_normalizers`) across ranks for exact synchronous parameter & `ObsNorm` averaging with zero sample-count drift.
-4. **Dual-Fidelity `--light` / `--accurate`, GPU-Native `ChronoDR` & Real Motor Sys-ID:** Toggle `ChronoPhysics(..., mode="accurate")` (or `--accurate --elevation 0 --wind 0 0 0`) for Stribeck stick-slip friction, Hunt–Crossley non-adhesive viscoelastic damping, 3D torsional/rolling contact couples, back-EMF/thermal/backlash motor envelopes, and sea-level ISA aerodynamics. Fit real motor bench logs via `chrono-studio --fit-motor-data bench.csv --out char.json` and load URDF/SDF/USDA/MJCF robots directly via `load_robot_model(...)`. All contact, viscoelastic, atmospheric, motor, and bit-packing laws are formally verified in Lean 4 (`proofs/lean4/`, `29` zero-`sorry` theorems).
+4. **Dual-Fidelity `--light` / `--accurate`, GPU-Native `ChronoDR` & Real Motor Sys-ID:** Toggle `ChronoPhysics(..., mode="accurate")` (or `--accurate --elevation 0 --wind 0 0 0`) for Stribeck stick-slip friction, Hunt–Crossley non-adhesive viscoelastic damping, 3D torsional/rolling contact couples, back-EMF/thermal/backlash motor envelopes, and sea-level ISA aerodynamics. Fit real motor bench logs via `chrono-studio --fit-motor-data bench.csv --out char.json` and load URDF/SDF/USDA/MJCF robots directly via `load_robot_model(...)`. All contact, viscoelastic, atmospheric, motor, bit-packing, and level-synchronous tree-elimination laws are formally verified in Lean 4 (`proofs/lean4/`, `35` headline / `129` total zero-`sorry` theorems).
 
 ---
 

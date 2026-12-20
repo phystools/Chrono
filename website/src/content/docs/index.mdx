@@ -26,16 +26,16 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
 <CardGrid>
   <Card title="Hardware-Roofline Physics" icon="rocket">
-    Branch-slot compressed World-Origin Featherstone ABA (`19.5×` smaller active inertia working set), Wave32 AoSoA32 velocities, 12-float packed contacts (`48 B/contact`), and a 3-tier register-resident Delassus SPG contact solver.
+    Branch-slot compressed World-Origin Featherstone ABA (`19.5×` smaller active inertia working set), coalesced Wave32 AoSoA32 state (`48 B/contact`), and a 4-tier level-synchronous register-resident Delassus SPG solver hitting **`14.29M` env-steps/s** (`71.43M` substeps/s) on NVIDIA L4.
   </Card>
   <Card title="Single-Source Multi-Vendor Silicon" icon="laptop">
-    `72/72` kernel ABI lockstep across **NVIDIA CUDA (`sm_75..sm_120`)**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, APUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** with zero compile-time CUDA/HIP SDK lock-in.
+    `73/73` kernel ABI lockstep (`0 bytes` register spills across `sm_75..sm_120` & `gfx1032`) across **NVIDIA CUDA**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, APUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** with zero compile-time CUDA/HIP SDK lock-in.
   </Card>
   <Card title="Standalone Zero-Copy GPU PPO & DDP" icon="setting">
     Task-agnostic `ChronoPPO` accepting NumPy arrays or zero-copy PyTorch GPU tensors, with `rsl_rl`-compatible `.pt` checkpoints, fused `cuBLASLt RELU_BIAS`, Dynamic Scaled FP8 (`fp8_l0bf16`), and exact `float64` incremental Chan DDP merging.
   </Card>
   <Card title="Dual-Fidelity Physics &amp; Lean 4 Proofs" icon="approve-check">
-    Toggle `--light` (roofline speed) or `--accurate` (Stribeck stick-slip, Hunt–Crossley compliance, 3D spin/rolling couples, back-EMF/thermal/backlash motors, sea-level ISA air) — backed by **29 zero-`sorry` Lean 4 proofs** in `proofs/lean4/`.
+    Toggle `--light` (roofline speed) or `--accurate` (Stribeck stick-slip, Hunt–Crossley compliance, 3D spin/rolling couples, back-EMF/thermal/backlash motors, sea-level ISA air) — backed by **35 headline (`129` total) zero-`sorry` Lean 4 proofs** in `proofs/lean4/`.
   </Card>
   <Card title="GPU Domain Randomization &amp; Characterization" icon="puzzle">
     Built-in `ChronoDR` vectorized randomization (curriculum ramp, OU wind gusts, latency ring buffers), native **MJCF / URDF / SDF / OpenUSD** loaders, hardware presets, and real-world bench CSV motor Sys-ID (`--fit-motor-data`).
@@ -45,12 +45,17 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   </Card>
 </CardGrid>
 
-## Verified Performance vs. `mujoco-warp 4.1.0`
+## Verified v2.0.0 Hardware Roofline &amp; Performance vs. `mujoco-warp 4.1.0`
 
-<img class="chrono-fig-light" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp.png" alt="Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
-<img class="chrono-fig-dark" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp_dark.png" alt="Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
+<img class="chrono-fig-light" src="/Chrono/figures/chart9_chrono_v2_roofline_progression.png" alt="Chrono v2.0.0 Hardware-Roofline Optimization Sprint on NVIDIA L4" />
+<img class="chrono-fig-dark" src="/Chrono/figures/chart9_chrono_v2_roofline_progression_dark.png" alt="Chrono v2.0.0 Hardware-Roofline Optimization Sprint on NVIDIA L4" />
 
-:::tip[Headline Verified Speedups (CUDA-Graphed, Warning-Free `mujoco-warp 4.1.0`)]
+<img class="chrono-fig-light" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp.png" alt="Chrono vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
+<img class="chrono-fig-dark" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp_dark.png" alt="Chrono vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
+
+:::tip[Headline Verified Speedups (v2.0.0 Roofline & CUDA-Graphed, Warning-Free `mujoco-warp 4.1.0`)]
+- **`14.29M` env-steps/s (`71.43M` substeps/s)** on a 13-body / 18-DoF quadruped on `1× NVIDIA L4` (`B=16,384`, `2.05×` wall-clock / `2.24×` kernel speedup over initial v2.0 baseline; **`13.45M` env-steps/s** in `--accurate` mode = **`94.1%` retention**).
+- **`1.46M` env-steps/s (`7.28M` substeps/s)** on a 78-body / 83-DoF humanoid on `1× NVIDIA L4` (`k_aba` sustains **`~368 GB/s` = `123%` of GDDR6 peak** via L2 residency).
 - **26.9× faster raw physics** on a 78-body / 79-DoF dexterous humanoid (`414,802` vs. `15,429` env-steps/s on a `70W` Tesla T4; **`2.07M` substeps/s**).
 - **4.49×–4.94× faster raw physics** on a 13-body / 18-DoF quadruped (`2.47M–2.72M` vs. `550.7K` env-steps/s on Tesla T4; **`12.36M–13.61M` substeps/s**).
 - **97.8×–101.5× faster end-to-end humanoid RL** on `1× NVIDIA H100` (`2.80M` BF16 / `2.91M` FP8 vs. `28.6K` env-steps/s), scaling to **`10.94M` env-steps/s (`382×`, 9.1 s / 100M steps)** on `4× H100` DDP.
@@ -111,8 +116,8 @@ flowchart LR
         direction TB
         PHYS["ChronoPhysics (100% VRAM)"] --> ABA["1. Branch-Slot Featherstone ABA"]
         ABA --> NP["2. O(1) Spatial-Grid Narrowphase"]
-        NP --> SPG["3. 3-Tier Register Delassus SPG"]
-        SPG --> EPI["4. Semi-Implicit Epilogue"]
+        NP --> SPG["3. 4-Tier Level-Sync Delassus SPG"]
+        SPG --> EPI["4. Fused Impulse + Euler Epilogue"]
         EPI --> PPO["ChronoPPO (cuBLASLt / RDNA / Metal)"]
     end
     PPO --> CKPT["rsl_rl .pt / Fused ONNX"]

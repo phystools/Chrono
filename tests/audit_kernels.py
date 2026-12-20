@@ -142,7 +142,7 @@ def main() -> int:
             print(f"  ERROR: {e}")
         return 1
 
-    print("[AUDIT] ALL CHECKS PASSED (72/72 CUDA/ROCm/Metal ABI parity, 0 Metal lambdas, pure LF, 0 leaks, MITNC-1.0).")
+    print(f"[AUDIT] ALL CHECKS PASSED ({len(gpu_k)}/{len(mtl_k)} CUDA/ROCm/Metal ABI parity, 0 Metal lambdas, pure LF, 0 leaks, MITNC-1.0).")
     return 0
 
 

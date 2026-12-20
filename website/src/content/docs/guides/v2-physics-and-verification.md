@@ -1,6 +1,6 @@
 ---
 title: "Accurate Physics, DR & Lean 4 Proofs"
-description: "Chrono v2.0 dual-fidelity --light / --accurate physics modes, ISA ground-level atmosphere, ChronoDR domain randomization, URDF/SDF/USD & motor Sys-ID, and 29 Lean 4 formal proofs."
+description: "Chrono v2.0.0 dual-fidelity --light / --accurate physics modes, ISA ground-level atmosphere, ChronoDR domain randomization, URDF/SDF/USD & motor Sys-ID, and 35 headline (129 total) Lean 4 formal proofs."
 ---
 
 Chrono introduces a dual-fidelity physics engine (`--light` vs. `--accurate`), built-in GPU-native domain randomization (`ChronoDR`), multi-format robot & real-world characterization importers, and a self-contained **Lean 4** formal verification suite (`proofs/lean4/`) verifying every new contact, viscoelastic, atmospheric, motor, and bit-packing law with **zero `sorry`**.
@@ -14,7 +14,7 @@ Switch seamlessly between maximum roofline throughput (`--light`) and ultra-real
 | Dimension | `--light` (Maximum Throughput) | `--accurate` (Ultra-Realistic Physics) |
 |---|---|---|
 | **Use Case** | Early-stage exploration, architecture search, low-VRAM iGPUs | High-fidelity sim2real refinement, hardware validation, dexterous contact & climbing |
-| **Normal & Tangential Contact** | 3-tier register-resident Delassus SPG (`condim=3` Coulomb) | Smooth $C^1$ **Stribeck stick-slip** ($\mu_s \to \mu_k$), **Hunt–Crossley** non-adhesive viscoelastic damping, and **3D torsional spin + rolling resistance** contact couples |
+| **Normal & Tangential Contact** | 4-tier level-synchronous register-resident Delassus SPG (`condim=3` Coulomb) | Smooth $C^1$ **Stribeck stick-slip** ($\mu_s \to \mu_k$), **Hunt–Crossley** non-adhesive viscoelastic damping, and **3D torsional spin + rolling resistance** contact couples |
 | **Electromechanical Motors** | Implicit PD + effort clamp | **Back-EMF torque–speed envelope** ($\omega_{\max}$), **thermal derating** ($s_T \in [0, 1]$), **gearbox backlash deadzone**, and smooth **Coulomb + viscous joint friction** |
 | **Atmosphere & Aerodynamics** | Disabled (`0` overhead) | **ISA troposphere drag model** — defaults to **sea-level ground (`elevation = 0 m`, `T = 15 °C`, `ρ = 1.225 kg/m³`) with zero wind (`[0, 0, 0] m/s`)**; configurable elevation and 3D wind fields |
 | **Zero-Overhead Isolation** | Single uniform branch (`physics_mode == 0`) — zero extra DRAM loads | All laws execute natively inside the same zero-spill CUDA / ROCm / Metal kernels |
@@ -119,11 +119,12 @@ sim = ChronoPhysics(md, B=4096, physics_config=accurate_cfg)
 
 Every newly implemented contact, viscoelastic, atmospheric, motor, and bit-packing law in Chrono is paired with a machine-checked **Lean 4** proof (`zero sorry`, `zero admit`, zero external Mathlib dependencies — compiles in ~3 s via `lake build` and gated in GitHub Actions CI):
 
-| Module | Verified Theorems (`29` total, `0 sorry`) | Guarantee |
+| Module | Verified Theorems (`35` headline / `129` total, `0 sorry`) | Guarantee |
 |---|---|---|
 | `ChronoProofs/ContactCone.lean` | `projCone3_*` (4), `projCone6_*` (3), `stribeckMu_*` (4), `rotCouple_*` (4) | Unilateral non-penetration ($\lambda_n \ge 0$), zero adhesion, exact 3D & 6D elliptic cone membership, idempotence, smooth monotone Stribeck bounds ($\mu_k \le \mu(v) \le \mu_s$), and discrete-time contractive 3D spin/rolling couples ($\|\boldsymbol{\omega}'\|^2 \le \|\boldsymbol{\omega}\|^2$) |
 | `ChronoProofs/ViscoelasticPassivity.lean` | `huntCrossley_nonneg`, `huntCrossley_zero_separated`, `huntCrossley_dissipative`, `delassus_regularized_spd` | Non-adhesive normal contact force ($f_n \ge 0$), hysteresis dissipation on rebound, and strict positive-definiteness of the regularized Delassus QP ($W + \operatorname{diag}(\text{cfm}) \succ 0$) ensuring a unique global solution |
 | `ChronoProofs/AtmosphereAndMotor.lean` | `relVel_zero_wind`, `isaDensity_ground/pos/antitone`, `aeroDrag_dissipative`, `motorTorque_bounded`, `motorTorque_backEmf_forward_cap`, `jointFriction_dissipative`, `backlashDeadzone_zero_inside`, `hsPackCi_roundtrip` | Exact ground-level default ($h = 0 \implies \rho = \rho_0$, $\mathbf{v}_{\text{rel}} = \mathbf{v}$), drag & joint-friction passivity ($\mathbf{F}\cdot\mathbf{v} \le 0$), thermal + back-EMF torque ceilings, zero deadzone deflection, and `bv_decide`-verified lossless 32-bit GPU contact packing |
+| `ChronoProofs/TreeElimination.lean` | `depth_step_exact`, `depth_lt_of_proper_ancestor`, `equal_depth_not_ancestor`, `equal_depth_disjoint_subtrees`, `levelSweep_reaches_root`, `levelSync_rank1_exact` (6 headline / 13 total) | Strict tree-depth monotonicity, disjoint subtrees at equal depth (zero cross-branch races), termination in $\le \text{max\_depth}$ barriers (`4×` fewer barriers on quadrupeds), and exact algebraic equivalence between serial and `__match_any_sync` concurrent rank-1 Delassus elimination |
 
 ### Reproduce Locally
 

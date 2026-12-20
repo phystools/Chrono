@@ -41,6 +41,7 @@
     #define GPU_ATANF(x)                 atanf((x))
     #define GPU_SINF(x)                  sinf((x))
     #define GPU_COSF(x)                  cosf((x))
+    #define GPU_SINCOSF(x, ps, pc)       sincosf((x), (ps), (pc))
     #define GPU_FINITE(x)                isfinite((x))
     #define GPU_GLOBAL                   extern "C" __global__
     #define GPU_DEVICE                   __device__ __forceinline__
@@ -48,6 +49,7 @@
     #define GPU_SHARED                   __shared__
     #define GPU_LAUNCH_BOUNDS(n)         __launch_bounds__(n)
     #define GPU_LAUNCH_BOUNDS_MIN(n, m)  __launch_bounds__(n, m)
+    #define GPU_LAUNCH_BOUNDS_REG5       __launch_bounds__(64)
     #if GPU_WAVE_SIZE == 64
         #define GPU_LAUNCH_BOUNDS_PHYS   __launch_bounds__(128)
         #define GPU_LAUNCH_BOUNDS_NARROW __launch_bounds__(128)
@@ -111,6 +113,7 @@
     #define GPU_ATANF(x)                 atanf((x))
     #define GPU_SINF(x)                  sinf((x))
     #define GPU_COSF(x)                  cosf((x))
+    #define GPU_SINCOSF(x, ps, pc)       sincosf((x), (ps), (pc))
     #define GPU_FINITE(x)                isfinite((x))
     #define GPU_GLOBAL                   extern "C" __global__
     #define GPU_DEVICE                   __device__ __forceinline__
@@ -118,6 +121,7 @@
     #define GPU_SHARED                   __shared__
     #define GPU_LAUNCH_BOUNDS(n)         __launch_bounds__(n)
     #define GPU_LAUNCH_BOUNDS_MIN(n, m)  __launch_bounds__(n, m)
+    #define GPU_LAUNCH_BOUNDS_REG5       __launch_bounds__(64, 12)
     // 64 threads/block, <=128 regs -> 8 blocks/SM = 16 warps/SM (1 full wave at B=65536 on H100!)
     #define GPU_LAUNCH_BOUNDS_PHYS       __launch_bounds__(64, 8)
     #define GPU_LAUNCH_BOUNDS_NARROW     __launch_bounds__(64, 8)

@@ -81,9 +81,10 @@ struct MetalModule {
 //   'B' = HsParamBatch (336 bytes, 8-byte aligned)
 const char* lookup_kernel_arg_spec(const std::string& name) {
     static const std::unordered_map<std::string, const char*> kSpecs = {
-        // Physics (8: ABA + Narrowphase + v5.0 3-Tier Register-Resident Delassus SPG + Epilogue + RecordContacts)
+        // Physics (9: ABA + Narrowphase + 4-Tier Register-Resident Delassus SPG + Epilogue + RecordContacts)
         {"hypersim_aba_substep_f32",              "PPUUU"},
         {"hypersim_narrowphase_f32",              "PPUUU"},
+        {"hypersim_delassus_reg5_pack2_w32_f32",  "PPUUUU"},
         {"hypersim_delassus_reg10_blk32_w32_f32", "PPUUUU"},
         {"hypersim_delassus_reg10_w32_f32",       "PPUUUU"},
         {"hypersim_delassus_reg21_w32_f32",       "PPUU"},

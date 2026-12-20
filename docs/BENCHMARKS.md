@@ -61,16 +61,36 @@ Every benchmark reported below is measured with **CUDA Graphs enabled** and **ov
 
 ---
 
-## 3. Chrono v2.0 Dual-Fidelity Overhead (`--light` vs. `--accurate` vs. `ChronoDR`)
+## 3. Chrono v2.0.0 Hardware-Roofline Sprint & Dual-Fidelity (`--light` vs. `--accurate`)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/chart9_chrono_v2_roofline_progression_dark.png">
+  <img alt="Chrono v2.0.0 Hardware-Roofline Optimization Sprint on NVIDIA L4" src="figures/chart9_chrono_v2_roofline_progression.png">
+</picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/chart8_chrono_v2_light_vs_accurate_dark.png">
-  <img alt="Chrono v2.0 --light vs --accurate Throughput &amp; Verified Physics Fidelity" src="figures/chart8_chrono_v2_light_vs_accurate.png">
+  <img alt="Chrono v2.0.0 --light vs --accurate Throughput &amp; Verified Physics Fidelity" src="figures/chart8_chrono_v2_light_vs_accurate.png">
 </picture>
 
-Measured on the 13-body / 18-DoF quadruped (`decimation = 5`, `pg_iters = 16`, `0 bytes` register spills across `sm_75..sm_120`):
+### NVIDIA L4 (`sm_89`, 58 SMs, 48 MB L2, 300 GB/s GDDR6) Roofline Progression (`decimation=5`, `pg_iters=16`, CUDA Graph ON)
 
-| GPU Silicon | Batch `B` | `--light` (`env-steps/s`) | `--accurate` (`env-steps/s`) | `--accurate + ChronoDR` (`env-steps/s`) | `--accurate` Retention |
-|---|---:|---:|---:|---:|---:|
-| **AMD RX 6800S** (80W, ROCm) | `4,096` | `3,646,854` | `3,480,825` | `3,323,158` | **`95.4%`** (`4.6%` overhead) |
-| **NVIDIA Tesla T4** (70W, CUDA) | `8,192` | `2,599,342` | `2,490,126` | `2,246,464` | **`95.8%`** (`4.2%` overhead) |
+Zero register spills verified across **all 73 kernels** on `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` (and all 9 physics kernels on AMD RDNA2 `gfx1032`):
+
+| Sprint Stage | Quadruped `B=16,384` Kernel Time (20 steps × 5 sub) | Quadruped `--light` (`env-steps/s`) | Quadruped Substeps/s | Key Hardware Wins |
+|---|---:|---:|---:|---|
+| `v2.0-dev` Baseline (3-tier SPG) | `49.147 ms` | `6,962,439` | `34.81M / s` | Starting point (`reg10` = `59.2%` of time) |
+| **Iter 1** (`reg5_pack2` + Fused Epilogue) | `28.164 ms` (`1.75×`) | `11,169,589` | `55.85M / s` | 2-envs/warp Tier-0 solver (`nc <= 5`), fused impulse+Euler (`-46%`), L2 tile sizing |
+| **Iter 3** (AoSoA32 + Level-Sync Elim) | `24.860 ms` (`1.98×`) | `12,913,744` | `64.57M / s` | Coalesced `con_f`/`ws`/`xpos`/`xquat`/`U_aba[15]`, `__match_any_sync` concurrent-branch Phase 1 (`4×` fewer barriers) |
+| **Iter 4** (Shfl Cone + O(1) WS + 80-Reg) | `22.570 ms` (`2.18×`) | `13,867,507` | `69.34M / s` | Register-shuffle cone projection (`2 → 1` barrier/iter), O(1) warm-start, `__launch_bounds__(64, 12)` (`80` regs, `+20%` occupancy) |
+| **`v2.0.0` Final** (0-Spill + Float4 + `blk=32`) | **`21.899 ms` (`2.24×`)** | **`14,285,304`** | **`71.43M / s`** | 4-arg `GPU_NOINLINE` pose loader (`0B` spill all 6 archs), branchless `float4` matvec, multi-stream tier DAG, `blk=32` wave tuning |
+
+### Dual-Fidelity Throughput Across Silicon (`--light` vs. `--accurate` vs. `ChronoDR`)
+
+| Robot Benchmark | GPU Silicon | Batch `B` | `--light` (`env-steps/s`) | `--accurate` (`env-steps/s`) | `--accurate + ChronoDR` (`env-steps/s`) | `--accurate` Retention |
+|---|---|---:|---:|---:|---:|---:|
+| **13-Body / 18-DoF Quadruped** (`v2.0.0`, Graph ON) | **NVIDIA L4** (72W, CUDA) | `16,384` | **`14,285,304`** (`71.43M` sub/s) | **`13,447,627`** (`67.24M` sub/s) | — | **`94.1%`** (`5.9%` overhead) |
+| **13-Body / 18-DoF Quadruped** (`v2.0.0`, Graph ON) | **NVIDIA L4** (72W, CUDA) | `8,192` | **`13,793,941`** (`68.97M` sub/s) | **`12,747,380`** (`63.74M` sub/s) | — | **`92.4%`** (`7.6%` overhead) |
+| **78-Body / 83-DoF Humanoid** (`v2.0.0`, `tile=4096`) | **NVIDIA L4** (72W, CUDA) | `8,192` | **`1,456,014`** (`7.28M` sub/s) | **`1,319,250`** (`6.60M` sub/s) | — | **`90.6%`** (`k_aba` `~368 GB/s` = `123%` GDDR6 peak via L2) |
+| **13-Body / 18-DoF Quadruped** | **AMD RX 6800S** (80W, ROCm) | `4,096` | `3,646,854` | `3,480,825` | `3,323,158` | **`95.4%`** (`4.6%` overhead) |
+| **13-Body / 18-DoF Quadruped** | **NVIDIA Tesla T4** (70W, CUDA) | `8,192` | `2,599,342` | `2,490,126` | `2,246,464` | **`95.8%`** (`4.2%` overhead) |

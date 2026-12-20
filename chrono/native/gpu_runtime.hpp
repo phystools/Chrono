@@ -284,8 +284,13 @@ inline void finalize_autotune_profile(GpuDeviceProfile& p, size_t l2_bytes = 0u)
     }
 }
 
-// Auto-tuned L2/Infinity-Cache/SLC physics substep batch tile size (Wave32-aligned, arch-aware!)
-inline uint32_t recommended_phys_tile_envs(const GpuDeviceProfile& p, size_t l2_bytes = 0u) {
+// Auto-tuned L2/Infinity-Cache/SLC physics substep batch tile size (Wave32-aligned, arch- & NB-aware!)
+inline uint32_t recommended_phys_tile_envs(
+    const GpuDeviceProfile& p,
+    size_t l2_bytes = 0u,
+    int32_t nb = 0,
+    int32_t n_br_slots = 0)
+{
     const char* env_t = nullptr;
 #ifdef _WIN32
     char env_buf[32] = {};
@@ -299,7 +304,27 @@ inline uint32_t recommended_phys_tile_envs(const GpuDeviceProfile& p, size_t l2_
         int v = std::atoi(env_t);
         if (v >= 128) return ((static_cast<uint32_t>(v) + 31u) / 32u) * 32u;
     }
-    return query_arch_tuning(p, l2_bytes).phys_tile_envs;
+    const auto tun = query_arch_tuning(p, l2_bytes);
+    if (nb > 0 && !tun.is_igpu && l2_bytes >= 16u * 1024u * 1024u) {
+        const uint32_t mp = (p.num_multiprocessors > 0) ? static_cast<uint32_t>(p.num_multiprocessors) : 16u;
+        const int32_t nbr = (n_br_slots > 0 && n_br_slots <= nb) ? n_br_slots : nb;
+        const size_t env_ws_bytes = static_cast<size_t>(nb * 30 + nbr * 33 + 128) * 4u;
+        const size_t target_l2 = (l2_bytes * 82u) / 100u;
+        uint32_t tile = static_cast<uint32_t>(target_l2 / (env_ws_bytes > 0u ? env_ws_bytes : 1u));
+        // Clean power-of-two snaps near common RL batch sizes so B fits in minimal tiles while staying L2-hot
+        if (tile >= 13500u && tile < 16384u)      tile = 16384u;
+        else if (tile >= 6800u && tile < 8192u)   tile = 8192u;
+        else if (tile >= 3400u && tile < 4096u)   tile = 4096u;
+        else                                      tile = (tile / 512u) * 512u;
+        const uint32_t min_sat = std::max(2048u, ((mp * 64u + 255u) / 256u) * 256u);
+        // High-bandwidth HBM datacenter GPUs (H100/B100/B200/B300) prefer wider tiles for peak HBM saturation
+        const bool is_hbm_dc = (std::strcmp(p.backend, "cuda") == 0) && ((p.cc_major * 10 + p.cc_minor) >= 90) && (mp >= 100u);
+        if (is_hbm_dc) {
+            return std::max(tun.phys_tile_envs, std::min(tile, 65536u));
+        }
+        return std::clamp(tile, min_sat, 65536u);
+    }
+    return tun.phys_tile_envs;
 }
 
 class GpuBackend {
@@ -330,13 +355,14 @@ public:
         uint32_t smem_bytes, void* stream, void** args) = 0;
     virtual bool get_mem_info(size_t& free_bytes, size_t& total_bytes) = 0;
 
-    // Hardware GPU events (for exact kernel-level roofline profiling)
+    // Hardware GPU events (for exact kernel-level roofline profiling & DAG fork-join)
     virtual bool has_events() const = 0;
     virtual bool event_create(void*& out_ev) = 0;
     virtual void event_destroy(void* ev) = 0;
     virtual bool event_record(void* ev, void* stream) = 0;
     virtual bool event_sync(void* ev) = 0;
     virtual bool event_elapsed_ms(float& out_ms, void* start_ev, void* end_ev) = 0;
+    virtual bool stream_wait_event(void* /*stream*/, void* /*ev*/) { return false; }
 
     // GPU Graph capture/replay (eliminates per-kernel host launch overhead)
     virtual bool has_graphs() const = 0;
@@ -488,6 +514,7 @@ class HipBackend final : public GpuBackend {
     err_t (*p_event_record)(void*, void*) = nullptr;
     err_t (*p_event_sync)(void*) = nullptr;
     err_t (*p_event_elapsed)(float*, void*, void*) = nullptr;
+    err_t (*p_stream_wait_ev)(void*, void*, unsigned) = nullptr;
     err_t (*p_begin_cap)(void*, int) = nullptr;
     err_t (*p_end_cap)(void*, void**) = nullptr;
     err_t (*p_graph_inst)(void**, void*, void**, char*, size_t) = nullptr;
@@ -633,6 +660,7 @@ public:
         load_sym(p_event_record, "hipEventRecord");
         load_sym(p_event_sync, "hipEventSynchronize");
         load_sym(p_event_elapsed, "hipEventElapsedTime");
+        load_sym(p_stream_wait_ev, "hipStreamWaitEvent");
         load_sym(p_begin_cap, "hipStreamBeginCapture");
         load_sym(p_end_cap, "hipStreamEndCapture");
         load_sym(p_graph_inst, "hipGraphInstantiate");
@@ -787,6 +815,9 @@ public:
     bool event_elapsed_ms(float& out_ms, void* s_ev, void* e_ev) override {
         if (!p_event_elapsed) { out_ms = 0.0f; return false; }
         return p_event_elapsed(&out_ms, s_ev, e_ev) == 0;
+    }
+    bool stream_wait_event(void* s, void* ev) override {
+        return p_stream_wait_ev && p_stream_wait_ev(s, ev, 0u) == 0;
     }
     bool has_graphs() const override {
         return p_begin_cap && p_end_cap && p_graph_inst && p_graph_launch && p_graph_destroy && p_graph_exec_destroy;
@@ -1021,6 +1052,7 @@ class CudaBackend final : public GpuBackend {
     err_t (*p_event_record)(void*, void*) = nullptr;
     err_t (*p_event_sync)(void*) = nullptr;
     err_t (*p_event_elapsed)(float*, void*, void*) = nullptr;
+    err_t (*p_stream_wait_ev)(void*, void*, unsigned) = nullptr;
     err_t (*p_begin_cap)(void*, int) = nullptr;
     err_t (*p_end_cap)(void*, void**) = nullptr;
     err_t (*p_graph_inst_flags)(void**, void*, uint64_t) = nullptr;
@@ -1138,6 +1170,7 @@ public:
         load_sym(p_event_record, "cuEventRecord");
         load_sym(p_event_sync, "cuEventSynchronize");
         load_sym(p_event_elapsed, "cuEventElapsedTime");
+        load_sym(p_stream_wait_ev, "cuStreamWaitEvent");
         (void)(load_sym(p_begin_cap, "cuStreamBeginCapture_v2") || load_sym(p_begin_cap, "cuStreamBeginCapture"));
         load_sym(p_end_cap, "cuStreamEndCapture");
         load_sym(p_graph_inst_flags, "cuGraphInstantiateWithFlags");
@@ -1349,6 +1382,9 @@ public:
     bool event_elapsed_ms(float& out_ms, void* s_ev, void* e_ev) override {
         if (!p_event_elapsed) { out_ms = 0.0f; return false; }
         return p_event_elapsed(&out_ms, s_ev, e_ev) == 0;
+    }
+    bool stream_wait_event(void* s, void* ev) override {
+        return p_stream_wait_ev && p_stream_wait_ev(s, ev, 0u) == 0;
     }
     bool has_graphs() const override {
         return p_begin_cap && p_end_cap && (p_graph_inst_flags || p_graph_inst_legacy) &&
