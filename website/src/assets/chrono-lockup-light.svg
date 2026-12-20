@@ -276,7 +276,7 @@
     <rect x="385.5" y="69.0" width="5.5" height="5.5" fill="#5c6bc0"/>
     <rect x="391.0" y="69.0" width="5.5" height="5.5" fill="#5c6bc0"/>
     <rect x="396.5" y="69.0" width="5.5" height="5.5" fill="#5c6bc0"/>
-    <rect x="429.5" y="24" width="2" height="64" rx="1" fill="#dce0e6"/>
+    <rect x="429.5" y="8.0" width="1.4" height="96.0" rx="0.7" fill="#dce0e6"/>
   </g>
   <g fill="#2d3139">
     <path d="M463.44,17.62L463.44,16.50L458.72,16.50L458.72,17.62L463.44,17.62Z"/>
