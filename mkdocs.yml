@@ -106,9 +106,13 @@ nav:
   - Benchmarks & Roofline: BENCHMARKS.md
   - AI Agents & API: AGENT_GUIDE.md
   - License (MITNC-1.0): LICENSE.md
+  - phystools Portal: https://phystools.github.io/
 
 extra:
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/phystools/Chrono
       name: Chrono on GitHub
+    - icon: material/home-group
+      link: https://phystools.github.io/
+      name: phystools Master Site
