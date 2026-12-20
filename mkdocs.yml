@@ -9,11 +9,12 @@ copyright: Copyright &copy; 2026 phystools &mdash; MITNC-1.0 License
 theme:
   name: material
   language: en
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
   font:
     text: Inter
     code: JetBrains Mono
   icon:
-    logo: material/lightning-bolt-circle
     repo: fontawesome/brands/github
   palette:
     - media: "(prefers-color-scheme: light)"

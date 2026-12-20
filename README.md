@@ -1,3 +1,16 @@
+```text
+ _________
+|_________|
+ \:::::::/     C H R O N O
+  \:::::/      Hardware-Roofline Multi-Vendor GPU
+   \:::/       Physics Simulator & Standalone RL SDK
+    ):(
+   / . \       CUDA (sm_75..sm_120) · ROCm · Metal 3/4 · iGPUs
+  / .:. \      MuJoCo 4.1 MJCF Compatible · MITNC-1.0
+ /:::::::\
+|_________|
+```
+
 # Chrono
 
 **Hardware-Roofline Multi-Vendor GPU Articulated Physics Simulator & Standalone RL SDK**

@@ -1,3 +1,16 @@
+<div class="chrono-hero" markdown>
+<pre class="chrono-ascii-logo" aria-label="Chrono ASCII Hourglass Logo"> _________
+|_________|
+ \:::::::/
+  \:::::/
+   \:::/
+    ):(
+   / . \
+  / .:. \
+ /:::::::\
+|_________|</pre>
+<div class="chrono-hero-body" markdown>
+
 # Chrono
 
 <p class="chrono-hero-lead">
@@ -10,6 +23,9 @@ Drop-in MuJoCo MJCF compatibility running natively on <strong>NVIDIA CUDA</stron
 [Benchmarks & Roofline](BENCHMARKS.md){ .md-button }
 [Port Your Pipeline](ADVANCED_GUIDE.md){ .md-button }
 [Chrono Studio](STUDIO.md){ .md-button }
+</div>
+
+</div>
 </div>
 
 ---
