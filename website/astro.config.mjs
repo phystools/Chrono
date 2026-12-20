@@ -57,18 +57,31 @@ export default defineConfig({
         },
       ],
       sidebar: [
-        { label: 'Overview', link: '/' },
         {
-          label: 'Guides',
+          label: 'Start Here',
+          collapsed: false,
           items: [
+            { label: 'Overview & Quickstart', link: '/' },
             { label: "Beginner's Guide", link: '/guides/beginner/' },
+          ],
+        },
+        {
+          label: 'Engineering Guides',
+          collapsed: false,
+          items: [
             { label: 'Advanced & Porting Guide', link: '/guides/advanced/' },
             { label: 'Chrono Studio (GUI & CLI)', link: '/guides/studio/' },
           ],
         },
-        { label: 'Benchmarks & Roofline', link: '/benchmarks/' },
-        { label: 'AI Agents & API', link: '/reference/agent-guide/' },
-        { label: 'License (MITNC-1.0)', link: '/license/' },
+        {
+          label: 'Benchmarks & Reference',
+          collapsed: false,
+          items: [
+            { label: 'Benchmarks & Roofline', link: '/benchmarks/' },
+            { label: 'AI Agents & API', link: '/reference/agent-guide/' },
+            { label: 'License (MITNC-1.0)', link: '/license/' },
+          ],
+        },
         { label: 'phystools Portal ↗', link: 'https://phystools.github.io/' },
       ],
     }),

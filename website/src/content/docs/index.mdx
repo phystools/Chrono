@@ -1,8 +1,9 @@
 ---
 title: Chrono
 description: Hardware-Roofline Multi-Vendor GPU Articulated Physics Simulator & Standalone RL SDK
-template: splash
 ---
+
+<style>{`main .content-panel:first-of-type { display: none; }`}</style>
 
 import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
@@ -99,15 +100,15 @@ sim.close()
 ```mermaid
 flowchart LR
     MJCF["MuJoCo MJCF (.xml)"] --> EXT["extract_mujoco_model()"]
-    EXT --> PHYS["ChronoPhysics (100% VRAM)"]
+    EXT --> PHYS
     subgraph GPU["Single-Stream GPU Execution (CUDA / ROCm / Metal)"]
         direction TB
-        PHYS --> ABA["1. Branch-Slot Featherstone ABA"]
+        PHYS["ChronoPhysics (100% VRAM)"] --> ABA["1. Branch-Slot Featherstone ABA"]
         ABA --> NP["2. O(1) Spatial-Grid Narrowphase"]
         NP --> SPG["3. 3-Tier Register Delassus SPG"]
         SPG --> EPI["4. Semi-Implicit Epilogue"]
-        EPI --> PPO["ChronoPPO (cuBLASLt / RDNA fdot2 / MPS)"]
+        EPI --> PPO["ChronoPPO (cuBLASLt / RDNA / Metal)"]
     end
     PPO --> CKPT["rsl_rl .pt / Fused ONNX"]
-    CKPT --> SIM2SIM["MuJoCo 4.1 / Real Robot Deployment"]
+    CKPT --> SIM2SIM["MuJoCo 4.1 / Real Robot"]
 ```

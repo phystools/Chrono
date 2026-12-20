@@ -40,8 +40,8 @@ Open `http://127.0.0.1:8765` in your browser to access all three tabs:
 chrono-studio --inspect path/to/robot.xml
 
 # Export a trained Chrono / rsl_rl .pt checkpoint to fused ONNX (or TorchScript fallback)
-chrono-studio --export-onnx checkpoints/model_100.pt exported_policy.onnx
+chrono-studio --convert-ckpt checkpoints/model_100.pt --to onnx --out exported_policy.onnx
 
-# Run a live 50-step Chrono <-> MuJoCo Sim2Sim parity verification
-chrono-studio --sim2sim path/to/robot.xml --steps 50 --decimation 5
+# Run a live Chrono <-> MuJoCo Sim2Sim parity verification
+chrono-studio --sim2sim-check path/to/robot.xml
 ```
