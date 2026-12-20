@@ -1,0 +1,10 @@
+// chrono_all.gpu — Unified Single-Source Chrono GPU Module (NVIDIA CUDA + AMD ROCm HIP)
+//
+// Combines Chrono's pure simulator & generic RL acceleration kernels into ONE compiled device module:
+//   1. `gpu_physics.gpu`      — Branch-Compressed Featherstone ABA + Analytical SDF Narrowphase + 3-Tier Delassus SPG
+//   2. `chrono_rng_utils.gpu` — On-GPU Box-Muller Gaussian RNG & Coalesced Chunk-32 Permutation
+//   3. `ppo_kernels.gpu`      — Direct 2-Byte FP16/BF16, Dynamic Scaled FP8, Fused PreNorm+ObsNorm, Multi-Tensor AdamW
+
+#include "gpu_physics.gpu"
+#include "chrono_rng_utils.gpu"
+#include "ppo_kernels.gpu"

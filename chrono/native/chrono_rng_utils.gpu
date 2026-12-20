@@ -1,0 +1,58 @@
+// chrono_rng_utils.gpu — Generic On-GPU Box-Muller Gaussian RNG & Coalesced Chunk-32 Permutation
+// Part of Chrono (phystools/Chrono) — Zero task-specific dependencies.
+
+#pragma once
+
+#include "gpu_compat.h"
+#include <stdint.h>
+
+GPU_DEVICE uint64_t hs_xorshift64(uint64_t& s) {
+    s ^= s >> 12;
+    s ^= s << 25;
+    s ^= s >> 27;
+    return s * 2685821657736338717ULL;
+}
+
+// On-GPU Gaussian Noise (Box-Muller)
+GPU_GLOBAL void hypersim_rng_normal_f32(
+    uint64_t* GPU_RESTRICT rng_state,
+    float*    GPU_RESTRICT out_noise,
+    uint32_t B,
+    uint32_t A)
+{
+    uint32_t e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= B) return;
+    uint64_t s = rng_state[e];
+    float* dst = out_noise + static_cast<size_t>(e) * A;
+    uint32_t a = 0;
+    while (a < A) {
+        float u1 = GPU_FMAXF((static_cast<float>(hs_xorshift64(s) >> 40) + 0.5f) * (1.0f / 16777216.0f), 1e-7f);
+        float u2 = (static_cast<float>(hs_xorshift64(s) >> 40) + 0.5f) * (1.0f / 16777216.0f);
+        float r = GPU_SQRTF(-2.0f * GPU_LOGF(u1));
+        float th = 6.28318530718f * u2;
+        dst[a++] = r * GPU_COSF(th);
+        if (a < A) dst[a++] = r * GPU_SINF(th);
+    }
+    rng_state[e] = s;
+}
+
+// On-GPU Coalesced Chunk-32 Coprime Bijection Permutation (ZERO host memcpy!)
+GPU_GLOBAL void hypersim_gen_perm_f32(
+    int32_t* GPU_RESTRICT out_idx,
+    uint32_t TN,
+    uint32_t offset,
+    uint32_t stride)
+{
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= TN) return;
+    if (TN >= 1024u && (TN & 31u) == 0u) {
+        uint32_t n_chunks = TN >> 5;
+        uint32_t c_id = i >> 5;
+        uint32_t lane = i & 31u;
+        uint64_t perm_c = (static_cast<uint64_t>(offset) + static_cast<uint64_t>(c_id) * static_cast<uint64_t>(stride)) % static_cast<uint64_t>(n_chunks);
+        out_idx[i] = static_cast<int32_t>((perm_c << 5) | lane);
+        return;
+    }
+    uint64_t v = (static_cast<uint64_t>(offset) + static_cast<uint64_t>(i) * static_cast<uint64_t>(stride)) % static_cast<uint64_t>(TN);
+    out_idx[i] = static_cast<int32_t>(v);
+}

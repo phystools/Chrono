@@ -1,0 +1,149 @@
+# Chrono
+
+**Hardware-Roofline Multi-Vendor GPU Articulated Physics Simulator & Standalone RL SDK**
+
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
+[![Backends: CUDA | ROCm | Metal](https://img.shields.io/badge/Backends-CUDA%20%7C%20ROCm%20%7C%20Apple%20Metal-10b981.svg)](#multi-vendor-hardware-matrix)
+[![MuJoCo Compatible](https://img.shields.io/badge/MuJoCo-4.1%20MJCF%20Compatible-6366f1.svg)](#quickstart)
+
+**Chrono** is a zero-dependency, single-source GPU rigid-body physics engine and standalone PPO/DDP RL runtime designed from first principles around modern GPU memory hierarchies (L2 residency, Wave32/Warp coalescing, register-resident contact solvers, and lossless kinematic state compression). It runs **drop-in MuJoCo MJCF models** across **NVIDIA CUDA (`sm_75..sm_120`)**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, and AMD iGPUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** — scaling from **256 MiB CPU integrated GPUs** to **multi-node H100/Blackwell clusters**.
+
+> **Headline Verified Results (Apples-to-Apples vs. CUDA-Graphed, Warning-Free `mujoco-warp 4.1.0`):**
+> - **26.9× faster raw physics** on a 78-body / 79-DoF articulated humanoid + dexterous hands (`414,802` vs. `15,429` env-steps/s on a `70W` Tesla T4; **`2.07M` physics substeps/s**).
+> - **4.49× faster raw physics** on a 13-body / 18-DoF quadruped (`2,471,780` vs. `550,717` env-steps/s on Tesla T4; **`12.36M` physics substeps/s**).
+> - **97.8×–101.5× faster end-to-end humanoid RL training** on `1× NVIDIA H100` (`2.80M` BF16 / `2.91M` FP8 vs. `28.6K` env-steps/s `mujoco-warp 4.1.0 + rsl_rl`), and **`10.94M` env-steps/s (`382×`)** on `4× H100` DDP (`94.1%–95.6%` weak-scaling efficiency).
+> - **iGPU Turbo Mode (`CHRONO_IGPU_MODE=1`):** Runs 1,024–2,048 parallel 78-body articulated worlds + GPU PPO in just **`256–407 MiB` total memory** (`93K–132K` env-steps/s).
+
+---
+
+## Performance & Hardware Roofline
+
+![Chrono v1.0 vs. MuJoCo-Warp 4.1.0](docs/figures/chart7_chrono_vs_mujoco_warp.png)
+
+![Chrono v1.0 Hardware Roofline & Microarchitectural Ablations](docs/figures/chart6_chrono_roofline_analysis.png)
+
+### Raw Physics Benchmarks (`decimation=5`, `dt=0.004 s`, CUDA Graphs Enabled on Both)
+
+| Robot Model | Hardware | Batch `B` | `mujoco-warp 4.1.0` (Graph ON) | **Chrono v1.0** | **Speedup** | Substeps/s |
+|---|---|---:|---:|---:|---:|---:|
+| **78-Body / 79-DoF Humanoid + Dual Hands** (21 contacts/env) | `1× Tesla T4` (70W) | `4,096` / `8,192` | `15,429` *(peak @ B=2048)* | **`414,802`** | **`26.9×`** | **`2.07M / s`** |
+| **13-Body / 18-DoF Quadruped** (4 contacts/env) | `1× Tesla T4` (70W) | `8,192` | `550,717` | **`2,471,780`** | **`4.49×`** | **`12.36M / s`** |
+| **78-Body / 79-DoF Humanoid + Dual Hands** | `1× H100 80GB` | `4,096` / `65,536` | `82,114` *(89.7K @ B=8K)* | **`807,996`** *(4.81M @ B=64K)* | **`9.84×`** *(53.6× peak)* | **`24.05M / s`** |
+
+### End-to-End RL Training Benchmarks (`T=24`, 5 Epochs × 4 Minibatches, `[512, 256, 128]` Policy)
+
+| Stack | Silicon | Batch `B` | Throughput (`env-steps/s`) | Speedup vs. `1× H100` `mujoco-warp` | Time for `100M` Steps |
+|---|---|---:|---:|---:|---:|
+| Standard MuJoCo 4.1 CPU (C++ 16t) | Ryzen 9 6900HS | `64` | `4,853` | `0.17×` | `5.7 hr` |
+| Standard `mujoco-warp 4.1.0 + rsl_rl` | `1× H100 80GB` | `4,096` | `28,627` | `1.0×` (Base) | `58.2 min` |
+| **Chrono v1.0** (Laptop ROCm, 80W) | `1× AMD RX 6800S` | `4,096` | **`201,553`** | **`7.0×`** | `8.3 min` |
+| **Chrono v1.0** (Colab CUDA, 70W, `RELU_BIAS`) | `1× Tesla T4` | `8,192` | **`252,452`** *(ppo `15.7 TF/s`)* | **`8.8×`** | `6.6 min` |
+| **Chrono v1.0** (Default BF16) | `1× H100 80GB` | `65,536` | **`2,799,436`** | **`97.8×`** | **`35.7 s`** |
+| **Chrono v1.0** (Native FP8) | `1× H100 80GB` | `65,536` | **`2,905,617`** | **`101.5×`** | **`34.4 s`** |
+| **Chrono v1.0 DDP** (Native FP8) | `4× H100 80GB` | `262,144` | **`10,935,090`** | **`382.0×`** | **`9.1 s`** |
+
+---
+
+## Core Architectural Innovations
+
+1. **Branch-Slot Compressed Featherstone ABA (`gpu_physics.gpu` / `metal/gpu_physics.metal`):** Serial kinematic chains stay 100% in thread registers; only true kinematic branch nodes materialize articulated inertia `S.IA` and bias wrench `S.pA` in VRAM — compressing a 78-body humanoid's active inertia working set by **up to `19.5×`** (`53.7 MB → 2.75 MB` @ `B=8192`) with **zero numerical approximation**.
+2. **Wave32 AoSoA32 Velocity & 12-Float Packed Contacts (`48 B/contact`):** Packs body/geom/tag metadata into a single bit-packed scalar and aligns all contact structs to 3× `float4` loads (`-37%` contact VRAM, `-53%` substep DRAM traffic).
+3. **3-Tier Register-Resident Delassus SPG Contact Solver:** Solves up to 32 simultaneous frictional contacts per environment inside GPU registers and warp/wave shuffles (`reg10_blk32`, `reg10`, `reg21`, `reg32`) — **`5.2×–5.9×` faster** than global-memory PGS while maintaining sub-millimeter MuJoCo 4.1.0 contact parity (`0.33 mm` quadruped, `0.1–6.2 mm` 78-body contact).
+4. **Occupancy-Aware Per-Silicon Auto-Tuner (`gpu_runtime.hpp`):** Queries SM/CU count, L2 cache size, and unified-memory flags at runtime to tune physics tiling, micro-batching, and Tensor Core precision across Blackwell (`B100/B200/B300`, `RTX PRO 6000`, `RTX 5090`), Hopper (`H100`), Ada (`RTX 4090`, `L4`), Ampere (`A100`), Turing (`T4`), AMD RDNA2/3/4 + CDNA, Apple M1–M5+, and CPU iGPUs.
+5. **Standalone Zero-Copy GPU PPO + DDP (`ChronoPPO` + `chrono.ddp`):** Drop-in `rsl_rl`-compatible `.pt` checkpoint schema, fused `cuBLASLt RELU_BIAS` / Dynamic Scaled FP8 (`fp8_l0bf16`) / 2-byte FP16 hidden pyramid, CUDA/HIP Graph capture (`CHRONO_USE_GRAPH=1`), and exact `float64` incremental Chan variance merging across distributed workers.
+6. **Chrono Studio (`chrono-studio`):** Zero-dependency local web GUI + CLI to inspect any MJCF robot, auto-translate `rsl_rl` / `mjlab` / Isaac Lab / Gym configs into hardware-tuned Chrono training scripts, convert checkpoints (`.pt ↔ ONNX / TorchScript`), and run live Sim2Sim parity checks against MuJoCo.
+
+---
+
+## Quickstart
+
+### 1. Clone & Build Native Backend
+
+```bash
+git clone https://github.com/phystools/Chrono.git
+cd Chrono
+pip install -e .
+```
+
+Build the native GPU backend for your hardware (zero compile-time CUDA/HIP SDK lock-in — dynamic driver loading at runtime):
+
+| Platform / Silicon | Build Command |
+|---|---|
+| **Linux NVIDIA CUDA** (`sm_75..sm_120`) | `bash chrono/native/build_cuda.sh` |
+| **Linux AMD ROCm** (`RDNA2/3/4`, `CDNA`, APUs) | `bash chrono/native/build_rocm.sh` |
+| **Windows AMD ROCm** (`RX 6000/7000`, Ryzen iGPUs) | `powershell -ExecutionPolicy Bypass -File chrono/native/build_rocm.ps1` |
+| **macOS Apple Silicon** (`M1–M5+`, Metal 3/4) | `bash chrono/native/build_metal.sh` |
+
+### 2. Drop-In MuJoCo GPU Physics (5 Lines)
+
+```python
+import mujoco, numpy as np
+from chrono import ChronoPhysics, extract_mujoco_model
+
+mj_model = mujoco.MjModel.from_xml_path("your_robot.xml")
+sim = ChronoPhysics(extract_mujoco_model(mj_model), B=4096, backend="auto")
+sim.set_state(qpos, qvel, ctrl)                 # (B, nq), (B, nv), (B, nu) float32
+sim.step(num_steps=1, decimation=5, pg_iters=16)
+state = sim.get_state()                         # qpos, qvel, com, ee, act_force, max_pen, ncon
+sim.close()
+```
+
+### 3. Standalone GPU PPO & Chrono Studio
+
+```python
+from chrono import ChronoPPO
+
+ppo = ChronoPPO(obs_dim=48, act_dim=12, hidden_dims=(256, 256, 128), num_envs=4096, steps_per_env=24)
+out = ppo.act(obs)                              # Accepts NumPy arrays OR zero-copy PyTorch GPU tensors
+metrics = ppo.update(obs_b, act_b, lp_b, mean_b, std_b, val_b, rew_b, done_b, last_obs)
+ppo.save_checkpoint("model_100.pt", iteration=100)
+```
+
+Launch **Chrono Studio** (local browser GUI for MJCF inspection, pipeline translation, ONNX export & Sim2Sim parity):
+
+```bash
+chrono-studio --port 8765
+# or: python -m chrono.studio --inspect path/to/robot.xml
+```
+
+### 4. Verify & Benchmark
+
+```bash
+python tests/audit_kernels.py                           # Static 72/72 CUDA/ROCm/Metal ABI & hygiene check
+python tests/test_chrono_sdk.py --backend auto          # Live GPU physics parity, PPO & DDP verification
+python examples/01_quadruped_parity.py --backend auto   # 50-step MuJoCo parity demo
+python examples/02_standalone_ppo.py --backend auto     # Standalone GPU PPO convergence demo
+python examples/03_igpu_turbo_demo.py --backend auto    # Low-memory iGPU Turbo Mode demo
+python benchmarks/run_roofline_suite.py --backend auto  # Reproducible roofline benchmark
+```
+
+---
+
+## Documentation
+
+Chrono ships with tailored documentation for three audiences:
+
+- **[Beginner's Guide (`docs/BEGINNER_GUIDE.md`)](docs/BEGINNER_GUIDE.md)** — Plain-English explanation of GPU physics, RL training, and Chrono Studio for newcomers with no GPU programming background.
+- **[Advanced Engineering & Porting Guide (`docs/ADVANCED_GUIDE.md`)](docs/ADVANCED_GUIDE.md)** — Compression layouts, per-GPU microarchitecture matrix, environment variables, and step-by-step migration from MuJoCo, `rsl_rl`, `mjlab`, and Isaac Lab.
+- **[AI Agent Reference (`docs/AGENT_GUIDE.md`)](docs/AGENT_GUIDE.md)** & **[`AGENTS.md`](AGENTS.md)** — Concise C-ABI, Python SDK signatures, and mandatory cross-backend lockstep invariants for AI coding assistants.
+
+---
+
+## Multi-Vendor Hardware Matrix
+
+| Silicon Family | Backend | Key Optimizations |
+|---|---|---|
+| **NVIDIA B100/B200/B300, RTX PRO 6000, RTX 5090** | CUDA (`sm_100/103/120`) | 2nd-gen Dynamic Scaled FP8 (`fp8_l0bf16`), `cuBLASLt RELU_BIAS`, Static CUDA Graphs |
+| **NVIDIA H100, RTX 4090, L4** | CUDA (`sm_89/90`) | Native FP8 / BF16 Tensor Cores, L2-aware tiling, 0-spill ABA/PPO |
+| **NVIDIA A100, Tesla T4** | CUDA (`sm_75/80`) | BF16/FP16 Tensor Cores, Occupancy-guarded full-MB PPO, 2-byte FP16 hidden pyramid |
+| **AMD RX 6800S / RDNA2 / RDNA3 / RDNA4 / CDNA** | ROCm (`gfx1032..gfx1200`, `gfx942`) | Native RDNA `v_dot2c_f32_f16` GEMMs, dynamic `amdhip64_6.dll` / `libamdhip64.so` |
+| **Apple Silicon M1–M5+** | Metal 3/4 (`Apple7..Apple10+`) | 72/72 MSL lockstep kernels, `MTLBinaryArchive` disk cache, MPS matrix ops, UMA zero-copy |
+| **CPU Integrated GPUs (Ryzen 680M/780M/890M, Apple UMA)** | ROCm / Metal / CUDA (`CHRONO_IGPU_MODE=1`) | Tight L2-resident tiling (`256 MiB` total footprint), zero FP32 hidden pyramid |
+
+---
+
+## License
+
+Copyright (c) 2026 **phystools**.
+
+Chrono is licensed under the **MIT + NO CLAUDE License (`MITNC-1.0`)** (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`). See [`LICENSE`](LICENSE) for the full verbatim license text.
