@@ -6,19 +6,9 @@ template: splash
 
 import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<div class="chrono-hero-grid">
-<pre class="chrono-ascii-card" aria-label="Chrono ASCII Hourglass Logo">{` _________
-|_________|
- \\:::::::/
-  \\:::::/
-   \\:::/
-    ):(
-   / . \\
-  / .:. \\
- /:::::::\\
-|_________|`}</pre>
-<div class="chrono-hero-copy">
-  <h1>Chrono</h1>
+<div class="chrono-hero-banner">
+  <img class="chrono-banner-logo chrono-fig-light" src="/Chrono/assets/chrono-lockup-light.svg" alt="phystools | Chrono" />
+  <img class="chrono-banner-logo chrono-fig-dark" src="/Chrono/assets/chrono-lockup-dark.svg" alt="phystools | Chrono" />
   <p>
     <strong>Hardware-roofline multi-vendor GPU articulated physics simulator &amp; standalone RL SDK.</strong><br />
     Drop-in MuJoCo 4.1 MJCF compatibility across <strong>NVIDIA CUDA</strong>, <strong>AMD ROCm</strong>, <strong>Apple Silicon Metal 3/4</strong>, and <strong>256&nbsp;MiB CPU iGPUs</strong> — built for human engineers and AI coding agents.
@@ -29,7 +19,6 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
     <a class="chrono-btn" href="/Chrono/guides/advanced/">Porting Guide</a>
     <a class="chrono-btn" href="/Chrono/guides/studio/">Chrono Studio</a>
   </div>
-</div>
 </div>
 
 ## Core Capabilities
@@ -51,7 +40,8 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
 ## Verified Performance vs. `mujoco-warp 4.1.0`
 
-![Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0](/Chrono/figures/chart7_chrono_vs_mujoco_warp.png)
+<img class="chrono-fig-light" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp.png" alt="Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
+<img class="chrono-fig-dark" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp_dark.png" alt="Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
 
 :::tip[Headline Verified Speedups (CUDA-Graphed, Warning-Free `mujoco-warp 4.1.0`)]
 - **26.9× faster raw physics** on a 78-body / 79-DoF dexterous humanoid (`414,802` vs. `15,429` env-steps/s on a `70W` Tesla T4; **`2.07M` substeps/s**).

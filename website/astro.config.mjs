@@ -15,9 +15,10 @@ export default defineConfig({
       title: 'Chrono',
       description: 'Hardware-Roofline Multi-Vendor GPU Articulated Physics Simulator & Standalone RL SDK',
       logo: {
-        light: './src/assets/logo-light.svg',
-        dark: './src/assets/logo-dark.svg',
-        alt: 'Chrono ASCII Hourglass Logo',
+        light: './src/assets/chrono-lockup-light.svg',
+        dark: './src/assets/chrono-lockup-dark.svg',
+        replacesTitle: true,
+        alt: 'phystools | Chrono',
       },
       favicon: '/favicon.svg',
       social: [
@@ -34,7 +35,7 @@ export default defineConfig({
           tag: 'link',
           attrs: {
             rel: 'stylesheet',
-            href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap',
+            href: 'https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500;700&display=swap',
           },
         },
         {

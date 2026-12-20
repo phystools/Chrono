@@ -9,7 +9,8 @@ Every benchmark reported below is measured with **CUDA Graphs enabled** and **ov
 
 ## 1. Chrono v1.0 vs. `mujoco-warp 4.1.0`
 
-![Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0](/Chrono/figures/chart7_chrono_vs_mujoco_warp.png)
+<img class="chrono-fig-light" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp.png" alt="Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
+<img class="chrono-fig-dark" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp_dark.png" alt="Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
 
 ### Raw Physics Scaling (`decimation=5`, `dt=0.004 s`)
 
@@ -41,7 +42,8 @@ Every benchmark reported below is measured with **CUDA Graphs enabled** and **ov
 
 ## 2. Hardware Roofline & Occupancy-vs-L2 Duality
 
-![Chrono v1.0 Hardware Roofline & Tesla T4 Occupancy Sweeps](/Chrono/figures/chart6_chrono_roofline_analysis.png)
+<img class="chrono-fig-light" src="/Chrono/figures/chart6_chrono_roofline_analysis.png" alt="Chrono v1.0 Hardware Roofline & Tesla T4 Occupancy Sweeps" />
+<img class="chrono-fig-dark" src="/Chrono/figures/chart6_chrono_roofline_analysis_dark.png" alt="Chrono v1.0 Hardware Roofline & Tesla T4 Occupancy Sweeps" />
 
 ### Occupancy-vs-L2 Tile Sweep on Tesla T4 (`40` SMs, `4 MB` L2, `B=8,192`)
 

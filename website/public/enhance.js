@@ -12,7 +12,7 @@ function initChronoEnhancements() {
     document.body.appendChild(dlg);
   }
   const bigImg = dlg.querySelector('img');
-  document.querySelectorAll('.sl-markdown-content img').forEach((img) => {
+  document.querySelectorAll('.sl-markdown-content img:not(.chrono-banner-logo)').forEach((img) => {
     if (img.dataset.zoomBound) return;
     img.dataset.zoomBound = '1';
     img.title = img.title || 'Click to zoom full-screen';

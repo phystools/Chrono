@@ -1,123 +1,181 @@
-/* Unified Modern Minimalist Astro Starlight Design System (Chrono) */
+/* Unified Soft Minimalist Astro Starlight Design System (Chrono)
+ * - Google Roboto + Roboto Mono typography matching all seaborn charts
+ * - Soft, desaturated, eye-friendly contrast in both light (#FFFFFF) & dark (#181A20)
+ * - Borderless tonal cards/tiles, LinkedIn-matched SVG lockups & canvas-matched figures
+ */
 
 :root {
-  --sl-font: 'Inter', system-ui, -apple-system, sans-serif;
-  --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sl-font: 'Roboto', system-ui, -apple-system, sans-serif;
+  --sl-font-mono: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Dark mode — clean zinc + electric indigo */
-  --sl-color-accent-low: #1e1b4b;
-  --sl-color-accent: #6366f1;
-  --sl-color-accent-high: #c7d2fe;
+  /* Soft Dark Mode — exact match to *_dark.png chart canvas (#181A20) */
+  --sl-color-bg: #181a20;
+  --sl-color-bg-nav: #181a20;
+  --sl-color-bg-sidebar: #1c1f26;
+  --sl-color-white: #dce0e8;
+  --sl-color-gray-1: #dce0e8;
+  --sl-color-gray-2: #b4bccb;
+  --sl-color-gray-3: #8a92a3;
+  --sl-color-hairline-light: #242832;
+  --sl-color-hairline-shade: #242832;
+  --sl-color-accent-low: #202438;
+  --sl-color-accent: #8f9ceb;
+  --sl-color-accent-high: #c5cdf7;
+
+  --pt-surface-soft: #20232b;
+  --pt-surface-hover: #272b35;
+  --pt-icon-bg: #262a3d;
+  --pt-btn-primary: #6c7ae0;
+  --pt-btn-primary-hover: #7c89e8;
 }
 
 :root[data-theme='light'] {
-  --sl-color-accent-low: #eef2ff;
-  --sl-color-accent: #4f46e5;
-  --sl-color-accent-high: #312e81;
+  /* Soft Light Mode — exact match to light chart canvas (#FFFFFF) */
   --sl-color-bg: #ffffff;
   --sl-color-bg-nav: #ffffff;
-  --sl-color-bg-sidebar: #fafafa;
+  --sl-color-bg-sidebar: #fafbfe;
+  --sl-color-white: #2d3139;
+  --sl-color-gray-1: #2d3139;
+  --sl-color-gray-2: #444b57;
+  --sl-color-gray-3: #667085;
+  --sl-color-hairline-light: #f0f2f6;
+  --sl-color-hairline-shade: #f0f2f6;
+  --sl-color-accent-low: #f0f2fc;
+  --sl-color-accent: #5c6bc0;
+  --sl-color-accent-high: #45529c;
+
+  --pt-surface-soft: #f6f7fa;
+  --pt-surface-hover: #edf0f6;
+  --pt-icon-bg: #eef0fa;
+  --pt-btn-primary: #5c6bc0;
+  --pt-btn-primary-hover: #4e5db0;
 }
 
+/* Pure solid canvas on splash pages — zero colored hero gradient behind images */
+[data-has-hero] .page {
+  background: var(--sl-color-bg) !important;
+}
+
+/* Navbar LinkedIn-matched [Robot] phystools | [ASCII Hourglass] Chrono SVG lockup */
 .site-title img {
-  height: 1.85rem;
+  height: 2.05rem;
   width: auto;
+  border: none !important;
+  background: transparent !important;
 }
 
-.chrono-hero-grid {
-  display: flex;
-  align-items: center;
-  gap: 2rem;
-  flex-wrap: wrap;
-  padding: 1.25rem 0 1.75rem 0;
+.chrono-hero-banner {
+  padding: 1.75rem 0 2rem 0;
+  max-width: 780px;
 }
 
-.chrono-ascii-card {
-  margin: 0 !important;
-  padding: 1rem 1.35rem !important;
-  border-radius: 14px;
-  border: 1px solid var(--sl-color-hairline-light);
-  background: var(--sl-color-bg-sidebar);
-  color: var(--sl-color-accent-high);
-  font-family: var(--sl-font-mono);
-  font-size: 0.92rem;
-  line-height: 1.18;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
-  user-select: all;
-  flex-shrink: 0;
+.chrono-banner-logo {
+  display: block;
+  height: 4.35rem;
+  width: auto !important;
+  max-width: 100%;
+  margin: 0 0 1.25rem 0;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  cursor: default !important;
 }
 
-[data-theme='light'] .chrono-ascii-card {
-  color: #18181b;
-  background: #fafafa;
-  border-color: #e4e4e7;
-}
-
-.chrono-hero-copy {
-  flex: 1 1 360px;
-}
-
-.chrono-hero-copy h1 {
-  font-size: clamp(2rem, 4vw, 3rem);
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  margin: 0 0 0.65rem 0 !important;
-  line-height: 1.1;
-}
-
-.chrono-hero-copy p {
-  font-size: 1.08rem;
+.chrono-hero-banner p {
+  font-size: 1.07rem;
   color: var(--sl-color-gray-2);
-  margin: 0 0 1.3rem 0;
-  line-height: 1.6;
+  margin: 0 0 1.45rem 0;
+  line-height: 1.65;
 }
 
 .chrono-cta-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.7rem;
+  gap: 0.68rem;
 }
 
+/* Borderless tonal pill buttons */
 .chrono-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  padding: 0.62rem 1.15rem;
+  padding: 0.64rem 1.25rem;
   border-radius: 999px;
-  font-size: 0.92rem;
-  font-weight: 600;
+  font-size: 0.94rem;
+  font-weight: 500;
   text-decoration: none !important;
-  border: 1px solid var(--sl-color-hairline-light);
-  color: var(--sl-color-text) !important;
-  background: var(--sl-color-bg);
-  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  border: none !important;
+  color: var(--sl-color-gray-1) !important;
+  background: var(--pt-surface-soft);
+  transition: transform 0.14s ease, background-color 0.14s ease;
 }
 
 .chrono-btn:hover {
   transform: translateY(-1px);
-  border-color: var(--sl-color-accent);
+  background: var(--pt-surface-hover);
 }
 
 .chrono-btn--primary {
-  background: var(--sl-color-accent);
-  border-color: var(--sl-color-accent);
+  background: var(--pt-btn-primary);
   color: #ffffff !important;
 }
 
 .chrono-btn--primary:hover {
-  opacity: 0.92;
+  background: var(--pt-btn-primary-hover);
 }
 
-/* High-legibility zoomable figures */
+/* Borderless tonal tiles for Starlight Card & LinkCard */
+.card,
+.sl-link-card {
+  border: none !important;
+  background-color: var(--pt-surface-soft) !important;
+  border-radius: 14px !important;
+  box-shadow: none !important;
+  transition: background-color 0.16s ease, transform 0.16s ease;
+}
+
+.sl-link-card:hover {
+  border: none !important;
+  background-color: var(--pt-surface-hover) !important;
+  transform: translateY(-1px);
+}
+
+.card .icon {
+  border: none !important;
+  background-color: var(--pt-icon-bg) !important;
+  border-radius: 8px;
+}
+
+/* Soft borderless callouts */
+.starlight-aside {
+  border: none !important;
+  border-radius: 12px;
+}
+
+/* Seamless zoomable figures — zero borders, zero shadows, exact light/dark canvas match */
 .sl-markdown-content img {
   width: 100%;
   height: auto;
-  border-radius: 10px;
-  border: 1px solid var(--sl-color-hairline-light);
-  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+  border-radius: 12px;
+  border: none !important;
+  box-shadow: none !important;
   cursor: zoom-in;
+}
+
+.chrono-fig-dark {
+  display: none !important;
+}
+
+.chrono-fig-light {
+  display: block;
+}
+
+:root[data-theme='dark'] .chrono-fig-light {
+  display: none !important;
+}
+
+:root[data-theme='dark'] .chrono-fig-dark {
+  display: block !important;
 }
 
 dialog.chrono-lightbox {
@@ -130,8 +188,8 @@ dialog.chrono-lightbox {
 }
 
 dialog.chrono-lightbox::backdrop {
-  background: rgba(9, 9, 11, 0.82);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 16, 22, 0.76);
+  backdrop-filter: blur(6px);
 }
 
 dialog.chrono-lightbox img {
@@ -139,8 +197,9 @@ dialog.chrono-lightbox img {
   max-height: 92vh;
   width: auto;
   height: auto;
-  border-radius: 10px;
-  background: #ffffff;
+  border-radius: 12px;
+  border: none;
+  background: var(--sl-color-bg);
   cursor: zoom-out;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
 }

@@ -32,9 +32,15 @@
 
 ## Performance & Hardware Roofline
 
-![Chrono v1.0 vs. MuJoCo-Warp 4.1.0](docs/figures/chart7_chrono_vs_mujoco_warp.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/chart7_chrono_vs_mujoco_warp_dark.png">
+  <img alt="Chrono v1.0 vs. MuJoCo-Warp 4.1.0" src="docs/figures/chart7_chrono_vs_mujoco_warp.png">
+</picture>
 
-![Chrono v1.0 Hardware Roofline & Microarchitectural Ablations](docs/figures/chart6_chrono_roofline_analysis.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/chart6_chrono_roofline_analysis_dark.png">
+  <img alt="Chrono v1.0 Hardware Roofline &amp; Microarchitectural Ablations" src="docs/figures/chart6_chrono_roofline_analysis.png">
+</picture>
 
 ### Raw Physics Benchmarks (`decimation=5`, `dt=0.004 s`, CUDA Graphs Enabled on Both)
 
