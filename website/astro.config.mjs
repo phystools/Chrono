@@ -71,6 +71,7 @@ export default defineConfig({
           items: [
             { label: 'Advanced & Porting Guide', link: '/guides/advanced/' },
             { label: 'Accurate Physics, DR & Proofs', link: '/guides/v2-physics-and-verification/' },
+            { label: 'V3 Soft Bodies & Cloth', link: '/guides/v3-soft-body-and-cloth/' },
             { label: 'Chrono Studio (GUI & CLI)', link: '/guides/studio/' },
           ],
         },

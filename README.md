@@ -19,12 +19,13 @@
 [![Docs: Starlight](https://img.shields.io/badge/Docs-phystools.github.io%2FChrono-4f46e5.svg)](https://phystools.github.io/Chrono/)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 [![Backends: CUDA | ROCm | Metal](https://img.shields.io/badge/Backends-CUDA%20%7C%20ROCm%20%7C%20Apple%20Metal-10b981.svg)](#multi-vendor-hardware-matrix)
-[![Lean 4 Proofs: 35 Verified](https://img.shields.io/badge/Lean%204%20Proofs-35%20Verified%20(0%20sorry)-6366f1.svg)](proofs/lean4/)
+[![Lean 4 Proofs: 189 Verified](https://img.shields.io/badge/Lean%204%20Proofs-189%20Verified%20(0%20sorry)-6366f1.svg)](proofs/lean4/)
 [![Formats: MJCF | PhysX USD | Newton | URDF | SDF](https://img.shields.io/badge/Formats-MJCF%20%7C%20PhysX%20USD%20%7C%20Newton%20%7C%20URDF%20%7C%20SDF-0ea5e9.svg)](#dual-fidelity-physics-domain-randomization--lean-4-proofs-v20)
 
-**Chrono** is a zero-dependency, single-source GPU rigid-body physics engine and standalone PPO/DDP RL runtime designed from first principles around modern GPU memory hierarchies (L2 residency, Wave32/Warp coalescing, register-resident contact solvers, and lossless kinematic state compression). It runs **drop-in MuJoCo MJCF models** across **NVIDIA CUDA (`sm_75..sm_120`)**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, and AMD iGPUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** — scaling from **256 MiB CPU integrated GPUs** to **multi-node H100/Blackwell clusters**.
+**Chrono** is a zero-dependency, single-source GPU rigid-body, soft-body, and cloth physics engine + standalone PPO/DDP RL runtime designed from first principles around modern GPU memory hierarchies (L2 residency, Wave32/Warp coalescing, register-resident contact solvers, and lossless kinematic state compression). It runs **drop-in MuJoCo MJCF, PhysX USD, and Newton/Warp models** across **NVIDIA CUDA (`sm_75..sm_120`)**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, and AMD iGPUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** — scaling from **256 MiB CPU integrated GPUs** to **multi-node H100/Blackwell clusters**.
 
-> **Headline Verified Results (v2.0.0 Hardware Roofline & Apples-to-Apples vs. CUDA-Graphed, Warning-Free `mujoco-warp 4.1.0`):**
+> **Headline Verified Results (v2.1/v3.0 Hardware Roofline & Apples-to-Apples vs. CUDA-Graphed `mujoco-warp 4.1.0`):**
+> - **`46.48M` env-steps/s (`232.41M` physics substeps/s)** on a 13-body / 18-DoF quadruped (`1× NVIDIA RTX PRO 6000 Blackwell sm_120`, `B=32,768`, `--light`; **`43.46M` env-steps/s** in `--accurate` mode = **`93.5%` retention**; peak **`47.41M` env-steps/s** / `237.04M` substeps/s).
 > - **`14.29M` env-steps/s (`71.43M` physics substeps/s)** on a 13-body / 18-DoF quadruped (`1× NVIDIA L4`, `B=16,384`, `decimation=5`, `pg_iters=16`, CUDA Graph ON — **`2.05×` wall-clock / `2.24×` kernel speedup** over initial v2.0 baseline; **`13.45M` env-steps/s** in `--accurate` mode = **`94.1%` retention**).
 > - **`1.46M` env-steps/s (`7.28M` physics substeps/s)** on a 78-body / 83-DoF humanoid (`1× NVIDIA L4`, `B=8,192`, `tile=4096`; `k_aba` sustains **`~368 GB/s` = `123%` of L4 `300 GB/s` GDDR6 peak** via L2 residency; **`1.32M` env-steps/s** in `--accurate` mode = **`90.6%` retention**).
 > - **26.9× faster raw physics** on a 78-body / 79-DoF articulated humanoid + dexterous hands (`414,802` vs. `15,429` env-steps/s on a `70W` Tesla T4; **`2.07M` physics substeps/s**).
@@ -55,6 +56,7 @@
 
 | Robot Model | Hardware | Batch `B` | `mujoco-warp 4.1.0` (Graph ON) | **Chrono** | **Speedup** | Substeps/s |
 |---|---|---:|---:|---:|---:|---:|
+| **13-Body / 18-DoF Quadruped** (`--light` / `--accurate`) | `1× RTX PRO 6000` (Blackwell) | `32,768` | *(v2.0/v2.1 Blackwell)* | **`46,481,150`** (`43.46M` acc.) | **`3.25×`** *(vs L4)* | **`232.41M / s`** |
 | **13-Body / 18-DoF Quadruped** (`--light` / `--accurate`) | `1× NVIDIA L4` (72W) | `16,384` | *(v2.0.0 Roofline)* | **`14,285,304`** (`13.45M` acc.) | **`2.05×`** *(vs v2.0-dev)* | **`71.43M / s`** |
 | **78-Body / 83-DoF Humanoid** (`--light` / `--accurate`) | `1× NVIDIA L4` (72W) | `8,192` | *(v2.0.0 Roofline)* | **`1,456,014`** (`1.32M` acc.) | **`+15.5%`** *(vs v2.0-dev)* | **`7.28M / s`** |
 | **78-Body / 79-DoF Humanoid + Dual Hands** (21 contacts/env) | `1× Tesla T4` (70W) | `4,096` / `8,192` | `15,429` *(peak @ B=2048)* | **`414,802`** | **`26.9×`** | **`2.07M / s`** |
@@ -88,7 +90,17 @@
   - **ISA Atmosphere & Aerodynamics:** Defaults to **sea-level ground (`elevation = 0 m`, `ρ = 1.225 kg/m³`, zero wind `[0, 0, 0] m/s`)**; configurable elevation and 3D wind fields (`--elevation`, `--wind`).
 - **Built-In GPU-Native Domain Randomization (`ChronoDR`):** Zero-recompilation per-env GPU randomization of mass, friction, stiffness, PD gains, motor strength, gravity, air density, Ornstein–Uhlenbeck wind gusts, encoder offsets, control latency ring buffers, and sensor noise with curriculum strength ramping (`0.0 → 1.0`).
 - **1-Line Multi-Simulator Importers (`chrono/importers.py` & `chrono-convert`):** Convert existing scenes and live models from **NVIDIA PhysX / Isaac Sim / Isaac Lab USD** (`.usda`/`.usd`/`.usdc`, mapping `DriveAPI`, `PhysxJointAPI`, `PhysicsMaterialAPI`, and deg→rad limits), **Newton / NVIDIA Warp** (`newton.Model`, `ModelBuilder`, `warp.sim.Model`, or JSON), **MuJoCo-Warp / MJX**, **Brax**, **PyBullet URDF**, and **Gazebo SDF** directly into Chrono with zero hard dependency on Omniverse/Warp/Brax (`from_physx_usd`, `from_newton`, `convert_from`, or `chrono-convert robot.usda --out robot_chrono.xml --gen-script train.py`). Includes built-in hardware presets (Unitree, Dynamixel, ODrive, MIT QDD) and real-world bench CSV Sys-ID (`chrono-studio --fit-motor-data bench.csv`).
-- **Machine-Checked Lean 4 Formal Proofs ([`proofs/lean4/`](proofs/lean4/)):** **35 headline physics & solver theorems (`129` total verified theorems, `0 sorry`, `0 admit`, zero external dependencies)** (CI-gated via `lake build`) verifying `condim=3/6` friction cones, Stribeck bounds, 3D rotational couple passivity & discrete contractivity, Hunt–Crossley non-adhesion, Delassus QP strict positive-definiteness, ISA ground-level atmosphere & drag passivity, motor torque/back-EMF/backlash bounds, `bv_decide` lossless 32-bit GPU contact packing, and **exact algebraic equivalence & race-freedom of level-synchronous concurrent-branch Delassus tree elimination (`TreeElimination.lean`)**.
+- **Machine-Checked Lean 4 Formal Proofs ([`proofs/lean4/`](proofs/lean4/)):** **`189` verified theorems (`0 sorry`, `0 admit`, zero external dependencies)** (CI-gated via `lake build`) verifying `condim=3/6` friction cones, Stribeck bounds, 3D rotational couple passivity & discrete contractivity, Hunt–Crossley non-adhesion, Delassus QP strict positive-definiteness, ISA ground-level atmosphere & drag passivity, motor torque/back-EMF/backlash bounds, `bv_decide` lossless 32-bit GPU contact packing, concurrent-branch Delassus tree elimination (`TreeElimination.lean`), plus **Chrono V3 Stable Neo-Hookean hyperelasticity (`Hyperelasticity.lean`), race-free XPBD convergence (`XPBDConvergence.lean`), and cloth / two-way momentum conservation (`DeformableContact.lean`)**.
+
+---
+
+## Chrono V3: Lean-Verified GPU Soft Bodies & Cloth ([Guide & Benchmarks](docs/V3_SOFT_BODY_AND_CLOTH.md))
+
+- **Matrix-Free Batched GPU Soft Bodies (`ChronoSoftBodyGPU`) & Cloth (`ChronoClothGPU`):** Single-source CUDA / ROCm / Apple Metal kernels (`82/82` kernel ABI parity, **`0 bytes` register spills** across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` & `gfx1032`) with CUDA/HIP Graph capture and **`0.006 mm–0.027 mm` live GPU vs. FP64 CPU golden-oracle parity**:
+  - **Coupled 2×2 Stable Neo-Hookean XPBD** (`1.64e-8 m` zero rest drift, `det(F) > 0` under heavy crush, IPC floor barrier, $C^1$ Stribeck friction): **`21.82M` tet-steps/s (`10.34M` vert-steps/s, `162K` env-steps/s)** at `B=2,048` on `1× Tesla T4` (70W).
+  - **ISA-Aerodynamic Isometric Dihedral Cloth** (sea-level vs. altitude wind drag/lift, 1-ring CSR self-collision): **`25.90M` tri-steps/s (`15.67M` vert-steps/s, `129K` env-steps/s)** at `B=512` on `1× Tesla T4`.
+  - **Two-Way Rigid-Deformable Coupling & Importers:** Analytical sphere/box/capsule primitives conserving exact linear & angular momentum (`|Δp|/|p₀| = 4.9×10⁻⁵` on GPU) + `from_physx_deformable_usd()` & `from_newton_soft_body()`.
+- **V2.1 Many-Contact Tier & Overflow Hardening:** O(1) lazy-rescan `HsConAcc` fast-reject + zero-atomic grid-stride `reg21`/`reg32` Delassus SPG sustain **`4.18M → 367K` env-steps/s** across `4, 8, 16, 24, 32, and 44→32 (overflow)` contacts/env at `B=32,768` on Tesla T4 with `0.07–0.52 mm` penetration and `90.6%–96.8%` `--accurate` retention.
 
 ---
 
@@ -161,15 +173,13 @@ chrono-studio --port 8765
 ### 4. Verify & Benchmark
 
 ```bash
-python tests/audit_kernels.py                                           # Static 73/73 CUDA/ROCm/Metal ABI, struct lockstep & LF check
+python tests/audit_kernels.py                                           # Static 82/82 CUDA/ROCm/Metal ABI, struct lockstep & LF check
 python tests/test_chrono_v2_features.py --gpu --backend auto            # Live GPU --light/--accurate, ChronoDR, URDF/SDF/USD, Sys-ID & Lean 4
+python tests/test_chrono_v3_soft_cloth.py --gpu --backend auto          # Live GPU V3 SNH soft-body, cloth, 2-way coupling & USD/Newton tests
 python tests/test_chrono_sdk.py --backend auto                          # Live GPU MuJoCo parity, PPO & DDP verification
-cd proofs/lean4 && lake build                                           # Build & verify all 35 headline (129 total) zero-sorry Lean 4 proofs
-python examples/01_quadruped_parity.py --backend auto                   # 50-step MuJoCo parity demo
-python examples/02_standalone_ppo.py --backend auto                     # Standalone GPU PPO convergence demo
-python examples/03_igpu_turbo_demo.py --backend auto                    # Low-memory iGPU Turbo Mode demo
-python examples/04_v2_accurate_dr_and_characterization.py --accurate    # v2.0 URDF + Motor Sys-ID + --accurate + ChronoDR demo
-python examples/05_gymnasium_quadruped.py --accurate --dr               # 3-line Gymnasium-compatible GPU env + ChronoPPO
+cd proofs/lean4 && lake build                                           # Build & verify all 189 zero-sorry Lean 4 proofs
+python benchmarks/v3_soft_cloth_bench.py --backend auto                 # Batched GPU soft-body & cloth roofline benchmark
+python benchmarks/many_contact_stress.py --backend auto                 # Fixed-NB 4..44 contact tier & overflow stress test
 python benchmarks/run_roofline_suite.py --accurate --backend auto       # Reproducible roofline benchmark (--light or --accurate)
 ```
 
@@ -184,6 +194,7 @@ Full searchable documentation (Astro Starlight): **[https://phystools.github.io/
 Chrono ships with tailored documentation for three audiences:
 
 - **[Beginner's Guide & Tutorial (`docs/BEGINNER_GUIDE.md`)](docs/BEGINNER_GUIDE.md)** — Plain-English concepts plus a step-by-step zero-to-sim2sim tutorial (1-click Colab, `make_env`, `--accurate`, `ChronoDR`, and Leaderboard submission).
+- **[Chrono V3 Soft Bodies & Cloth (`docs/V3_SOFT_BODY_AND_CLOTH.md`)](docs/V3_SOFT_BODY_AND_CLOTH.md)** — Lean-verified coupled 2×2 SNH soft bodies, ISA-aerodynamic cloth, two-way rigid coupling, PhysX/Newton importers, and verified GPU benchmarks.
 - **[Community GPU Leaderboard (`docs/LEADERBOARD.md`)](docs/LEADERBOARD.md)** — Multi-vendor silicon throughput table and 3-command PR submission instructions.
 - **[Advanced Engineering & Porting Guide (`docs/ADVANCED_GUIDE.md`)](docs/ADVANCED_GUIDE.md)** — Compression layouts, per-GPU microarchitecture matrix, environment variables, and step-by-step migration from MuJoCo, `rsl_rl`, `mjlab`, and Isaac Lab.
 - **[AI Agent Reference (`docs/AGENT_GUIDE.md`)](docs/AGENT_GUIDE.md)** & **[`AGENTS.md`](AGENTS.md)** — Concise C-ABI, Python SDK signatures, and mandatory cross-backend lockstep invariants for AI coding assistants.
@@ -198,7 +209,7 @@ Chrono ships with tailored documentation for three audiences:
 | **NVIDIA H100, RTX 4090, L4** | CUDA (`sm_89/90`) | Native FP8 / BF16 Tensor Cores, L2-aware tiling, 0-spill ABA/PPO |
 | **NVIDIA A100, Tesla T4** | CUDA (`sm_75/80`) | BF16/FP16 Tensor Cores, Occupancy-guarded full-MB PPO, 2-byte FP16 hidden pyramid |
 | **AMD RX 6800S / RDNA2 / RDNA3 / RDNA4 / CDNA** | ROCm (`gfx1032..gfx1200`, `gfx942`) | Native RDNA `v_dot2c_f32_f16` GEMMs, dynamic `amdhip64_6.dll` / `libamdhip64.so` |
-| **Apple Silicon M1–M5+** | Metal 3/4 (`Apple7..Apple10+`) | 73/73 MSL lockstep kernels, `MTLBinaryArchive` disk cache, MPS matrix ops, UMA zero-copy |
+| **Apple Silicon M1–M5+** | Metal 3/4 (`Apple7..Apple10+`) | 82/82 MSL lockstep kernels, `MTLBinaryArchive` disk cache, MPS matrix ops, UMA zero-copy |
 | **CPU Integrated GPUs (Ryzen 680M/780M/890M, Apple UMA)** | ROCm / Metal / CUDA (`CHRONO_IGPU_MODE=1`) | Tight L2-resident tiling (`256 MiB` total footprint), zero FP32 hidden pyramid |
 
 ---

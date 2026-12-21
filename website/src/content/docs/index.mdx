@@ -16,6 +16,7 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   </p>
   <div class="chrono-cta-row">
     <a class="chrono-btn chrono-btn--primary" href="/Chrono/guides/beginner/">Beginner Tutorial &rarr;</a>
+    <a class="chrono-btn" href="/Chrono/guides/v3-soft-body-and-cloth/">V3 Soft Bodies &amp; Cloth</a>
     <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb">Try in Colab &#8599;</a>
     <a class="chrono-btn" href="/Chrono/guides/v2-physics-and-verification/">v2.0 Accurate Physics &amp; Proofs</a>
     <a class="chrono-btn" href="/Chrono/benchmarks/">Benchmarks</a>
@@ -26,23 +27,23 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 ## Core Capabilities
 
 <CardGrid>
-  <Card title="Hardware-Roofline Physics" icon="rocket">
-    Branch-slot compressed World-Origin Featherstone ABA (`19.5×` smaller active inertia working set), coalesced Wave32 AoSoA32 state (`48 B/contact`), and a 4-tier level-synchronous register-resident Delassus SPG solver hitting **`14.29M` env-steps/s** (`71.43M` substeps/s) on NVIDIA L4.
+  <Card title="Hardware-Roofline Rigid &amp; Deformable Physics" icon="rocket">
+    Branch-slot compressed Featherstone ABA (`19.5×` smaller active inertia), 4-tier register-resident Delassus SPG hitting **`46.48M` env-steps/s (`232.41M` substeps/s)** on RTX PRO 6000 Blackwell &amp; **`14.29M` env-steps/s** on L4, plus V3 matrix-free GPU Stable Neo-Hookean soft bodies &amp; ISA-wind cloth.
   </Card>
   <Card title="Single-Source Multi-Vendor Silicon" icon="laptop">
-    `73/73` kernel ABI lockstep (`0 bytes` register spills across `sm_75..sm_120` & `gfx1032`) across **NVIDIA CUDA**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, APUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** with zero compile-time CUDA/HIP SDK lock-in.
+    `82/82` kernel ABI lockstep (`0 bytes` register spills across `sm_75..sm_120` &amp; `gfx1032`) across **NVIDIA CUDA**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, APUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** with zero compile-time CUDA/HIP SDK lock-in.
   </Card>
-  <Card title="Standalone Zero-Copy GPU PPO & DDP" icon="setting">
+  <Card title="Standalone Zero-Copy GPU PPO &amp; DDP" icon="setting">
     Task-agnostic `ChronoPPO` accepting NumPy arrays or zero-copy PyTorch GPU tensors, with `rsl_rl`-compatible `.pt` checkpoints, fused `cuBLASLt RELU_BIAS`, Dynamic Scaled FP8 (`fp8_l0bf16`), and exact `float64` incremental Chan DDP merging.
   </Card>
-  <Card title="Dual-Fidelity Physics &amp; Lean 4 Proofs" icon="approve-check">
-    Toggle `--light` (roofline speed) or `--accurate` (Stribeck stick-slip, Hunt–Crossley compliance, 3D spin/rolling couples, back-EMF/thermal/backlash motors, sea-level ISA air) — backed by **35 headline (`129` total) zero-`sorry` Lean 4 proofs** in `proofs/lean4/`.
+  <Card title="Dual-Fidelity Physics &amp; 189 Lean 4 Proofs" icon="approve-check">
+    Toggle `--light` (roofline speed) or `--accurate` (Stribeck stick-slip, Hunt–Crossley compliance, 3D spin/rolling couples, back-EMF/thermal/backlash motors, ISA air) plus V3 hyperelastic soft bodies &amp; cloth — backed by **189 zero-`sorry` Lean 4 theorems** in `proofs/lean4/`.
   </Card>
-  <Card title="GPU Domain Randomization &amp; Characterization" icon="puzzle">
-    Built-in `ChronoDR` vectorized randomization (curriculum ramp, OU wind gusts, latency ring buffers), native **MJCF / URDF / SDF / OpenUSD** loaders, hardware presets, and real-world bench CSV motor Sys-ID (`--fit-motor-data`).
+  <Card title="GPU Domain Randomization &amp; Importers" icon="puzzle">
+    Built-in `ChronoDR` vectorized randomization (curriculum ramp, OU wind gusts, latency ring buffers), 1-line **PhysX USD / Deformable USD, Newton/Warp, MuJoCo-Warp, Brax, MJCF, URDF &amp; SDF** converters, and real-world bench CSV motor Sys-ID.
   </Card>
-  <Card title="Built for Humans & AI Agents" icon="open-book">
-    Ships with Beginner &amp; Advanced guides, **Chrono Studio** (local GUI &amp; CLI for MJCF inspection, pipeline translation, ONNX export, and Sim2Sim parity), plus `AGENTS.md` and `AGENT_GUIDE.md` for autonomous coding workflows.
+  <Card title="Built for Humans &amp; AI Agents" icon="open-book">
+    Ships with Beginner, Advanced &amp; V3 guides, **Chrono Studio** (local GUI &amp; CLI for inspection, pipeline translation, ONNX export, and Sim2Sim parity), plus `AGENTS.md` and `AGENT_GUIDE.md` for autonomous coding workflows.
   </Card>
 </CardGrid>
 
