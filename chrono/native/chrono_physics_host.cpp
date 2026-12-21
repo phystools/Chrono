@@ -230,12 +230,14 @@ struct HyperSimCtx {
     void* k_del_reg32 = nullptr;
     void* k_epilogue = nullptr;
     void* k_rec_con = nullptr;
+    void* k_reset_ws_mask = nullptr;
 
     uint32_t B = 0;
     int32_t nb = HS_NB;
     int32_t nq = HS_NQ;
     int32_t nv = HS_NV;
     int32_t nu = HS_NU;
+    size_t  cap_br_slots = 0u;
     HsModelDev M{};
     HsStateDev S{};
     HsModelDev* d_M = nullptr;
@@ -245,6 +247,7 @@ struct HyperSimCtx {
     int32_t* d_tgt_slot = nullptr;
     int32_t* d_tgt_smear = nullptr;
     float*   d_tgt_pos = nullptr;
+    int32_t* d_reset_mask = nullptr;
 
     // Reusable Chrono v2.0 motor parameter buffers (zero VRAM leak on repeated set_physics_config calls)
     float*   d_motor_omega_max = nullptr;
@@ -294,6 +297,22 @@ bool alloc_dev(HyperSimCtx* ctx, T*& ptr, size_t count, bool zero = true) {
     ptr = static_cast<T*>(p);
     ctx->dev_allocs.push_back(p);
     return true;
+}
+
+template <typename T>
+bool realloc_dev(HyperSimCtx* ctx, T*& ptr, size_t count, bool zero = false) {
+    if (ptr) {
+        ctx->gpu->sync_stream(ctx->stream);
+        for (auto it = ctx->dev_allocs.begin(); it != ctx->dev_allocs.end(); ++it) {
+            if (*it == static_cast<void*>(ptr)) {
+                ctx->dev_allocs.erase(it);
+                break;
+            }
+        }
+        ctx->gpu->free_dev(ptr);
+        ptr = nullptr;
+    }
+    return alloc_dev(ctx, ptr, count, zero);
 }
 
 template <typename T>
@@ -371,7 +390,8 @@ HS_EXPORT void* hsim_create_generic(
         !ctx->gpu->get_function(ctx->mod, "hypersim_delassus_reg21_w32_f32", ctx->k_del_reg21) ||
         !ctx->gpu->get_function(ctx->mod, "hypersim_delassus_reg32_w32_f32", ctx->k_del_reg32) ||
         !ctx->gpu->get_function(ctx->mod, "hypersim_epilogue_euler_f32", ctx->k_epilogue) ||
-        !ctx->gpu->get_function(ctx->mod, "hypersim_record_contacts_f32", ctx->k_rec_con)) {
+        !ctx->gpu->get_function(ctx->mod, "hypersim_record_contacts_f32", ctx->k_rec_con) ||
+        !ctx->gpu->get_function(ctx->mod, "hypersim_reset_ws_mask_f32", ctx->k_reset_ws_mask)) {
         ctx->gpu->unload_module(ctx->mod);
         ctx->gpu->destroy_stream(ctx->stream);
         delete ctx;
@@ -412,12 +432,12 @@ HS_EXPORT void* hsim_create_generic(
         alloc_dev(ctx, S.S_ax, 0, false) &&
         alloc_dev(ctx, S.S_tr, 0, false) &&
         alloc_dev(ctx, S.c_bias, 0, false) &&
-        alloc_dev(ctx, S.IA, NB * 21 * Bs_pad, false) &&
+        alloc_dev(ctx, S.IA, 0, false) &&
         alloc_dev(ctx, S.pA, NB * 6 * Bs_pad, false) &&
         alloc_dev(ctx, S.U_aba, NB * 15 * Bs_pad, false) &&
         alloc_dev(ctx, S.D_inv, 0, false) &&
         alloc_dev(ctx, S.u_aba, 0, false) &&
-        alloc_dev(ctx, S.acc, NB * 6 * Bs_pad, false) &&
+        alloc_dev(ctx, S.acc, 0, false) &&
         alloc_dev(ctx, S.L_root, 21 * Bs_pad, false) &&
         alloc_dev(ctx, S.com_pos, 3 * Bs) &&
         alloc_dev(ctx, S.ee_pos, 12 * Bs) &&
@@ -461,6 +481,9 @@ HS_EXPORT void* hsim_create_generic(
         return nullptr;
     }
     ctx->gpu->memcpy_h2d(ctx->d_S, &ctx->S, sizeof(HsStateDev));
+    if (ctx->gpu->l2_cache_bytes() >= (16u << 20) && S.qpos != nullptr) {
+        (void)ctx->gpu->set_l2_persistence_window(ctx->stream, S.qpos, NQ * Bs * sizeof(float), 1.0f);
+    }
     ctx->gpu->sync_stream(ctx->stream);
     return ctx;
 }
@@ -690,6 +713,20 @@ HS_EXPORT int hsim_upload_model(
     }
     if (ok) ok = upload_const(ctx, M.body_aero_area, aero_area.data(), static_cast<size_t>(nb));
     if (ok) ok = upload_const(ctx, M.body_br_slot, br_slots.data(), static_cast<size_t>(nb));
+    if (ok) {
+        // Deferred V4.1 branch-slot VRAM allocation for S.IA & S.acc (saves 34.4% humanoid physics VRAM)
+        const size_t need_br = static_cast<size_t>((M.n_br_slots > 0) ? M.n_br_slots : 1);
+        if (ctx->S.IA == nullptr || ctx->S.acc == nullptr || need_br > ctx->cap_br_slots) {
+            invalidate_step_graph(ctx);
+            const size_t Bs_pad = ((static_cast<size_t>(ctx->B) + 31u) / 32u) * 32u;
+            ok = realloc_dev(ctx, ctx->S.IA,  need_br * 21u * Bs_pad, false) &&
+                 realloc_dev(ctx, ctx->S.acc, need_br * 6u  * Bs_pad, false);
+            if (ok) {
+                ctx->cap_br_slots = need_br;
+                ok = ctx->gpu->memcpy_h2d(ctx->d_S, &ctx->S, sizeof(HsStateDev));
+            }
+        }
+    }
     if (!ok) return -1;
     return ctx->gpu->memcpy_h2d(ctx->d_M, &ctx->M, sizeof(HsModelDev)) ? 0 : -1;
 }
@@ -832,11 +869,12 @@ HS_EXPORT int hsim_upload_jnt_tau_lim(void* handle, const float* jnt_tau_lim) {
     return ctx->gpu->memcpy_h2d(ctx->d_M, &ctx->M, sizeof(HsModelDev)) ? 0 : -1;
 }
 
-HS_EXPORT int hsim_set_state(
+HS_EXPORT int hsim_set_state_ex(
     void* handle,
     const float* qpos_aos,  // [B, nq]
     const float* qvel_aos,  // [B, nv]
-    const float* ctrl_aos)  // [B, nu]
+    const float* ctrl_aos,  // [B, nu]
+    int32_t clear_ws)
 {
     auto* ctx = static_cast<HyperSimCtx*>(handle);
     if (!ctx) return -1;
@@ -851,8 +889,10 @@ HS_EXPORT int hsim_set_state(
     if (qpos_aos) {
         aos_to_soa(qpos_aos, tmp.data(), B, NQ);
         if (!ctx->gpu->memcpy_h2d(ctx->S.qpos, tmp.data(), static_cast<size_t>(NQ) * B * sizeof(float))) return -1;
-        // Clear substep contact warm-start cache whenever robot state is teleported/reset
-        ctx->gpu->memset_async(ctx->S.ws_nc, 0, static_cast<size_t>(B) * sizeof(int32_t), ctx->stream);
+        if (clear_ws != 0) {
+            // Clear substep contact warm-start cache whenever robot state is full-reset
+            ctx->gpu->memset_async(ctx->S.ws_nc, 0, static_cast<size_t>(B) * sizeof(int32_t), ctx->stream);
+        }
     }
     if (qvel_aos) {
         aos_to_soa(qvel_aos, tmp.data(), B, NV);
@@ -862,6 +902,55 @@ HS_EXPORT int hsim_set_state(
         aos_to_soa(ctrl_aos, tmp.data(), B, NU);
         if (!ctx->gpu->memcpy_h2d(ctx->S.ctrl, tmp.data(), static_cast<size_t>(NU) * B * sizeof(float))) return -1;
     }
+    return 0;
+}
+
+HS_EXPORT int hsim_set_state(
+    void* handle,
+    const float* qpos_aos,  // [B, nq]
+    const float* qvel_aos,  // [B, nv]
+    const float* ctrl_aos)  // [B, nu]
+{
+    return hsim_set_state_ex(handle, qpos_aos, qvel_aos, ctrl_aos, 1);
+}
+
+HS_EXPORT int hsim_reset_ws_masked(void* handle, const int32_t* mask_b) {
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx || !mask_b || !ctx->k_reset_ws_mask) return -1;
+    uint32_t B = ctx->B;
+    if (!ctx->d_reset_mask && !alloc_dev(ctx, ctx->d_reset_mask, static_cast<size_t>(B), false)) {
+        return -1;
+    }
+    if (!ctx->gpu->memcpy_h2d_async(ctx->d_reset_mask, mask_b, static_cast<size_t>(B) * sizeof(int32_t), ctx->stream)) {
+        return -1;
+    }
+    const uint32_t bx = 128u;
+    const uint32_t gx = (B + bx - 1u) / bx;
+    void* args[] = {&ctx->S.ws_nc, &ctx->d_reset_mask, &B};
+    return ctx->gpu->launch(ctx->k_reset_ws_mask, gx, 1u, 1u, bx, 1u, 1u, 0u, ctx->stream, args) ? 0 : -1;
+}
+
+HS_EXPORT int hsim_get_device_ptrs(void* handle, uint64_t* out_ptrs_6) {
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx || !out_ptrs_6) return -1;
+    out_ptrs_6[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->S.qpos));
+    out_ptrs_6[1] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->S.qvel));
+    out_ptrs_6[2] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->S.xpos));
+    out_ptrs_6[3] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->S.xquat));
+    out_ptrs_6[4] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->S.ctrl));
+    out_ptrs_6[5] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->S.act_force));
+    return 0;
+}
+
+HS_EXPORT int hsim_get_state_layout(void* handle, int32_t* out_dims_6) {
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx || !out_dims_6) return -1;
+    out_dims_6[0] = static_cast<int32_t>(ctx->B);
+    out_dims_6[1] = ctx->nb;
+    out_dims_6[2] = ctx->nq;
+    out_dims_6[3] = ctx->nv;
+    out_dims_6[4] = ctx->nu;
+    out_dims_6[5] = static_cast<int32_t>(((ctx->B + 31u) / 32u) * 32u);
     return 0;
 }
 
@@ -1976,7 +2065,9 @@ struct ChronoRenderCtx {
     std::string device_name;
     void* stream = nullptr;
     void* mod = nullptr;
+    void* ev_sync = nullptr;
 
+    void* k_mesh_aabb = nullptr;
     void* k_rigid = nullptr;
     void* k_mesh  = nullptr;
     void* k_post  = nullptr;
@@ -1986,17 +2077,32 @@ struct ChronoRenderCtx {
     uint32_t n_verts = 0, cap_verts = 0;
     uint32_t n_tris  = 0, cap_tris  = 0;
 
-    float*   d_cam_params = nullptr;
-    float*   d_dr_params  = nullptr;
-    float*   d_geom_data  = nullptr;
-    float*   d_verts      = nullptr;
-    int32_t* d_tris       = nullptr;
-    float*   d_mesh_mat   = nullptr;
+    float*    d_cam_params = nullptr;
+    float*    d_dr_params  = nullptr;
+    float*    d_geom_data  = nullptr;
+    float*    d_verts      = nullptr;
+    int32_t*  d_tris       = nullptr;
+    float*    d_mesh_mat   = nullptr;
+    float*    d_mesh_aabb  = nullptr;
+    uint32_t* d_frame_seed = nullptr;
 
     float*   d_rgb_f32    = nullptr;
     float*   d_depth_f32  = nullptr;
     int32_t* d_seg_i32    = nullptr;
     uint8_t* d_rgb_u8     = nullptr;
+
+    uint32_t* h_frame_seed_pinned = nullptr;
+    uint32_t  h_frame_seed_val    = 0u;
+    float     h_mesh_mat_buf[CRENDER_MAT_STRIDE_H] = {};
+
+    // Cached GPU Graph for (mesh_aabb -> rigid -> mesh -> post)
+    void*    render_graph_exec = nullptr;
+    uint32_t g_n_geoms = 0xFFFFFFFFu;
+    uint32_t g_n_verts = 0xFFFFFFFFu;
+    uint32_t g_n_tris  = 0xFFFFFFFFu;
+    int      g_enable_mesh = -1;
+    int      g_enable_post = -1;
+    bool     graph_failed = false;
 
     const void* last_soft_handle = nullptr;
     bool synced_soft_topo = false;
@@ -2004,9 +2110,18 @@ struct ChronoRenderCtx {
     std::vector<void*> dev_allocs;
 };
 
+void crender_invalidate_graph(ChronoRenderCtx* ctx) {
+    if (ctx && ctx->render_graph_exec) {
+        ctx->gpu->sync_stream(ctx->stream);
+        ctx->gpu->graph_exec_destroy(ctx->render_graph_exec);
+        ctx->render_graph_exec = nullptr;
+    }
+}
+
 template <typename T>
 bool crender_realloc_dev(ChronoRenderCtx* ctx, T*& ptr, size_t count, bool zero = true) {
     if (ptr) {
+        crender_invalidate_graph(ctx);
         ctx->gpu->sync_stream(ctx->stream);
         for (auto it = ctx->dev_allocs.begin(); it != ctx->dev_allocs.end(); ++it) {
             if (*it == static_cast<void*>(ptr)) {
@@ -2142,7 +2257,8 @@ HS_EXPORT void* crender_create(
         delete ctx;
         return nullptr;
     }
-    if (!ctx->gpu->get_function(ctx->mod, "chrono_render_rigid_f32", ctx->k_rigid) ||
+    if (!ctx->gpu->get_function(ctx->mod, "chrono_render_mesh_aabb_f32", ctx->k_mesh_aabb) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_render_rigid_f32", ctx->k_rigid) ||
         !ctx->gpu->get_function(ctx->mod, "chrono_render_mesh_f32", ctx->k_mesh) ||
         !ctx->gpu->get_function(ctx->mod, "chrono_render_post_f32", ctx->k_post)) {
         ctx->gpu->unload_module(ctx->mod);
@@ -2150,12 +2266,24 @@ HS_EXPORT void* crender_create(
         delete ctx;
         return nullptr;
     }
+    if (ctx->gpu->has_events()) {
+        (void)ctx->gpu->event_create(ctx->ev_sync);
+    }
+    {
+        void* p_seed = nullptr;
+        if (ctx->gpu->malloc_pinned(p_seed, sizeof(uint32_t)) && p_seed) {
+            ctx->h_frame_seed_pinned = static_cast<uint32_t*>(p_seed);
+            *ctx->h_frame_seed_pinned = 0u;
+        }
+    }
 
     const size_t total_px = static_cast<size_t>(ctx->B) * ctx->n_cams * ctx->width * ctx->height;
     bool ok =
         v3_alloc_dev(ctx, ctx->d_cam_params, static_cast<size_t>(ctx->B) * ctx->n_cams * CRENDER_CAM_STRIDE_H) &&
         v3_alloc_dev(ctx, ctx->d_dr_params,  static_cast<size_t>(ctx->B) * CRENDER_DR_STRIDE_H) &&
         v3_alloc_dev(ctx, ctx->d_mesh_mat,   static_cast<size_t>(CRENDER_MAT_STRIDE_H)) &&
+        v3_alloc_dev(ctx, ctx->d_mesh_aabb,  static_cast<size_t>(ctx->B) * 6u) &&
+        v3_alloc_dev(ctx, ctx->d_frame_seed, 1u) &&
         v3_alloc_dev(ctx, ctx->d_rgb_f32,    total_px * 3u) &&
         v3_alloc_dev(ctx, ctx->d_depth_f32,  total_px) &&
         v3_alloc_dev(ctx, ctx->d_seg_i32,    total_px) &&
@@ -2190,6 +2318,8 @@ HS_EXPORT void* crender_create(
     }
 
     if (!ok) {
+        if (ctx->h_frame_seed_pinned) ctx->gpu->free_pinned(ctx->h_frame_seed_pinned);
+        if (ctx->ev_sync) ctx->gpu->event_destroy(ctx->ev_sync);
         for (void* p : ctx->dev_allocs) ctx->gpu->free_dev(p);
         ctx->gpu->unload_module(ctx->mod);
         ctx->gpu->destroy_stream(ctx->stream);
@@ -2203,8 +2333,11 @@ HS_EXPORT void* crender_create(
 HS_EXPORT void crender_destroy(void* handle) {
     auto* ctx = static_cast<ChronoRenderCtx*>(handle);
     if (!ctx) return;
+    crender_invalidate_graph(ctx);
     ctx->gpu->sync_stream(ctx->stream);
     for (void* p : ctx->dev_allocs) ctx->gpu->free_dev(p);
+    if (ctx->h_frame_seed_pinned) ctx->gpu->free_pinned(ctx->h_frame_seed_pinned);
+    if (ctx->ev_sync) ctx->gpu->event_destroy(ctx->ev_sync);
     if (ctx->mod) ctx->gpu->unload_module(ctx->mod);
     if (ctx->stream) ctx->gpu->destroy_stream(ctx->stream);
     delete ctx;
@@ -2237,6 +2370,9 @@ HS_EXPORT int crender_set_geoms(void* handle, int n_geoms, const float* geom_dat
     const size_t bytes = static_cast<size_t>(ctx->B) * ng * CRENDER_GEOM_STRIDE_H * sizeof(float);
     if (!ctx->gpu->memcpy_h2d(ctx->d_geom_data, geom_data_b_g_20, bytes)) return -1;
     ctx->n_geoms = ng;
+    if (ctx->gpu->l2_cache_bytes() >= (16u << 20)) {
+        (void)ctx->gpu->set_l2_persistence_window(ctx->stream, ctx->d_geom_data, bytes, 1.0f);
+    }
     return 0;
 }
 
@@ -2282,22 +2418,37 @@ HS_EXPORT int crender_sync_mesh_from_soft(
     if (!rctx || !soft_handle) return -1;
 
     if (mesh_mat_8) {
-        if (!rctx->gpu->memcpy_h2d(rctx->d_mesh_mat, mesh_mat_8, CRENDER_MAT_STRIDE_H * sizeof(float))) return -1;
+        std::memcpy(rctx->h_mesh_mat_buf, mesh_mat_8, CRENDER_MAT_STRIDE_H * sizeof(float));
+        if (!rctx->gpu->memcpy_h2d_async(rctx->d_mesh_mat, rctx->h_mesh_mat_buf, CRENDER_MAT_STRIDE_H * sizeof(float), rctx->stream)) {
+            return -1;
+        }
     }
 
     if (is_cloth != 0) {
         auto* cctx = static_cast<ChronoClothCtx*>(soft_handle);
         if (cctx->B != rctx->B || cctx->V == 0u || cctx->Tr == 0u) return -1;
-        cctx->gpu->sync_stream(cctx->stream);
         if (!crender_ensure_verts(rctx, cctx->V) || !crender_ensure_tris(rctx, cctx->Tr)) return -1;
+
+        const bool can_gpu_event = (rctx->backend_name == cctx->backend_name) &&
+                                   (rctx->backend_name != "metal") &&
+                                   (rctx->ev_sync != nullptr);
+        bool gpu_ordered = false;
+        if (can_gpu_event) {
+            gpu_ordered = cctx->gpu->event_record(rctx->ev_sync, cctx->stream) &&
+                          rctx->gpu->stream_wait_event(rctx->stream, rctx->ev_sync);
+        }
+        if (!gpu_ordered) {
+            cctx->gpu->sync_stream(cctx->stream);
+        }
 
         const size_t v_bytes = static_cast<size_t>(cctx->B) * cctx->V * 3u * sizeof(float);
         const size_t t_bytes = static_cast<size_t>(cctx->Tr) * 3u * sizeof(int32_t);
 
-        // Zero-CPU-roundtrip device-to-device copy (with automatic cross-instance Metal fallback)
+        // Non-blocking zero-CPU-roundtrip device-to-device copy on the render stream
         bool copied_v = (rctx->backend_name == cctx->backend_name) &&
                         rctx->gpu->memcpy_d2d_async(rctx->d_verts, cctx->d_pos, v_bytes, rctx->stream);
         if (!copied_v) {
+            cctx->gpu->sync_stream(cctx->stream);
             std::vector<float> tmp_v(static_cast<size_t>(cctx->B) * cctx->V * 3u);
             if (!cctx->gpu->memcpy_d2h(tmp_v.data(), cctx->d_pos, v_bytes) ||
                 !rctx->gpu->memcpy_h2d(rctx->d_verts, tmp_v.data(), v_bytes)) {
@@ -2309,6 +2460,7 @@ HS_EXPORT int crender_sync_mesh_from_soft(
             bool copied_t = (rctx->backend_name == cctx->backend_name) &&
                             rctx->gpu->memcpy_d2d_async(rctx->d_tris, cctx->d_tris, t_bytes, rctx->stream);
             if (!copied_t) {
+                cctx->gpu->sync_stream(cctx->stream);
                 std::vector<int32_t> tmp_t(static_cast<size_t>(cctx->Tr) * 3u);
                 if (!cctx->gpu->memcpy_d2h(tmp_t.data(), cctx->d_tris, t_bytes) ||
                     !rctx->gpu->memcpy_h2d(rctx->d_tris, tmp_t.data(), t_bytes)) {
@@ -2324,13 +2476,25 @@ HS_EXPORT int crender_sync_mesh_from_soft(
     } else {
         auto* sctx = static_cast<ChronoSoftCtx*>(soft_handle);
         if (sctx->B != rctx->B || sctx->V == 0u) return -1;
-        sctx->gpu->sync_stream(sctx->stream);
         if (!crender_ensure_verts(rctx, sctx->V)) return -1;
+
+        const bool can_gpu_event = (rctx->backend_name == sctx->backend_name) &&
+                                   (rctx->backend_name != "metal") &&
+                                   (rctx->ev_sync != nullptr);
+        bool gpu_ordered = false;
+        if (can_gpu_event) {
+            gpu_ordered = sctx->gpu->event_record(rctx->ev_sync, sctx->stream) &&
+                          rctx->gpu->stream_wait_event(rctx->stream, rctx->ev_sync);
+        }
+        if (!gpu_ordered) {
+            sctx->gpu->sync_stream(sctx->stream);
+        }
 
         const size_t v_bytes = static_cast<size_t>(sctx->B) * sctx->V * 3u * sizeof(float);
         bool copied_v = (rctx->backend_name == sctx->backend_name) &&
                         rctx->gpu->memcpy_d2d_async(rctx->d_verts, sctx->d_pos, v_bytes, rctx->stream);
         if (!copied_v) {
+            sctx->gpu->sync_stream(sctx->stream);
             std::vector<float> tmp_v(static_cast<size_t>(sctx->B) * sctx->V * 3u);
             if (!sctx->gpu->memcpy_d2h(tmp_v.data(), sctx->d_pos, v_bytes) ||
                 !rctx->gpu->memcpy_h2d(rctx->d_verts, tmp_v.data(), v_bytes)) {
@@ -2340,6 +2504,7 @@ HS_EXPORT int crender_sync_mesh_from_soft(
         // If caller has not uploaded explicit surface_tris (or switched soft handle), extract boundary tris once
         if (rctx->n_tris == 0u || (rctx->synced_soft_topo && rctx->last_soft_handle != soft_handle)) {
             if (sctx->T > 0u) {
+                sctx->gpu->sync_stream(sctx->stream);
                 std::vector<int32_t> h_tets(static_cast<size_t>(sctx->T) * 4u);
                 if (!sctx->gpu->memcpy_d2h(h_tets.data(), sctx->d_tets, h_tets.size() * sizeof(int32_t))) return -1;
                 std::vector<int32_t> surf_tris;
@@ -2367,43 +2532,117 @@ HS_EXPORT int crender_render(void* handle, uint32_t frame_seed, int enable_mesh,
         static_cast<uint64_t>(ctx->B) * ctx->n_cams * ctx->width * ctx->height;
     if (total_px64 == 0u || total_px64 > 0xFFFFFFFFull) return -1;
 
-    const uint32_t bx = 128u;
-    const uint32_t gx = static_cast<uint32_t>((total_px64 + bx - 1u) / bx);
-
     uint32_t B = ctx->B;
     uint32_t C = ctx->n_cams;
     uint32_t W = ctx->width;
     uint32_t H = ctx->height;
     uint32_t G = ctx->n_geoms;
+    const bool do_mesh = (enable_mesh != 0 && ctx->n_verts > 0u && ctx->n_tris > 0u &&
+                          ctx->d_verts != nullptr && ctx->d_tris != nullptr);
+    uint32_t V = do_mesh ? ctx->n_verts : 0u;
+    uint32_t Tr = do_mesh ? ctx->n_tris : 0u;
+    uint32_t post_mode = (enable_post <= 0) ? 0u : ((enable_post >= 2) ? 2u : 1u);
+    uint32_t pbr_mode = (post_mode >= 2u) ? 1u : 0u;
 
-    {
-        void* args[] = {
-            &ctx->d_cam_params, &ctx->d_dr_params, &ctx->d_geom_data,
-            &ctx->d_rgb_f32, &ctx->d_depth_f32, &ctx->d_seg_i32,
-            &B, &C, &W, &H, &G
-        };
-        if (!ctx->gpu->launch(ctx->k_rigid, gx, 1u, 1u, bx, 1u, 1u, 0u, ctx->stream, args)) return -1;
+    const uint32_t bx = 16u;
+    const uint32_t by = 8u;
+    const uint32_t gx = (W + bx - 1u) / bx;
+    const uint32_t gy = (H + by - 1u) / by;
+    const uint32_t gz = B * C;
+
+    // Update 4-byte device scalar `d_frame_seed` async before graph launch / direct dispatch
+    uint32_t* seed_src = ctx->h_frame_seed_pinned ? ctx->h_frame_seed_pinned : &ctx->h_frame_seed_val;
+    *seed_src = frame_seed;
+    if (!ctx->gpu->memcpy_h2d_async(ctx->d_frame_seed, seed_src, sizeof(uint32_t), ctx->stream)) {
+        return -1;
     }
 
-    if (enable_mesh != 0 && ctx->n_verts > 0u && ctx->n_tris > 0u && ctx->d_verts && ctx->d_tris) {
-        uint32_t V = ctx->n_verts;
-        uint32_t Tr = ctx->n_tris;
-        void* args[] = {
-            &ctx->d_cam_params, &ctx->d_dr_params,
-            &ctx->d_verts, &ctx->d_tris, &ctx->d_mesh_mat,
-            &ctx->d_rgb_f32, &ctx->d_depth_f32, &ctx->d_seg_i32,
-            &B, &C, &W, &H, &V, &Tr
-        };
-        if (!ctx->gpu->launch(ctx->k_mesh, gx, 1u, 1u, bx, 1u, 1u, 0u, ctx->stream, args)) return -1;
+    auto emit_render = [&]() -> bool {
+        if (do_mesh) {
+            void* aabb_args[] = {&ctx->d_verts, &ctx->d_mesh_aabb, &B, &V};
+            if (!ctx->gpu->launch(ctx->k_mesh_aabb, B, 1u, 1u, 128u, 1u, 1u, 0u, ctx->stream, aabb_args)) {
+                return false;
+            }
+        }
+        {
+            void* rigid_args[] = {
+                &ctx->d_cam_params, &ctx->d_dr_params, &ctx->d_geom_data,
+                &ctx->d_rgb_f32, &ctx->d_depth_f32, &ctx->d_seg_i32,
+                &B, &C, &W, &H, &G, &pbr_mode
+            };
+            if (!ctx->gpu->launch(ctx->k_rigid, gx, gy, gz, bx, by, 1u, 0u, ctx->stream, rigid_args)) {
+                return false;
+            }
+        }
+        if (do_mesh) {
+            void* mesh_args[] = {
+                &ctx->d_cam_params, &ctx->d_dr_params,
+                &ctx->d_verts, &ctx->d_tris, &ctx->d_mesh_mat, &ctx->d_mesh_aabb,
+                &ctx->d_rgb_f32, &ctx->d_depth_f32, &ctx->d_seg_i32,
+                &B, &C, &W, &H, &V, &Tr
+            };
+            if (!ctx->gpu->launch(ctx->k_mesh, gx, gy, gz, bx, by, 1u, 0u, ctx->stream, mesh_args)) {
+                return false;
+            }
+        }
+        if (post_mode > 0u) {
+            void* post_args[] = {
+                &ctx->d_dr_params, &ctx->d_rgb_f32, &ctx->d_frame_seed,
+                &ctx->d_rgb_u8, &ctx->d_depth_f32,
+                &B, &C, &W, &H, &post_mode
+            };
+            if (!ctx->gpu->launch(ctx->k_post, gx, gy, gz, bx, by, 1u, 0u, ctx->stream, post_args)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const bool use_graph = ctx->gpu->has_graphs() && !ctx->graph_failed &&
+                           !chrono_env_disabled("CHRONO_USE_GRAPH") &&
+                           !chrono_env_disabled("HYPERSIM_USE_GRAPH");
+    if (use_graph) {
+        const int key_mesh = do_mesh ? 1 : 0;
+        const int key_post = static_cast<int>(post_mode);
+        const bool need_cap = (ctx->render_graph_exec == nullptr) ||
+                              ctx->g_n_geoms != G ||
+                              ctx->g_n_verts != V ||
+                              ctx->g_n_tris  != Tr ||
+                              ctx->g_enable_mesh != key_mesh ||
+                              ctx->g_enable_post != key_post;
+        if (need_cap) {
+            crender_invalidate_graph(ctx);
+            if (ctx->gpu->stream_begin_capture(ctx->stream)) {
+                bool body_ok = emit_render();
+                void* graph = nullptr;
+                bool end_ok = ctx->gpu->stream_end_capture(ctx->stream, graph);
+                if (body_ok && end_ok && graph) {
+                    void* gexec = nullptr;
+                    if (ctx->gpu->graph_instantiate(gexec, graph) && gexec) {
+                        ctx->render_graph_exec = gexec;
+                        ctx->g_n_geoms = G;
+                        ctx->g_n_verts = V;
+                        ctx->g_n_tris  = Tr;
+                        ctx->g_enable_mesh = key_mesh;
+                        ctx->g_enable_post = key_post;
+                    } else {
+                        ctx->graph_failed = true;
+                    }
+                    ctx->gpu->graph_destroy(graph);
+                } else {
+                    if (graph) ctx->gpu->graph_destroy(graph);
+                    ctx->graph_failed = true;
+                }
+            } else {
+                ctx->graph_failed = true;
+            }
+        }
     }
 
-    if (enable_post != 0) {
-        uint32_t seed = frame_seed;
-        void* args[] = {
-            &ctx->d_dr_params, &ctx->d_rgb_f32, &ctx->d_rgb_u8, &ctx->d_depth_f32,
-            &B, &C, &W, &H, &seed
-        };
-        if (!ctx->gpu->launch(ctx->k_post, gx, 1u, 1u, bx, 1u, 1u, 0u, ctx->stream, args)) return -1;
+    if (use_graph && ctx->render_graph_exec) {
+        if (!ctx->gpu->graph_launch(ctx->render_graph_exec, ctx->stream)) return -1;
+    } else {
+        if (!emit_render()) return -1;
     }
 
     if (!ctx->gpu->sync_stream(ctx->stream)) return -1;

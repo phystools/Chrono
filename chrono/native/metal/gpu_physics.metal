@@ -3068,3 +3068,23 @@ kernel void hypersim_record_contacts_f32(
     SOA(S.self_col, 0, B, e)   = 0.0f;
     SOA(S.max_pen, 0, B, e)    = mpen;
 }
+
+// ---------------------------------------------------------------------------
+// Kernel 2d: Selective Partial-Reset Delassus Warm-Start Mask (D5) ("PPU")
+// ---------------------------------------------------------------------------
+struct Args_hypersim_reset_ws_mask_f32 {
+    device int*       ws_nc;
+    const device int* mask_b;
+    uint              B;
+};
+
+kernel void hypersim_reset_ws_mask_f32(
+    constant Args_hypersim_reset_ws_mask_f32& a [[buffer(0)]],
+    uint3 gid [[thread_position_in_grid]])
+{
+    const uint e = gid.x;
+    if (e >= a.B) return;
+    if (a.mask_b[e] != 0) {
+        a.ws_nc[e] = 0;
+    }
+}

@@ -4030,3 +4030,18 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_record_contacts_f32(
     SOA(S.self_col, 0, B, e)   = 0.0f;
     SOA(S.max_pen, 0, B, e)    = mpen;
 }
+
+// ---------------------------------------------------------------------------
+// Kernel 2d: Selective Partial-Reset Delassus Warm-Start Mask (D5) ("PPU")
+// ---------------------------------------------------------------------------
+GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void hypersim_reset_ws_mask_f32(
+    int32_t*       GPU_RESTRICT ws_nc,
+    const int32_t* GPU_RESTRICT mask_b,
+    uint32_t B)
+{
+    const uint32_t e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= B) return;
+    if (mask_b[e] != 0) {
+        ws_nc[e] = 0;
+    }
+}

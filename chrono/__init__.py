@@ -9,7 +9,13 @@ characterization sys-id, and standalone GPU PPO / Multi-GPU DDP across NVIDIA CU
 AMD ROCm, Apple Silicon Metal 3/4, and CPU iGPUs.
 """
 
-from .autotune import GpuProfile, detect_gpu_profile, resolve_gpu_module, shared_lib_path
+from .autotune import (
+    GpuProfile,
+    detect_apple_gpu_family,
+    detect_gpu_profile,
+    resolve_gpu_module,
+    shared_lib_path,
+)
 from .build_cli import build_native, detect_build_backend
 from .characterization import (
     ACTUATOR_PRESETS,
@@ -45,6 +51,19 @@ from .importers import (
     physx_usd_to_mjcf_xml,
 )
 from .model_extractor import ChronoModelData, extract_mujoco_model
+from .model_zoo import (
+    ACTPolicyAdapter,
+    ConsistencyFlowPolicyAdapter,
+    DecisionTransformerAdapter,
+    OffPolicySACAdapter,
+    OpenWeightsVLMClient,
+    PhotorealisticVLMEvaluator,
+    WorldModelMPPIAdapter,
+    compute_bbox_iou,
+    parse_grounding_json,
+    parse_physics_qa_json,
+    parse_subgoal_plan_json,
+)
 from .physics import ChronoPhysics
 from .physics_config import (
     AtmosphereConfig,
@@ -72,6 +91,7 @@ from .policies import (
 from .ppo import ChronoPPO
 from .render import (
     GEOM_KIND_TO_ID,
+    MATERIAL_MODE_TO_ID,
     CameraSpec,
     ChronoRendererGPU,
     ChronoRenderVecEnv,
@@ -104,15 +124,44 @@ from .soft_gpu import (
     pack_rigid_primitives,
     unpack_rigid_primitives,
 )
+from .torch_bridge import (
+    ChronoGPUReplayBuffer,
+    CompiledPolicyAccelerator,
+    cuda_ptr_to_torch,
+    gpu_preprocess_rgbd,
+    physics_to_torch_views,
+    renderer_to_torch_views,
+)
 
-__version__ = "4.0.0-alpha.1"
+__version__ = "4.1.0-alpha.1"
+
+_LAZY_TORCH_MODELS = {
+    "ACTPolicyNet",
+    "DecisionTransformerNet",
+    "FastTD3SACAgent",
+    "LatentRSSMWorldModel",
+    "ShortcutConsistencyFlowNet",
+}
+
+
+def __getattr__(name: str):
+    if name in _LAZY_TORCH_MODELS:
+        from . import model_zoo
+
+        val = getattr(model_zoo, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "__version__",
     "ACTUATOR_PRESETS",
+    "ACTPolicyAdapter",
+    "ACTPolicyNet",
     "BUILTIN_ROBOTS",
     "CONTACT_MATERIAL_PRESETS",
     "GEOM_KIND_TO_ID",
+    "MATERIAL_MODE_TO_ID",
     "ActionChunkingWrapper",
     "ActionNormalizer",
     "ActuatorCharacterization",
@@ -120,6 +169,7 @@ __all__ = [
     "CameraSpec",
     "ChronoClothGPU",
     "ChronoDR",
+    "ChronoGPUReplayBuffer",
     "ChronoModelData",
     "ChronoPhysics",
     "ChronoPolicy",
@@ -132,20 +182,30 @@ __all__ = [
     "ClothMaterial",
     "ClothModelData",
     "ClothReferenceSolver",
+    "CompiledPolicyAccelerator",
+    "ConsistencyFlowPolicyAdapter",
     "ContactConfig",
     "ContactMaterialPair",
     "ConversionReport",
     "DRConfig",
     "DRSample",
+    "DecisionTransformerAdapter",
+    "DecisionTransformerNet",
     "DiffusionPolicyAdapter",
+    "FastTD3SACAgent",
     "GeomVisualSpec",
     "GpuProfile",
+    "LatentRSSMWorldModel",
     "LeRobotEpisodeWriter",
     "MeshMaterialSpec",
     "MotorConfig",
+    "OffPolicySACAdapter",
+    "OpenWeightsVLMClient",
+    "PhotorealisticVLMEvaluator",
     "PhysicsConfig",
     "RigidPrimitive",
     "RobotCharacterization",
+    "ShortcutConsistencyFlowNet",
     "SimpleInstructionTokenizer",
     "SoftBodyMaterial",
     "SoftBodyModelData",
@@ -153,6 +213,7 @@ __all__ = [
     "VLAAdapter",
     "VLMPlannerAdapter",
     "VisualDRConfig",
+    "WorldModelMPPIAdapter",
     "add_physics_mode_args",
     "build_cloth_model",
     "build_native",
@@ -160,10 +221,13 @@ __all__ = [
     "build_soft_body_model",
     "chan_merge_normalizers",
     "color_constraints_greedy",
+    "compute_bbox_iou",
     "compute_isa_air_density",
     "convert_from",
     "convert_to_mjcf",
     "cosine_alpha_bar_schedule",
+    "cuda_ptr_to_torch",
+    "detect_apple_gpu_family",
     "detect_build_backend",
     "detect_gpu_profile",
     "eval_policy_batched",
@@ -177,6 +241,7 @@ __all__ = [
     "from_newton_soft_body",
     "from_physx_deformable_usd",
     "from_physx_usd",
+    "gpu_preprocess_rgbd",
     "is_gpu_render_available",
     "load_robot_model",
     "make_cloth_grid",
@@ -188,10 +253,15 @@ __all__ = [
     "pack_geoms_for_render",
     "pack_mesh_material",
     "pack_rigid_primitives",
+    "parse_grounding_json",
+    "parse_physics_qa_json",
+    "parse_subgoal_plan_json",
     "parse_vlm_subgoal",
     "physics_config_from_args",
+    "physics_to_torch_views",
     "physx_usd_to_mjcf_xml",
     "render_cpu_reference",
+    "renderer_to_torch_views",
     "resolve_gpu_module",
     "sdf_to_mjcf_xml",
     "shared_lib_path",

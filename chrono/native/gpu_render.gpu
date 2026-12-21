@@ -1,13 +1,14 @@
-// gpu_render.gpu — Chrono V4 Headless Batched GPU Render2Sim2Real Kernels
+// gpu_render.gpu — Chrono V4.1 Headless Batched GPU Render2Sim2Real Kernels
 // License: MITNC-1.0 (Chrono — https://github.com/phystools/Chrono)
 //
 // Single-source portable AMD ROCm HIP + NVIDIA CUDA kernels (0 bytes register spill):
-//   1. `chrono_render_rigid_f32` — Pinhole raycaster: infinite checkerboard floor + analytical
-//      sphere/box/capsule/cylinder primitives + soft contact shadow ray + PBR sun/sky shading
-//   2. `chrono_render_mesh_f32`  — Watertight Moller-Trumbore deformable V3 soft-body/cloth mesh
-//      pass with cooperative threadgroup AABB early-reject + PBR shading + Z-buffer update
-//   3. `chrono_render_post_f32`  — Exposure scaling, Lean-verified Reinhard tone-mapping, sRGB
-//      gamma, stateless counter-based Box-Muller RGB/depth sensor noise, uint8 & depth clamping
+//   1. `chrono_render_mesh_aabb_f32` — Cooperative 1-block-per-env mesh AABB reduction `[B, V, 3] -> [B, 6]`
+//   2. `chrono_render_rigid_f32`     — 2D (16x8) tiled pinhole raycaster + 5 KB cooperative SMEM geom cache
+//      (n_geoms <= 64) + Cook-Torrance GGX / Schlick Fresnel PBR + 4 procedural material modes (geom[17])
+//   3. `chrono_render_mesh_f32`      — 2D (16x8) tiled watertight Moller-Trumbore deformable mesh pass
+//      with precomputed per-env AABB early-reject (0 B SMEM) + PBR shading + Z-buffer update
+//   4. `chrono_render_post_f32`      — 2D (16x8) tiled exposure, Reinhard (mode=1) or ACES Filmic + subtle
+//      lens vignette (mode=2), sRGB gamma, device-scalar graph-safe frame_seed Box-Muller noise, clamp
 //
 // Formally verified optical, PBR & tone-mapping invariants in:
 //   `proofs/lean4/ChronoProofs/Render2Sim2Real.lean`.
@@ -26,6 +27,9 @@
 #endif
 #ifndef CRENDER_GEOM_STRIDE
 #define CRENDER_GEOM_STRIDE 20u
+#endif
+#ifndef CRENDER_SMEM_MAX_GEOMS
+#define CRENDER_SMEM_MAX_GEOMS 64u
 #endif
 
 struct CRenderVec3 { float x, y, z; };
@@ -78,6 +82,45 @@ GPU_DEVICE float cr_pow_pos(float x, float e) {
     return (x > 1e-7f) ? GPU_EXPF(e * GPU_LOGF(x)) : 0.0f;
 }
 
+// Narkowicz ACES Filmic tone-mapping curve (monotonic, bounded in [0, 1))
+GPU_DEVICE float cr_aces_filmic(float x) {
+    float num = x * GPU_FMAF(2.51f, x, 0.03f);
+    float den = GPU_FMAF(x, GPU_FMAF(2.43f, x, 0.59f), 0.14f);
+    return gpu_clampf(num / den, 0.0f, 1.0f);
+}
+
+// Procedural 3D PBR albedo modulation (evaluated in primitive local coordinates):
+//   0 = smooth (exact V4.0 parity = 1.0)
+//   1 = walnut / oak wood grain
+//   2 = veined marble / stone
+//   3 = brushed metallic streaks
+//   4 = woven fabric / ceramic micro-speckle
+GPU_DEVICE float cr_eval_mat_tex(int mat_mode, CRenderVec3 p_l) {
+    if (mat_mode == 1) {
+        float r_w = GPU_SQRTF(GPU_FMAF(p_l.y, p_l.y, p_l.z * p_l.z)) * 28.0f
+                  + 1.8f * GPU_SINF(GPU_FMAF(p_l.x, 14.0f, p_l.y * 9.0f));
+        float ring = 0.5f + 0.5f * GPU_SINF(r_w * 3.14159265f);
+        float grain = 0.5f + 0.5f * GPU_SINF(GPU_FMAF(p_l.x, 45.0f, 3.0f * ring));
+        return GPU_FMAF(0.24f, ring, GPU_FMAF(0.10f, grain, 0.72f));
+    } else if (mat_mode == 2) {
+        float turb = 0.50f * GPU_SINF(GPU_FMAF(p_l.x, 17.0f, p_l.y * 23.0f))
+                   + 0.30f * GPU_SINF(GPU_FMAF(p_l.y, 37.0f, -p_l.z * 29.0f))
+                   + 0.20f * GPU_SINF(GPU_FMAF(p_l.z, 53.0f, p_l.x * 41.0f));
+        float vein = GPU_FABSF(GPU_SINF(p_l.x * 12.0f + p_l.y * 8.0f + p_l.z * 6.0f + 2.4f * turb));
+        return GPU_FMAF(0.42f, GPU_SQRTF(vein), 0.58f);
+    } else if (mat_mode == 3) {
+        float warp = 0.6f * GPU_SINF(GPU_FMAF(p_l.x, 24.0f, p_l.y * 24.0f));
+        float streak = 0.5f + 0.5f * GPU_SINF(GPU_FMAF(p_l.z, 160.0f, warp));
+        return GPU_FMAF(0.18f, streak, 0.86f);
+    } else if (mat_mode == 4) {
+        float wx = GPU_SINF(p_l.x * 95.0f) * GPU_SINF(p_l.y * 95.0f);
+        float wz = GPU_SINF((p_l.x + p_l.y) * 60.0f) * GPU_SINF(p_l.z * 95.0f);
+        float sp = GPU_SINF(GPU_FMAF(p_l.x, 131.7f, GPU_FMAF(p_l.y, 217.3f, p_l.z * 173.1f)));
+        return GPU_FMAF(0.11f, wx + wz, GPU_FMAF(0.06f, sp, 0.84f));
+    }
+    return 1.0f;
+}
+
 GPU_DEVICE void cr_pinhole_ray(
     const float* GPU_RESTRICT cam,
     uint32_t x,
@@ -123,7 +166,6 @@ GPU_DEVICE float cr_geom_intersect_t(
 {
     float best = t_max;
     if (kind == 0) {
-        // Sphere: sz.x = radius
         float b = cr_dot(o, d);
         float c = cr_dot(o, o) - sz.x * sz.x;
         float disc = GPU_FMAF(b, b, -c);
@@ -134,7 +176,6 @@ GPU_DEVICE float cr_geom_intersect_t(
             if (t > t_min && t < best) best = t;
         }
     } else if (kind == 1) {
-        // Box: sz = (hx, hy, hz) half-extents
         float tlo = -1e30f;
         float thi = best;
         if (cr_slab_update(o.x, d.x, sz.x, tlo, thi) &&
@@ -146,7 +187,6 @@ GPU_DEVICE float cr_geom_intersect_t(
             }
         }
     } else {
-        // Shared finite cylinder side wall for capsule (kind == 2) & cylinder (kind == 3)
         float r2 = sz.x * sz.x;
         float hl = sz.y;
         float b = GPU_FMAF(o.x, d.x, o.y * d.y);
@@ -171,7 +211,6 @@ GPU_DEVICE float cr_geom_intersect_t(
             }
         }
         if (kind == 2) {
-            // Capsule hemisphere endcaps at (0, 0, -hl) and (0, 0, +hl)
             float oz = o.z + hl;
             float bs = GPU_FMAF(oz, d.z, b);
             float ds = GPU_FMAF(bs, bs, -GPU_FMAF(oz, oz, c_xy));
@@ -191,7 +230,6 @@ GPU_DEVICE float cr_geom_intersect_t(
                 if (ts > t_min && ts < best) best = ts;
             }
         } else if (GPU_FABSF(d.z) > 1e-8f) {
-            // Cylinder disk caps at z = -hl and z = +hl
             float inv_dz = 1.0f / d.z;
             float tc = (-hl - o.z) * inv_dz;
             if (tc > t_min && tc < best) {
@@ -235,9 +273,9 @@ GPU_DEVICE CRenderVec3 cr_geom_local_normal(int kind, CRenderVec3 p, CRenderVec3
     }
 }
 
-// Single-geom ray intersection helper (spheres are rotationally invariant; loads sz after qrot).
+// Single-geom ray intersection helper (works on both SMEM and global pointers).
 GPU_DEVICE float cr_test_geom(
-    const float* GPU_RESTRICT gd,
+    const float* gd,
     CRenderVec3 o,
     CRenderVec3 d,
     float t_min,
@@ -266,7 +304,6 @@ GPU_DEVICE float cr_test_geom(
 }
 
 // Shared PBR sun + hemisphere ambient + energy-conserving Blinn-Phong specular shader.
-// Register-frugal ordering: geometric dot products finish before RGB channel loads.
 GPU_DEVICE CRenderVec3 cr_shade_pbr(
     CRenderVec3 n,
     CRenderVec3 view_dir,
@@ -287,7 +324,7 @@ GPU_DEVICE CRenderVec3 cr_shade_pbr(
         CRenderVec3 h = cr_norm(cr_add(sun_dir, view_dir), n);
         float ndoth = GPU_FMAXF(0.0f, cr_dot(n, h));
         float shin = GPU_FMAXF(2.0f, (2.0f / (rough * rough)) - 2.0f);
-        float spec_norm = (shin + 8.0f) * 0.03978873577f; // (shin + 8) / (8 * pi)
+        float spec_norm = (shin + 8.0f) * 0.03978873577f;
         spec_s = vis * cr_pow_pos(ndoth, shin) * spec_norm * ndotl;
     }
 
@@ -319,11 +356,67 @@ GPU_DEVICE uint32_t cr_hash_u32(uint32_t x) {
 }
 
 // ============================================================================
-// 1. chrono_render_rigid_f32 ("PPPPPPUUUUU")
+// 0. chrono_render_mesh_aabb_f32 ("PPUU")
 // ============================================================================
-// Uses a single unified ray-geom loop (pass 0 = primary, pass 1 = shadow) so
-// `cr_geom_intersect_t` is instantiated ONCE, minimizing register pressure
-// (< 44 regs across NVIDIA sm_75..sm_120 and AMD gfx1032, 0B register spills).
+// 1 block (128 threads) per environment `b`: cooperatively reduces `[B, V, 3]`
+// into `[B, 6]` `[minx, miny, minz, maxx, maxy, maxz]`, eliminating 128x
+// redundant per-tile reductions inside `chrono_render_mesh_f32`.
+GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_mesh_aabb_f32(
+    const float* GPU_RESTRICT verts,
+    float*       GPU_RESTRICT mesh_aabb,
+    uint32_t B,
+    uint32_t n_verts)
+{
+    const uint32_t b = blockIdx.x;
+    if (b >= B || n_verts == 0u) return;
+
+    const uint32_t tid = threadIdx.x;
+    GPU_SHARED float s_min_x[128];
+    GPU_SHARED float s_min_y[128];
+    GPU_SHARED float s_min_z[128];
+    GPU_SHARED float s_max_x[128];
+    GPU_SHARED float s_max_y[128];
+    GPU_SHARED float s_max_z[128];
+
+    const float* vb = verts + static_cast<size_t>(b) * n_verts * 3u;
+    float mnx =  1e30f, mny =  1e30f, mnz =  1e30f;
+    float mxx = -1e30f, mxy = -1e30f, mxz = -1e30f;
+    for (uint32_t v = tid; v < n_verts; v += 128u) {
+        const size_t vo = static_cast<size_t>(v) * 3u;
+        float vx = vb[vo + 0u];
+        float vy = vb[vo + 1u];
+        float vz = vb[vo + 2u];
+        mnx = GPU_FMINF(mnx, vx); mny = GPU_FMINF(mny, vy); mnz = GPU_FMINF(mnz, vz);
+        mxx = GPU_FMAXF(mxx, vx); mxy = GPU_FMAXF(mxy, vy); mxz = GPU_FMAXF(mxz, vz);
+    }
+    s_min_x[tid] = mnx; s_min_y[tid] = mny; s_min_z[tid] = mnz;
+    s_max_x[tid] = mxx; s_max_y[tid] = mxy; s_max_z[tid] = mxz;
+    GPU_SYNCTHREADS();
+
+    for (uint32_t stride = 64u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            s_min_x[tid] = GPU_FMINF(s_min_x[tid], s_min_x[tid + stride]);
+            s_min_y[tid] = GPU_FMINF(s_min_y[tid], s_min_y[tid + stride]);
+            s_min_z[tid] = GPU_FMINF(s_min_z[tid], s_min_z[tid + stride]);
+            s_max_x[tid] = GPU_FMAXF(s_max_x[tid], s_max_x[tid + stride]);
+            s_max_y[tid] = GPU_FMAXF(s_max_y[tid], s_max_y[tid + stride]);
+            s_max_z[tid] = GPU_FMAXF(s_max_z[tid], s_max_z[tid + stride]);
+        }
+        GPU_SYNCTHREADS();
+    }
+
+    if (tid == 0u) {
+        float* dst = mesh_aabb + static_cast<size_t>(b) * 6u;
+        dst[0] = s_min_x[0]; dst[1] = s_min_y[0]; dst[2] = s_min_z[0];
+        dst[3] = s_max_x[0]; dst[4] = s_max_y[0]; dst[5] = s_max_z[0];
+    }
+}
+
+// ============================================================================
+// 1. chrono_render_rigid_f32 ("PPPPPPUUUUUU")
+// ============================================================================
+// 2D (16x8) pixel tile launch: blockDim=(16,8,1), grid=((W+15)/16, (H+7)/8, B*C).
+// Cooperative 5,120 B SMEM geom cache for n_geoms <= 64 + Cook-Torrance GGX PBR.
 GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_rigid_f32(
     const float* GPU_RESTRICT cam_params,
     const float* GPU_RESTRICT dr_params,
@@ -335,22 +428,34 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_rigid_f32(
     uint32_t n_cams,
     uint32_t width,
     uint32_t height,
-    uint32_t n_geoms)
+    uint32_t n_geoms,
+    uint32_t pbr_mode)
 {
-    const uint32_t img_px = width * height;
-    const uint32_t env_px = n_cams * img_px;
-    const uint32_t total_px = B * env_px;
-    const uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= total_px) return;
+    const uint32_t bc = blockIdx.z;
+    if (bc >= B * n_cams) return;
 
-    const uint32_t b = idx / env_px;
-    const uint32_t rem0 = idx - b * env_px;
-    const uint32_t c = rem0 / img_px;
-    const uint32_t rem1 = rem0 - c * img_px;
-    const uint32_t y = rem1 / width;
-    const uint32_t x = rem1 - y * width;
+    const uint32_t b = (n_cams == 1u) ? bc : (bc / n_cams);
+    const float* geom_b = (n_geoms > 0u && geom_data != nullptr)
+        ? (geom_data + static_cast<size_t>(b) * n_geoms * CRENDER_GEOM_STRIDE)
+        : nullptr;
 
-    const float* cam = cam_params + (static_cast<size_t>(b) * n_cams + c) * CRENDER_CAM_STRIDE;
+    GPU_SHARED float s_geoms[CRENDER_SMEM_MAX_GEOMS * CRENDER_GEOM_STRIDE];
+    const bool use_smem = (geom_b != nullptr) && (n_geoms <= CRENDER_SMEM_MAX_GEOMS);
+    if (use_smem) {
+        const uint32_t tid = threadIdx.y * 16u + threadIdx.x;
+        const uint32_t total_f = n_geoms * CRENDER_GEOM_STRIDE;
+        for (uint32_t i = tid; i < total_f; i += 128u) {
+            s_geoms[i] = geom_b[i];
+        }
+        GPU_SYNCTHREADS();
+    }
+
+    const uint32_t x = blockIdx.x * 16u + threadIdx.x;
+    const uint32_t y = blockIdx.y * 8u + threadIdx.y;
+    if (x >= width || y >= height) return;
+
+    const uint32_t idx = (bc * height + y) * width + x;
+    const float* cam = cam_params + static_cast<size_t>(bc) * CRENDER_CAM_STRIDE;
 
     CRenderVec3 o, d;
     cr_pinhole_ray(cam, x, y, o, d);
@@ -370,14 +475,12 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_rigid_f32(
         }
     }
 
-    const float* geom_b = (n_geoms > 0u && geom_data != nullptr)
-        ? (geom_data + static_cast<size_t>(b) * n_geoms * CRENDER_GEOM_STRIDE)
-        : nullptr;
+    const float* gbase = use_smem ? s_geoms : geom_b;
 
     // Pass 0: Primary ray intersection against rigid primitives
-    if (geom_b != nullptr) {
+    if (gbase != nullptr) {
         for (uint32_t g = 0u; g < n_geoms; ++g) {
-            const float* gd = geom_b + static_cast<size_t>(g) * CRENDER_GEOM_STRIDE;
+            const float* gd = gbase + static_cast<size_t>(g) * CRENDER_GEOM_STRIDE;
             float th = cr_test_geom(gd, o, d, 1e-4f, best_t);
             if (th < best_t) {
                 best_t = th;
@@ -399,10 +502,11 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_rigid_f32(
         return;
     }
 
-    // Store depth & compute hit point + world normal + seg_id so o, best_t, depth_f32, seg_i32 die early
+    // Store depth & compute hit point + world normal + procedural texture scalar before shadow loop
     depth_f32[idx] = best_t;
     CRenderVec3 p_hit = cr_add(o, cr_mul(d, best_t));
     CRenderVec3 n_w;
+    float tex_m = 1.0f;
 
     if (best_hit == -2) {
         n_w = {0.0f, 0.0f, (d.z <= 0.0f) ? 1.0f : -1.0f};
@@ -412,7 +516,7 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_rigid_f32(
         int iy = static_cast<int>(floorf(p_hit.y * cscale));
         if (((ix + iy) & 1) != 0) best_hit = -3;
     } else {
-        const float* gd = geom_b + static_cast<size_t>(best_hit) * CRENDER_GEOM_STRIDE;
+        const float* gd = gbase + static_cast<size_t>(best_hit) * CRENDER_GEOM_STRIDE;
         int kind = static_cast<int>(gd[0] + 0.5f);
         CRenderQuat q = cr_qnorm({gd[4], gd[5], gd[6], gd[7]});
         CRenderVec3 p_l = cr_qrot_inv(q, {p_hit.x - gd[1], p_hit.y - gd[2], p_hit.z - gd[3]});
@@ -420,30 +524,35 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_rigid_f32(
         n_w = cr_qrot(q, cr_geom_local_normal(kind, p_l, sz));
         if (cr_dot(n_w, d) > 0.0f) n_w = {-n_w.x, -n_w.y, -n_w.z};
         seg_i32[idx] = static_cast<int32_t>(floorf(gd[16] + 0.5f));
+        int mat_mode = static_cast<int>(gd[17] + 0.5f);
+        if (mat_mode > 0) tex_m = cr_eval_mat_tex(mat_mode, p_l);
     }
 
-    // Collapse n_w(3) + d(3) into scalar (ndotl, ndoth, nz) BEFORE shadow loop -> frees 3+ live regs!
+    // Collapse n_w(3) + d(3) into scalars BEFORE shadow loop to keep register count <= 46
     CRenderVec3 sun_dir;
     {
         const float* dr = dr_params + static_cast<size_t>(b) * CRENDER_DR_STRIDE;
         sun_dir = cr_norm({dr[0], dr[1], dr[2]}, {0.0f, 0.0f, 1.0f});
     }
     const float ndotl = GPU_FMAXF(0.0f, cr_dot(n_w, sun_dir));
+    const float ndotv = GPU_FMAXF(0.0f, -cr_dot(n_w, d));
     float ndoth = 0.0f;
+    float vdoth = 0.0f;
     if (ndotl > 0.0f) {
         CRenderVec3 h = cr_norm({sun_dir.x - d.x, sun_dir.y - d.y, sun_dir.z - d.z}, n_w);
         ndoth = GPU_FMAXF(0.0f, cr_dot(n_w, h));
+        vdoth = GPU_FMAXF(0.0f, -cr_dot(d, h));
     }
     const float nz = n_w.z;
 
     // Pass 1: Analytical soft contact shadow ray
     float vis = 1.0f;
-    if (geom_b != nullptr && ndotl > 0.0f) {
+    if (gbase != nullptr && ndotl > 0.0f) {
         CRenderVec3 o_sh = cr_add(p_hit, cr_mul(n_w, 2e-3f));
         const int skip_g = (best_hit >= 0) ? best_hit : -1;
         for (uint32_t g = 0u; g < n_geoms; ++g) {
             if (static_cast<int>(g) == skip_g) continue;
-            const float* gd = geom_b + static_cast<size_t>(g) * CRENDER_GEOM_STRIDE;
+            const float* gd = gbase + static_cast<size_t>(g) * CRENDER_GEOM_STRIDE;
             if (cr_test_geom(gd, o_sh, sun_dir, 1e-3f, 1e19f) < 1e18f) {
                 vis = 0.25f;
                 break;
@@ -455,49 +564,85 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_rigid_f32(
     CRenderVec3 albedo;
     float roughness = 0.75f;
     float metallic  = 0.0f;
+    int mat_mode = 0;
     if (best_hit < 0) {
         float mult = (best_hit == -3) ? dr[22] : 1.0f;
         albedo = {dr[19] * mult, dr[20] * mult, dr[21] * mult};
     } else {
-        const float* gd = geom_b + static_cast<size_t>(best_hit) * CRENDER_GEOM_STRIDE;
-        albedo    = {gd[11], gd[12], gd[13]};
+        const float* gd = gbase + static_cast<size_t>(best_hit) * CRENDER_GEOM_STRIDE;
+        albedo    = {gd[11] * tex_m, gd[12] * tex_m, gd[13] * tex_m};
         roughness = gd[14];
         metallic  = gd[15];
+        mat_mode  = static_cast<int>(gd[17] + 0.5f);
+        if (mat_mode == 1)      roughness += (1.0f - tex_m) * 0.25f;
+        else if (mat_mode == 2) roughness *= GPU_FMAF(0.35f, 1.0f - tex_m, 0.75f);
+        else if (mat_mode == 3) roughness *= GPU_FMAF(0.30f, tex_m - 0.86f, 0.85f);
+        else if (mat_mode == 4) roughness += (tex_m - 0.84f) * 0.15f;
     }
 
-    // Inline scalar PBR using precomputed (ndotl, ndoth, nz)
     float rough = gpu_clampf(roughness, 0.04f, 1.0f);
     float metal = gpu_clampf(metallic, 0.0f, 1.0f);
-    float diff_w = (1.0f - metal) * (vis * ndotl);
+    const bool use_ggx = (pbr_mode != 0u) || (mat_mode > 0);
+    float diff_w;
     float spec_s = 0.0f;
-    if (ndotl > 0.0f) {
-        float shin = GPU_FMAXF(2.0f, (2.0f / (rough * rough)) - 2.0f);
-        float spec_norm = (shin + 8.0f) * 0.03978873577f;
-        spec_s = vis * cr_pow_pos(ndoth, shin) * spec_norm * ndotl;
+    float f_sch  = 0.0f;
+    if (!use_ggx) {
+        // Exact V4.0 Blinn-Phong path (preserves 0.000000 V4.0 parity when mat_mode==0 & enable_post==1)
+        diff_w = (1.0f - metal) * (vis * ndotl);
+        if (ndotl > 0.0f) {
+            float shin = GPU_FMAXF(2.0f, (2.0f / (rough * rough)) - 2.0f);
+            float spec_norm = (shin + 8.0f) * 0.03978873577f;
+            spec_s = vis * cr_pow_pos(ndoth, shin) * spec_norm * ndotl;
+        }
+    } else {
+        // V4.1 Photorealistic Cook-Torrance GGX + Smith-Schlick Visibility + Schlick Fresnel
+        float omv = gpu_clampf(1.0f - vdoth, 0.0f, 1.0f);
+        float omv2 = omv * omv;
+        f_sch = omv2 * omv2 * omv;
+        diff_w = (1.0f - metal) * GPU_FMAF(-0.5f, f_sch, 1.0f) * (vis * ndotl);
+        if (ndotl > 0.0f) {
+            float a = rough * rough;
+            float a2 = a * a;
+            float d_den = GPU_FMAF(ndoth * ndoth, a2 - 1.0f, 1.0f);
+            float D = a2 / (3.14159265f * d_den * d_den + 1e-7f);
+            float rk = rough + 1.0f;
+            float k = (rk * rk) * 0.125f;
+            float omk = 1.0f - k;
+            float v_sm = 0.25f / (GPU_FMAF(ndotl, omk, k) * GPU_FMAF(ndotv, omk, k) + 1e-6f);
+            spec_s = vis * D * v_sm * ndotl;
+        }
     }
+
     float hemi = gpu_clampf(0.5f * nz + 0.5f, 0.0f, 1.0f);
     float om_hemi = 1.0f - hemi;
-    float amb_s = GPU_FMAXF(dr[23], 0.0f);
+    float ao = (pbr_mode != 0u && vis < 0.5f) ? 0.82f : 1.0f;
+    float amb_s = GPU_FMAXF(dr[23], 0.0f) * ao;
     float f0_base = (1.0f - metal) * 0.04f;
+    float om_f = 1.0f - f_sch;
 
     const size_t rgb_off = static_cast<size_t>(idx) * 3u;
     float amb_lx = GPU_FMAF(hemi, dr[6], om_hemi * dr[9]) * amb_s;
-    rgb_f32[rgb_off + 0u] = GPU_FMAXF(GPU_FMAF(dr[3], GPU_FMAF(albedo.x, diff_w, GPU_FMAF(metal, albedo.x, f0_base) * spec_s), albedo.x * amb_lx), 0.0f);
+    float f_x = GPU_FMAF(om_f, GPU_FMAF(metal, albedo.x, f0_base), f_sch);
+    rgb_f32[rgb_off + 0u] = GPU_FMAXF(GPU_FMAF(dr[3], GPU_FMAF(albedo.x, diff_w, f_x * spec_s), albedo.x * amb_lx), 0.0f);
     float amb_ly = GPU_FMAF(hemi, dr[7], om_hemi * dr[10]) * amb_s;
-    rgb_f32[rgb_off + 1u] = GPU_FMAXF(GPU_FMAF(dr[4], GPU_FMAF(albedo.y, diff_w, GPU_FMAF(metal, albedo.y, f0_base) * spec_s), albedo.y * amb_ly), 0.0f);
+    float f_y = GPU_FMAF(om_f, GPU_FMAF(metal, albedo.y, f0_base), f_sch);
+    rgb_f32[rgb_off + 1u] = GPU_FMAXF(GPU_FMAF(dr[4], GPU_FMAF(albedo.y, diff_w, f_y * spec_s), albedo.y * amb_ly), 0.0f);
     float amb_lz = GPU_FMAF(hemi, dr[8], om_hemi * dr[11]) * amb_s;
-    rgb_f32[rgb_off + 2u] = GPU_FMAXF(GPU_FMAF(dr[5], GPU_FMAF(albedo.z, diff_w, GPU_FMAF(metal, albedo.z, f0_base) * spec_s), albedo.z * amb_lz), 0.0f);
+    float f_z = GPU_FMAF(om_f, GPU_FMAF(metal, albedo.z, f0_base), f_sch);
+    rgb_f32[rgb_off + 2u] = GPU_FMAXF(GPU_FMAF(dr[5], GPU_FMAF(albedo.z, diff_w, f_z * spec_s), albedo.z * amb_lz), 0.0f);
 }
 
 // ============================================================================
-// 2. chrono_render_mesh_f32 ("PPPPPPPPUUUUUU")
+// 2. chrono_render_mesh_f32 ("PPPPPPPPPUUUUUU")
 // ============================================================================
+// 2D (16x8) pixel tile launch, 0 B SMEM (uses precomputed `[B, 6]` mesh_aabb).
 GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_mesh_f32(
     const float*   GPU_RESTRICT cam_params,
     const float*   GPU_RESTRICT dr_params,
     const float*   GPU_RESTRICT verts,
     const int32_t* GPU_RESTRICT tris,
     const float*   GPU_RESTRICT mesh_mat,
+    const float*   GPU_RESTRICT mesh_aabb,
     float*         GPU_RESTRICT rgb_f32,
     float*         GPU_RESTRICT depth_f32,
     int32_t*       GPU_RESTRICT seg_i32,
@@ -510,81 +655,33 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_mesh_f32(
 {
     if (n_verts == 0u || n_tris == 0u) return;
 
-    const uint32_t img_px = width * height;
-    const uint32_t env_px = n_cams * img_px;
-    const uint32_t total_px = B * env_px;
-    const uint32_t tid = threadIdx.x;
-    const uint32_t blk_start = blockIdx.x * blockDim.x;
-    const uint32_t idx = blk_start + tid;
+    const uint32_t bc = blockIdx.z;
+    const uint32_t x = blockIdx.x * 16u + threadIdx.x;
+    const uint32_t y = blockIdx.y * 8u + threadIdx.y;
+    if (bc >= B * n_cams || x >= width || y >= height) return;
 
-    // Cooperative block-wide AABB early-reject when all threads in block share one env `b`
-    GPU_SHARED float s_min_x[128];
-    GPU_SHARED float s_min_y[128];
-    GPU_SHARED float s_min_z[128];
-    GPU_SHARED float s_max_x[128];
-    GPU_SHARED float s_max_y[128];
-    GPU_SHARED float s_max_z[128];
+    const uint32_t b = (n_cams == 1u) ? bc : (bc / n_cams);
+    const uint32_t idx = (bc * height + y) * width + x;
 
-    const uint32_t blk_end = (blk_start + blockDim.x - 1u < total_px) ? (blk_start + blockDim.x - 1u) : (total_px - 1u);
-    const uint32_t b_start = (blk_start < total_px) ? (blk_start / env_px) : 0u;
-    const uint32_t b_end   = (blk_start < total_px) ? (blk_end / env_px) : 1u;
-    const bool use_aabb = (blk_start < total_px) && (b_start == b_end) && (blockDim.x == 128u);
-
-    if (use_aabb) {
-        const float* vb = verts + static_cast<size_t>(b_start) * n_verts * 3u;
-        float mnx =  1e30f, mny =  1e30f, mnz =  1e30f;
-        float mxx = -1e30f, mxy = -1e30f, mxz = -1e30f;
-        for (uint32_t v = tid; v < n_verts; v += 128u) {
-            const size_t vo = static_cast<size_t>(v) * 3u;
-            float vx = vb[vo + 0u];
-            float vy = vb[vo + 1u];
-            float vz = vb[vo + 2u];
-            mnx = GPU_FMINF(mnx, vx); mny = GPU_FMINF(mny, vy); mnz = GPU_FMINF(mnz, vz);
-            mxx = GPU_FMAXF(mxx, vx); mxy = GPU_FMAXF(mxy, vy); mxz = GPU_FMAXF(mxz, vz);
-        }
-        s_min_x[tid] = mnx; s_min_y[tid] = mny; s_min_z[tid] = mnz;
-        s_max_x[tid] = mxx; s_max_y[tid] = mxy; s_max_z[tid] = mxz;
-        GPU_SYNCTHREADS();
-        for (uint32_t stride = 64u; stride > 0u; stride >>= 1u) {
-            if (tid < stride) {
-                s_min_x[tid] = GPU_FMINF(s_min_x[tid], s_min_x[tid + stride]);
-                s_min_y[tid] = GPU_FMINF(s_min_y[tid], s_min_y[tid + stride]);
-                s_min_z[tid] = GPU_FMINF(s_min_z[tid], s_min_z[tid + stride]);
-                s_max_x[tid] = GPU_FMAXF(s_max_x[tid], s_max_x[tid + stride]);
-                s_max_y[tid] = GPU_FMAXF(s_max_y[tid], s_max_y[tid + stride]);
-                s_max_z[tid] = GPU_FMAXF(s_max_z[tid], s_max_z[tid + stride]);
-            }
-            GPU_SYNCTHREADS();
-        }
-    }
-
-    if (idx >= total_px) return;
-
-    const uint32_t b = idx / env_px;
-    const uint32_t rem0 = idx - b * env_px;
-    const uint32_t c = rem0 / img_px;
-    const uint32_t rem1 = rem0 - c * img_px;
-    const uint32_t y = rem1 / width;
-    const uint32_t x = rem1 - y * width;
-
-    const float* cam = cam_params + (static_cast<size_t>(b) * n_cams + c) * CRENDER_CAM_STRIDE;
+    const float* cam = cam_params + static_cast<size_t>(bc) * CRENDER_CAM_STRIDE;
     CRenderVec3 o, d;
     cr_pinhole_ray(cam, x, y, o, d);
 
     float best_t = depth_f32[idx];
 
-    if (use_aabb) {
-        CRenderVec3 bc = {
-            0.5f * (s_min_x[0] + s_max_x[0]),
-            0.5f * (s_min_y[0] + s_max_y[0]),
-            0.5f * (s_min_z[0] + s_max_z[0])
+    if (mesh_aabb != nullptr) {
+        const float* ab = mesh_aabb + static_cast<size_t>(b) * 6u;
+        CRenderVec3 bc_v = {
+            0.5f * (ab[0] + ab[3]),
+            0.5f * (ab[1] + ab[4]),
+            0.5f * (ab[2] + ab[5])
         };
-        CRenderVec3 bh = {
-            0.5f * (s_max_x[0] - s_min_x[0]) + 1e-3f,
-            0.5f * (s_max_y[0] - s_min_y[0]) + 1e-3f,
-            0.5f * (s_max_z[0] - s_min_z[0]) + 1e-3f
+        CRenderVec3 bh_v = {
+            0.5f * (ab[3] - ab[0]) + 1e-3f,
+            0.5f * (ab[4] - ab[1]) + 1e-3f,
+            0.5f * (ab[5] - ab[2]) + 1e-3f
         };
-        float t_bb = cr_geom_intersect_t(1, cr_sub(o, bc), d, bh, 1e-4f, best_t);
+        float t_bb = cr_geom_intersect_t(1, cr_sub(o, bc_v), d, bh_v, 1e-4f, best_t);
         if (t_bb >= best_t) return;
     }
 
@@ -649,43 +746,56 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_mesh_f32(
 }
 
 // ============================================================================
-// 3. chrono_render_post_f32 ("PPPPUUUUU")
+// 3. chrono_render_post_f32 ("PPPPPUUUUU")
 // ============================================================================
+// 2D (16x8) pixel tile launch; reads graph-safe `frame_seed_ptr[0]`.
+// `post_mode == 1`: exact V4.0 Reinhard tone-mapping;
+// `post_mode >= 2`: ACES Filmic tone-mapping + subtle optical lens vignette.
 GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_post_f32(
-    const float* GPU_RESTRICT dr_params,
-    const float* GPU_RESTRICT rgb_f32,
-    uint8_t*     GPU_RESTRICT rgb_u8,
-    float*       GPU_RESTRICT depth_f32,
+    const float*    GPU_RESTRICT dr_params,
+    const float*    GPU_RESTRICT rgb_f32,
+    const uint32_t* GPU_RESTRICT frame_seed_ptr,
+    uint8_t*        GPU_RESTRICT rgb_u8,
+    float*          GPU_RESTRICT depth_f32,
     uint32_t B,
     uint32_t n_cams,
     uint32_t width,
     uint32_t height,
-    uint32_t frame_seed)
+    uint32_t post_mode)
 {
-    const uint32_t env_px = n_cams * width * height;
-    const uint32_t total_px = B * env_px;
-    const uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= total_px) return;
+    const uint32_t bc = blockIdx.z;
+    const uint32_t x = blockIdx.x * 16u + threadIdx.x;
+    const uint32_t y = blockIdx.y * 8u + threadIdx.y;
+    if (bc >= B * n_cams || x >= width || y >= height) return;
 
-    const uint32_t b = idx / env_px;
+    const uint32_t b = (n_cams == 1u) ? bc : (bc / n_cams);
+    const uint32_t idx = (bc * height + y) * width + x;
     const float* dr = dr_params + static_cast<size_t>(b) * CRENDER_DR_STRIDE;
 
-    const float exposure        = GPU_FMAXF(dr[12], 0.0f);
-    const float rgb_noise_std   = GPU_FMAXF(dr[13], 0.0f);
-    const float depth_noise_std = GPU_FMAXF(dr[14], 0.0f);
-    const float depth_min       = dr[15];
-    const float depth_max       = dr[16];
+    float exposure = GPU_FMAXF(dr[12], 0.0f);
+    if (post_mode >= 2u) {
+        float nx = (static_cast<float>(x) + 0.5f) / static_cast<float>(width) - 0.5f;
+        float ny = (static_cast<float>(y) + 0.5f) / static_cast<float>(height) - 0.5f;
+        float vig = gpu_clampf(1.0f - 0.35f * GPU_FMAF(nx, nx, ny * ny), 0.78f, 1.0f);
+        exposure *= vig;
+    }
 
     const size_t rgb_off = static_cast<size_t>(idx) * 3u;
-    float r = GPU_FMAXF(rgb_f32[rgb_off + 0u] * exposure, 0.0f);
-    float g = GPU_FMAXF(rgb_f32[rgb_off + 1u] * exposure, 0.0f);
+    float r  = GPU_FMAXF(rgb_f32[rgb_off + 0u] * exposure, 0.0f);
+    float g  = GPU_FMAXF(rgb_f32[rgb_off + 1u] * exposure, 0.0f);
     float bl = GPU_FMAXF(rgb_f32[rgb_off + 2u] * exposure, 0.0f);
-    float d = depth_f32[idx];
+    float d  = depth_f32[idx];
 
-    // Lean-verified Reinhard tone mapping: L / (1 + L) in [0, 1)
-    r  = r  / (1.0f + r);
-    g  = g  / (1.0f + g);
-    bl = bl / (1.0f + bl);
+    if (post_mode >= 2u) {
+        r  = cr_aces_filmic(r);
+        g  = cr_aces_filmic(g);
+        bl = cr_aces_filmic(bl);
+    } else {
+        // Lean-verified Reinhard tone mapping: L / (1 + L) in [0, 1)
+        r  = r  / (1.0f + r);
+        g  = g  / (1.0f + g);
+        bl = bl / (1.0f + bl);
+    }
 
     // sRGB gamma (1 / 2.2)
     constexpr float kInvGamma = 0.4545454545f;
@@ -693,8 +803,10 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_post_f32(
     g  = cr_pow_pos(g,  kInvGamma);
     bl = cr_pow_pos(bl, kInvGamma);
 
-    // Stateless counter-based Box-Muller Gaussian RGB + depth sensor noise
+    const float rgb_noise_std   = GPU_FMAXF(dr[13], 0.0f);
+    const float depth_noise_std = GPU_FMAXF(dr[14], 0.0f);
     if (rgb_noise_std > 0.0f || depth_noise_std > 0.0f) {
+        const uint32_t frame_seed = (frame_seed_ptr != nullptr) ? frame_seed_ptr[0] : 0u;
         const uint32_t base = cr_hash_u32(idx ^ cr_hash_u32(frame_seed + 0x9e3779b9u));
         const float u1 = (static_cast<float>(cr_hash_u32(base + 1u) & 0x00FFFFFFu) + 1.0f) * (1.0f / 16777216.0f);
         const float u2 = (static_cast<float>(cr_hash_u32(base + 2u) & 0x00FFFFFFu)) * (1.0f / 16777216.0f);
@@ -720,5 +832,5 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_render_post_f32(
     rgb_u8[rgb_off + 0u] = static_cast<uint8_t>(gpu_clampf(r,  0.0f, 1.0f) * 255.0f + 0.5f);
     rgb_u8[rgb_off + 1u] = static_cast<uint8_t>(gpu_clampf(g,  0.0f, 1.0f) * 255.0f + 0.5f);
     rgb_u8[rgb_off + 2u] = static_cast<uint8_t>(gpu_clampf(bl, 0.0f, 1.0f) * 255.0f + 0.5f);
-    depth_f32[idx] = gpu_clampf(d, depth_min, depth_max);
+    depth_f32[idx] = gpu_clampf(d, dr[15], dr[16]);
 }

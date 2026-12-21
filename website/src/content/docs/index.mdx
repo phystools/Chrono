@@ -1,6 +1,6 @@
 ---
 title: Chrono
-description: Hardware-Roofline Multi-Vendor GPU Articulated Physics Simulator & Standalone RL SDK
+description: Hardware-Roofline Multi-Vendor GPU Rigid, Soft-Body, Cloth & Render2Sim2Real Physics Simulator & Model-Agnostic Embodied-AI SDK
 ---
 
 <style>{`main .content-panel:first-of-type { display: none; }`}</style>
@@ -11,14 +11,15 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   <img class="chrono-banner-logo chrono-fig-light" src="/Chrono/assets/chrono-lockup-light.svg" alt="phystools | Chrono" />
   <img class="chrono-banner-logo chrono-fig-dark" src="/Chrono/assets/chrono-lockup-dark.svg" alt="phystools | Chrono" />
   <p>
-    <strong>Hardware-roofline multi-vendor GPU articulated physics simulator &amp; standalone RL SDK.</strong><br />
-    Drop-in MuJoCo 4.1 MJCF compatibility across <strong>NVIDIA CUDA</strong>, <strong>AMD ROCm</strong>, <strong>Apple Silicon Metal 3/4</strong>, and <strong>256&nbsp;MiB CPU iGPUs</strong> — built for human engineers and AI coding agents.
+    <strong>Hardware-roofline multi-vendor GPU rigid, soft-body, cloth &amp; Render2Sim2Real physics simulator &amp; embodied-AI SDK (<code>v4.1</code>).</strong><br />
+    Drop-in MuJoCo 4.1 MJCF, PhysX USD &amp; Newton compatibility across <strong>NVIDIA CUDA</strong>, <strong>AMD ROCm</strong>, <strong>Apple Silicon Metal 3/4</strong>, and <strong>256&nbsp;MiB CPU iGPUs</strong> — powering standalone PPO/DDP plus a zero-copy 6-family Non-PPO Model Zoo (ACT, 1-Step Consistency Flow, VLA, WorldModel+MPPI, FastTD3/SAC, Decision Transformer &amp; Qwen2.5-VL).
   </p>
   <div class="chrono-cta-row">
     <a class="chrono-btn chrono-btn--primary" href="/Chrono/guides/beginner/">Beginner Tutorial &rarr;</a>
+    <a class="chrono-btn" href="/Chrono/guides/v4-render2sim2real/">V4.1 Render2Sim2Real &amp; Model Zoo</a>
+    <a class="chrono-btn" href="/Chrono/guides/architecture-audit/">9-Silicon Audit</a>
     <a class="chrono-btn" href="/Chrono/guides/v3-soft-body-and-cloth/">V3 Soft Bodies &amp; Cloth</a>
     <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb">Try in Colab &#8599;</a>
-    <a class="chrono-btn" href="/Chrono/guides/v2-physics-and-verification/">v2.0 Accurate Physics &amp; Proofs</a>
     <a class="chrono-btn" href="/Chrono/benchmarks/">Benchmarks</a>
     <a class="chrono-btn" href="/Chrono/leaderboard/">Leaderboard</a>
   </div>
@@ -28,40 +29,45 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
 <CardGrid>
   <Card title="Hardware-Roofline Rigid &amp; Deformable Physics" icon="rocket">
-    Branch-slot compressed Featherstone ABA (`19.5×` smaller active inertia), 4-tier register-resident Delassus SPG hitting **`46.48M` env-steps/s (`232.41M` substeps/s)** on RTX PRO 6000 Blackwell &amp; **`14.29M` env-steps/s** on L4, plus V3 matrix-free GPU Stable Neo-Hookean soft bodies &amp; ISA-wind cloth.
+    Branch-slot compressed Featherstone ABA (`-34.4%` VRAM via V4.1 deferred `S.IA`/`S.acc`), 4-tier register-resident Delassus SPG hitting **`46.48M` env-steps/s (`232.41M` substeps/s)** on RTX PRO 6000 Blackwell &amp; **`14.29M` env-steps/s** on L4, plus V3/V4.1 warp-reduced GPU SNH soft bodies (`21.82M` tet-steps/s) &amp; ISA-wind cloth (`25.90M` tri-steps/s).
   </Card>
-  <Card title="Single-Source Multi-Vendor Silicon" icon="laptop">
-    `82/82` kernel ABI lockstep (`0 bytes` register spills across `sm_75..sm_120` &amp; `gfx1032`) across **NVIDIA CUDA**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, APUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** with zero compile-time CUDA/HIP SDK lock-in.
+  <Card title="V4.1 Headless GPU PBR Render2Sim2Real" icon="sun">
+    CUDA/HIP-Graphed SMEM-cached Cook-Torrance GGX + ACES Filmic RGB-D, segmentation &amp; `0 B`-SMEM V3 deformable mesh raycasting hitting **`2,322,559 FPS` (`9.51 GPix/s`)** rigid &amp; **`1,350,315 FPS`** `+512`-tri mesh on RTX PRO 6000 Blackwell (`+22.0%` same-silicon A100 speedup).
   </Card>
-  <Card title="Standalone Zero-Copy GPU PPO &amp; DDP" icon="setting">
-    Task-agnostic `ChronoPPO` accepting NumPy arrays or zero-copy PyTorch GPU tensors, with `rsl_rl`-compatible `.pt` checkpoints, fused `cuBLASLt RELU_BIAS`, Dynamic Scaled FP8 (`fp8_l0bf16`), and exact `float64` incremental Chan DDP merging.
+  <Card title="Zero-Copy 6-Family Non-PPO Model Zoo &amp; VLM Eval" icon="setting">
+    Standalone GPU PPO/DDP (`382×` on `4× H100`) plus **6/6 CUDA-Graphed Non-PPO families** (`321.9×` RGB-D, `97.8×–152.8×` VLA, `88.5×–136.6×` ACT, `1.55M/s` 1-Step Consistency Flow, WorldModel+MPPI, FastTD3/SAC, Flash-SDPA Decision Transformer) and live **`Qwen2.5-VL-7B`** photorealistic Mitsuba 3 evaluation (`mIoU 0.843`, `100%` materials, `87.5%` Physics QA, `2/2` closed-loop RGB-D success).
   </Card>
-  <Card title="Dual-Fidelity Physics &amp; 189 Lean 4 Proofs" icon="approve-check">
-    Toggle `--light` (roofline speed) or `--accurate` (Stribeck stick-slip, Hunt–Crossley compliance, 3D spin/rolling couples, back-EMF/thermal/backlash motors, ISA air) plus V3 hyperelastic soft bodies &amp; cloth — backed by **189 zero-`sorry` Lean 4 theorems** in `proofs/lean4/`.
+  <Card title="Single-Source Multi-Vendor Silicon (87/87 ABI)" icon="laptop">
+    **`87/87` kernel ABI lockstep (`0 bytes` register spills across `sm_75..sm_120` &amp; `gfx1032`)** across **NVIDIA CUDA**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, APUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+` family-tagged `.metallib`)**, with V4.1 P0 optimizations shipped (`6/6` defects fixed, L2 persistence, D5 masked resets).
   </Card>
-  <Card title="GPU Domain Randomization &amp; Importers" icon="puzzle">
-    Built-in `ChronoDR` vectorized randomization (curriculum ramp, OU wind gusts, latency ring buffers), 1-line **PhysX USD / Deformable USD, Newton/Warp, MuJoCo-Warp, Brax, MJCF, URDF &amp; SDF** converters, and real-world bench CSV motor Sys-ID.
+  <Card title="Dual-Fidelity Physics &amp; 213 Lean 4 Proofs" icon="approve-check">
+    Toggle `--light` (roofline speed) or `--accurate` (Stribeck stick-slip, Hunt–Crossley compliance, 3D spin/rolling couples, back-EMF/thermal/backlash motors, ISA air) plus V3 hyperelastic soft bodies &amp; V4 optics/action safety — backed by **213 zero-`sorry` Lean 4 theorems** in `proofs/lean4/`.
   </Card>
-  <Card title="Built for Humans, AI Agents &amp; V4+ VLAs / VLMs" icon="open-book">
-    Ships with Beginner, Advanced &amp; V3 guides, **Chrono Studio** (GUI &amp; CLI), `AGENTS.md` for autonomous workflows, and a **V4+ Render2Sim2Real roadmap** extending Chrono beyond PPO to **VLAs, VLMs, Diffusion Policies, Off-Policy RL &amp; World Models**.
+  <Card title="GPU Domain Randomization &amp; 1-Line Importers" icon="puzzle">
+    Built-in `ChronoDR` physics &amp; `VisualDRConfig` visual randomization, 1-line **PhysX USD / Deformable USD, Newton/Warp, MuJoCo-Warp, Brax, MJCF, URDF &amp; SDF** converters, **Chrono Studio** (GUI &amp; CLI), and real-world bench CSV motor Sys-ID.
   </Card>
 </CardGrid>
 
-## Verified v2.0.0 Hardware Roofline &amp; Performance vs. `mujoco-warp 4.1.0`
+## V4.1 Photorealistic VLM Evaluation &amp; 6-Family Model Acceleration
 
-<img class="chrono-fig-light" src="/Chrono/figures/chart9_chrono_v2_roofline_progression.png" alt="Chrono v2.0.0 Hardware-Roofline Optimization Sprint on NVIDIA L4" />
-<img class="chrono-fig-dark" src="/Chrono/figures/chart9_chrono_v2_roofline_progression_dark.png" alt="Chrono v2.0.0 Hardware-Roofline Optimization Sprint on NVIDIA L4" />
+![Chrono V4.1 Photorealistic Mitsuba 3 + Live Qwen2.5-VL-7B-Instruct Evaluation Filmstrip](/Chrono/figures/v41_photorealistic_vlm_filmstrip.png)
+
+![Chrono V4.1 GPU Render2Sim2Real Speedup & 6-Family Non-PPO Model Acceleration](/Chrono/figures/v41_model_acceleration_bench.png)
+
+## Verified Hardware Roofline &amp; Performance vs. `mujoco-warp 4.1.0`
+
+<img class="chrono-fig-light" src="/Chrono/figures/chart9_chrono_v2_roofline_progression.png" alt="Chrono Hardware-Roofline Optimization Sprint on NVIDIA L4" />
+<img class="chrono-fig-dark" src="/Chrono/figures/chart9_chrono_v2_roofline_progression_dark.png" alt="Chrono Hardware-Roofline Optimization Sprint on NVIDIA L4" />
 
 <img class="chrono-fig-light" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp.png" alt="Chrono vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
 <img class="chrono-fig-dark" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp_dark.png" alt="Chrono vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
 
-:::tip[Headline Verified Speedups (v2.0.0 Roofline & CUDA-Graphed, Warning-Free `mujoco-warp 4.1.0`)]
-- **`14.29M` env-steps/s (`71.43M` substeps/s)** on a 13-body / 18-DoF quadruped on `1× NVIDIA L4` (`B=16,384`, `2.05×` wall-clock / `2.24×` kernel speedup over initial v2.0 baseline; **`13.45M` env-steps/s** in `--accurate` mode = **`94.1%` retention**).
-- **`1.46M` env-steps/s (`7.28M` substeps/s)** on a 78-body / 83-DoF humanoid on `1× NVIDIA L4` (`k_aba` sustains **`~368 GB/s` = `123%` of GDDR6 peak** via L2 residency).
-- **26.9× faster raw physics** on a 78-body / 79-DoF dexterous humanoid (`414,802` vs. `15,429` env-steps/s on a `70W` Tesla T4; **`2.07M` substeps/s**).
-- **4.49×–4.94× faster raw physics** on a 13-body / 18-DoF quadruped (`2.47M–2.72M` vs. `550.7K` env-steps/s on Tesla T4; **`12.36M–13.61M` substeps/s**).
-- **97.8×–101.5× faster end-to-end humanoid RL** on `1× NVIDIA H100` (`2.80M` BF16 / `2.91M` FP8 vs. `28.6K` env-steps/s), scaling to **`10.94M` env-steps/s (`382×`, 9.1 s / 100M steps)** on `4× H100` DDP.
-- **iGPU Turbo Mode (`CHRONO_IGPU_MODE=1`):** Runs 1,024 parallel 78-body worlds + GPU PPO in just **`256 MiB`**.
+:::tip[Headline Verified Speedups (Physics, Render2Sim2Real, Non-PPO Zoo &amp; E2E RL)]
+- **`46.48M` env-steps/s (`232.41M` substeps/s)** on a 13-body / 18-DoF quadruped (`1× NVIDIA RTX PRO 6000 Blackwell`, `B=32,768`; **`43.46M`** in `--accurate` mode = **`93.5%` retention**).
+- **`2,322,559 FPS` (`9.51 GPix/s`)** V4.1 headless GPU PBR Render2Sim2Real (`64×64, C=2, B=512`), **`1,350,315 FPS` (`5.53 GPix/s`, `3.58×` vs V4.0 A100)** `+512`-tri deformable mesh, and **`607,250 FPS` (`9.95 GPix/s`)** at `128×128` on `1× RTX PRO 6000 Blackwell` (`+22.0%` same-silicon A100 soft-mesh speedup).
+- **Up to `321.9×` Zero-Copy RGB-D &amp; `6/6` CUDA-Graphed Non-PPO Model Zoo:** VLA **`97.8×–152.8×`** (`220K/s`), ACT **`88.5×–136.6×`** (`195K/s`), 1-Step Consistency Flow **`21.6×–45.6×`** (`1.55M/s`), WorldModel+MPPI **`4.08×–15.65×`**, Decision Transformer **`2.23×`** (`630K/s`), FastTD3/SAC **`3.40M/s`**.
+- **`14.29M` env-steps/s (`71.43M` substeps/s)** on `1× NVIDIA L4` (`B=16,384`; **`1.46M`** humanoid sustaining **`~368 GB/s` = `123%` of GDDR6 peak** via L2 residency).
+- **97.8×–101.5× faster end-to-end humanoid RL** on `1× H100` (`2.80M` BF16 / `2.91M` FP8 vs. `28.6K`), scaling to **`10.94M` env-steps/s (`382×`, 9.1 s / 100M steps)** on `4× H100` DDP, plus **`256 MiB` iGPU Turbo Mode** (`-34.4%` VRAM via deferred `S.IA`/`S.acc`).
 :::
 
 ## Quickstart
@@ -115,16 +121,18 @@ sim.close()
 
 ```mermaid
 flowchart LR
-    MJCF["MuJoCo MJCF (.xml)"] --> EXT["extract_mujoco_model()"]
+    MJCF["MJCF / PhysX USD / Newton"] --> EXT["extract_mujoco_model() / convert_from()"]
     EXT --> PHYS
-    subgraph GPU["Single-Stream GPU Execution (CUDA / ROCm / Metal)"]
+    subgraph GPU["Single-Stream GPU Execution (CUDA / ROCm / Metal — 87/87 Zero-Spill)"]
         direction TB
-        PHYS["ChronoPhysics (100% VRAM)"] --> ABA["1. Branch-Slot Featherstone ABA"]
+        PHYS["ChronoPhysics (V1/V2.1/V4.1 Rigid)"] --> ABA["1. Branch-Slot ABA + Deferred IA/acc + L2 Pin"]
         ABA --> NP["2. O(1) Spatial-Grid Narrowphase"]
-        NP --> SPG["3. 4-Tier Level-Sync Delassus SPG"]
+        NP --> SPG["3. 4-Tier Level-Sync Delassus SPG + D5 Mask"]
         SPG --> EPI["4. Fused Impulse + Euler Epilogue"]
-        EPI --> PPO["ChronoPPO (cuBLASLt / RDNA / Metal)"]
+        SOFT["ChronoSoftBodyGPU / Cloth (V3/V4.1 Warp-Reduced)"] --> REN["ChronoRenderGPU (V4.1 PBR + Graph)"]
+        EPI --> REN
+        EPI --> PPO["ChronoPPO / DDP (FP8 / BF16)"]
+        REN -->|"Zero-Copy torch_views()"| ZOO["6-Family Non-PPO Zoo & Qwen2.5-VL"]
     end
-    PPO --> CKPT["rsl_rl .pt / Fused ONNX"]
-    CKPT --> SIM2SIM["MuJoCo 4.1 / Real Robot"]
+    PPO & ZOO --> SIM2SIM["MuJoCo 4.1 / Real Robot"]
 ```

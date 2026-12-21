@@ -15,6 +15,8 @@ import ctypes
 from ctypes import c_char, c_char_p, c_int, c_int32, c_uint32, c_uint64
 from dataclasses import dataclass
 from pathlib import Path
+import re
+import subprocess
 import sys
 from typing import Any
 
@@ -146,24 +148,118 @@ def detect_gpu_profile(backend: str = "auto", device_id: int = -1) -> GpuProfile
     return None
 
 
-def _pick_metal_module(kind: str) -> Path:
-    metal_dir = NATIVE_DIR / "metal"
-    src = metal_dir / ("gpu_physics.metal" if kind == "physics" else "chrono_all.metal")
-    lib = NATIVE_DIR / ("chrono_physics_metal.metallib" if kind == "physics" else "chrono_all_metal.metallib")
-    # Prefer precompiled .metallib only if it exists and is at least as new as .metal sources
-    if lib.exists():
+def detect_apple_gpu_family(
+    profile: GpuProfile | None = None,
+    arch_name: str = "",
+) -> int | None:
+    """Return Apple GPU family generation (`7`=M1, `8`=M2, `9`=M3/M4, `10`=M5+) if identifiable."""
+    if profile is not None:
+        if profile.backend == "metal" and profile.cc_major >= 7:
+            return int(profile.cc_major)
+        m = re.search(r"apple(\d+)", profile.arch_name, flags=re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+        m_chip = re.search(r"\bM(\d+)\b", profile.device_name, flags=re.IGNORECASE)
+        if m_chip:
+            gen = int(m_chip.group(1))
+            if gen == 1:
+                return 7
+            if gen == 2:
+                return 8
+            if gen in (3, 4):
+                return 9
+            if gen >= 5:
+                return 10
+        if profile.backend == "metal" and profile.has_bf16_tc:
+            return 9
+
+    if arch_name:
+        m = re.search(r"apple(\d+)", arch_name, flags=re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+
+    if sys.platform == "darwin":
         try:
-            lib_mtime = lib.stat().st_mtime
-            src_mtimes = [p.stat().st_mtime for p in metal_dir.glob("*.metal")] + [
-                p.stat().st_mtime for p in metal_dir.glob("*.h")
-            ]
-            if not src_mtimes or lib_mtime >= max(src_mtimes):
-                return lib
-        except OSError:
-            return lib
+            brand = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=1.0,
+            ).strip()
+            m_chip = re.search(r"\bM(\d+)\b", brand, flags=re.IGNORECASE)
+            if m_chip:
+                gen = int(m_chip.group(1))
+                if gen == 1:
+                    return 7
+                if gen == 2:
+                    return 8
+                if gen in (3, 4):
+                    return 9
+                if gen >= 5:
+                    return 10
+        except Exception:
+            pass
+    return None
+
+
+def _is_metallib_fresh(lib: Path, metal_dir: Path) -> bool:
+    if not lib.exists():
+        return False
+    try:
+        lib_mtime = lib.stat().st_mtime
+        src_mtimes = [p.stat().st_mtime for p in metal_dir.glob("*.metal")] + [
+            p.stat().st_mtime for p in metal_dir.glob("*.h")
+        ]
+        return (not src_mtimes) or (lib_mtime >= max(src_mtimes))
+    except OSError:
+        return True
+
+
+def _pick_metal_module(
+    kind: str,
+    profile: GpuProfile | None = None,
+    arch_name: str = "",
+) -> Path:
+    """Resolve optimal Metal shader source or family-matched `.metallib` (D4 fix).
+
+    On Apple9+ silicon (M3/M4/M5+), avoids loading generic `Apple7`-only precompiled
+    `.metallib` archives unless a matching family-tagged `.metallib` exists, letting
+    runtime `.metal` JIT + `MTLBinaryArchive` unlock native BF16, Metal 4, and MPP matmul.
+    """
+    metal_dir = NATIVE_DIR / "metal"
+    prefix = "chrono_physics" if kind == "physics" else "chrono_all"
+    src = metal_dir / ("gpu_physics.metal" if kind == "physics" else "chrono_all.metal")
+    generic_lib = NATIVE_DIR / f"{prefix}_metal.metallib"
+
+    apple_family = detect_apple_gpu_family(profile, arch_name)
+
+    # 1. Prefer an exact family/arch-tagged precompiled .metallib if present and fresh
+    family_cands: list[Path] = []
+    if arch_name:
+        family_cands.append(NATIVE_DIR / f"{prefix}_{arch_name}.metallib")
+    if apple_family is not None:
+        family_cands.append(NATIVE_DIR / f"{prefix}_apple{apple_family}.metallib")
+        family_cands.append(NATIVE_DIR / f"{prefix}_metal_apple{apple_family}.metallib")
+    for cand in family_cands:
+        if _is_metallib_fresh(cand, metal_dir):
+            return cand
+
+    # 2. D4 fix: on Apple9+ (M3–M5+) or BF16-capable Metal GPUs, do NOT downgrade to an
+    #    Apple7-only generic .metallib; prefer runtime .metal source JIT + MTLBinaryArchive.
+    is_apple9_plus = (apple_family is not None and apple_family >= 9) or (
+        profile is not None and profile.backend == "metal" and profile.has_bf16_tc
+    )
+    if is_apple9_plus:
+        if src.exists():
+            return src
+        return generic_lib
+
+    # 3. Apple7/Apple8 (M1/M2) or unknown offline fallback: use fresh generic .metallib if available
+    if _is_metallib_fresh(generic_lib, metal_dir):
+        return generic_lib
     if src.exists():
         return src
-    return lib
+    return generic_lib
 
 
 def _pick_cuda_module(kind: str, arch_name: str = "") -> Path:
@@ -243,7 +339,7 @@ def resolve_gpu_module(
         return Path(module_path), eff_backend, prof
 
     if eff_backend == "metal":
-        mod = _pick_metal_module(kind)
+        mod = _pick_metal_module(kind, profile=prof, arch_name=arch_name)
     elif eff_backend == "cuda":
         mod = _pick_cuda_module(kind, arch_name)
     else:

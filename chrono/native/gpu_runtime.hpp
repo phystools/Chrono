@@ -381,6 +381,10 @@ public:
     virtual bool has_fp8_tc() const { return false; }
     virtual int  compute_cap_major() const { return 0; }
     virtual size_t l2_cache_bytes() const { return 0; }
+    // Optional explicit L2 cache persistence window (CUDA sm_80+ cuStreamSetAttribute; clean no-op on ROCm/Metal)
+    virtual bool set_l2_persistence_window(void* /*stream*/, void* /*ptr*/, size_t /*bytes*/, float /*hit_ratio*/) {
+        return false;
+    }
     virtual const char* blas_name() const { return "custom"; }
     virtual bool blas_set_stream(void* /*stream*/) { return false; }
     virtual bool blas_gemm_ex(
@@ -521,6 +525,8 @@ class HipBackend final : public GpuBackend {
     err_t (*p_graph_launch)(void*, void*) = nullptr;
     err_t (*p_graph_destroy)(void*) = nullptr;
     err_t (*p_graph_exec_destroy)(void*) = nullptr;
+    err_t (*p_ctx_set_limit)(int, size_t) = nullptr;
+    err_t (*p_stream_set_attr)(void*, int, const void*) = nullptr;
 
     template <typename T>
     bool load_sym(T& fn, const char* name) {
@@ -974,6 +980,9 @@ class CudaBackend final : public GpuBackend {
     int cc_major_ = 0;
     int cc_minor_ = 0;
     size_t l2_cache_bytes_ = 0;
+    size_t max_persist_l2_bytes_ = 0;
+    size_t max_access_win_bytes_ = 0;
+    size_t cur_persist_l2_bytes_ = 0;
     GpuDeviceProfile prof_{};
     std::string blas_name_ = "custom";
     using err_t = int;
@@ -1060,6 +1069,8 @@ class CudaBackend final : public GpuBackend {
     err_t (*p_graph_launch)(void*, void*) = nullptr;
     err_t (*p_graph_destroy)(void*) = nullptr;
     err_t (*p_graph_exec_destroy)(void*) = nullptr;
+    err_t (*p_ctx_set_limit)(int, size_t) = nullptr;
+    err_t (*p_stream_set_attr)(void*, int, const void*) = nullptr;
 
     err_t (*p_blas_create)(void**) = nullptr;
     err_t (*p_blas_destroy)(void*) = nullptr;
@@ -1182,6 +1193,8 @@ public:
         load_sym(p_ctx_set_current, "cuCtxSetCurrent");
         load_sym(p_primary_ctx_retain, "cuDevicePrimaryCtxRetain");
         (void)(load_sym(p_primary_ctx_release, "cuDevicePrimaryCtxRelease_v2") || load_sym(p_primary_ctx_release, "cuDevicePrimaryCtxRelease"));
+        load_sym(p_ctx_set_limit, "cuCtxSetLimit");
+        load_sym(p_stream_set_attr, "cuStreamSetAttribute");
         if (!ok) { err = "Missing required CUDA Driver API symbols"; return false; }
         return true;
     }
@@ -1289,6 +1302,13 @@ public:
             p_dev_get_attr(&clk, 13, dev);       // CLOCK_RATE
             p_dev_get_attr(&integ, 18, dev);     // INTEGRATED
             if (p_dev_get_attr(&l2, 38, dev) == 0 && l2 > 0) l2_cache_bytes_ = static_cast<size_t>(l2); // L2_CACHE_SIZE
+            int max_pl2 = 0, max_win = 0;
+            if (p_dev_get_attr(&max_pl2, 108, dev) == 0 && max_pl2 > 0) {
+                max_persist_l2_bytes_ = static_cast<size_t>(max_pl2); // CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE
+            }
+            if (p_dev_get_attr(&max_win, 109, dev) == 0 && max_win > 0) {
+                max_access_win_bytes_ = static_cast<size_t>(max_win); // CU_DEVICE_ATTRIBUTE_MAX_ACCESS_POLICY_WINDOW_SIZE
+            }
         }
         if (p_primary_ctx_retain && p_ctx_set_current && p_primary_ctx_retain(&cu_ctx_, dev) == 0 && p_ctx_set_current(cu_ctx_) == 0) {
             using_primary_ctx_ = true;
@@ -1414,6 +1434,48 @@ public:
     }
     int  compute_cap_major() const override { return cc_major_; }
     size_t l2_cache_bytes() const override { return l2_cache_bytes_; }
+    bool set_l2_persistence_window(void* stream, void* ptr, size_t bytes, float hit_ratio) override {
+        if (!stream || !p_ctx_set_limit || !p_stream_set_attr) return false;
+        if (cc_major_ < 8 || l2_cache_bytes_ < (16u << 20) || max_persist_l2_bytes_ == 0u) return false;
+        struct CuAccessPolicyWindow {
+            void*  base_ptr;
+            size_t num_bytes;
+            float  hitRatio;
+            int    hitProp;
+            int    missProp;
+            int    _pad;
+        };
+        union CuStreamAttrValue {
+            CuAccessPolicyWindow accessPolicyWindow;
+            uint64_t raw[8];
+        };
+        CuStreamAttrValue val{};
+        if (!ptr || bytes == 0u || hit_ratio <= 0.0f) {
+            val.accessPolicyWindow.base_ptr = nullptr;
+            val.accessPolicyWindow.num_bytes = 0u;
+            val.accessPolicyWindow.hitRatio = 0.0f;
+            val.accessPolicyWindow.hitProp = 0;   // CU_ACCESS_PROPERTY_NORMAL
+            val.accessPolicyWindow.missProp = 0;  // CU_ACCESS_PROPERTY_NORMAL
+            return p_stream_set_attr(stream, 1 /*CU_STREAM_ATTRIBUTE_ACCESS_POLICY_WINDOW*/, &val) == 0;
+        }
+        size_t win_bytes = bytes;
+        if (max_access_win_bytes_ > 0u && win_bytes > max_access_win_bytes_) {
+            win_bytes = max_access_win_bytes_;
+        }
+        size_t persist_bytes = (win_bytes < max_persist_l2_bytes_) ? win_bytes : max_persist_l2_bytes_;
+        if (persist_bytes > cur_persist_l2_bytes_) {
+            if (p_ctx_set_limit(6 /*CU_LIMIT_PERSISTING_L2_CACHE_SIZE*/, persist_bytes) == 0) {
+                cur_persist_l2_bytes_ = persist_bytes;
+            }
+        }
+        float hr = (hit_ratio > 1.0f) ? 1.0f : hit_ratio;
+        val.accessPolicyWindow.base_ptr = ptr;
+        val.accessPolicyWindow.num_bytes = win_bytes;
+        val.accessPolicyWindow.hitRatio = hr;
+        val.accessPolicyWindow.hitProp = 2;   // CU_ACCESS_PROPERTY_PERSISTING
+        val.accessPolicyWindow.missProp = 0;  // CU_ACCESS_PROPERTY_NORMAL
+        return p_stream_set_attr(stream, 1 /*CU_STREAM_ATTRIBUTE_ACCESS_POLICY_WINDOW*/, &val) == 0;
+    }
     const char* blas_name() const override { return blas_name_.c_str(); }
     bool blas_set_stream(void* s) override {
         blas_stream_ = s;

@@ -11,7 +11,7 @@ Runs exact MuJoCo-compatible articulated dynamics on CUDA, ROCm, and Apple Metal
 from __future__ import annotations
 
 import ctypes
-from ctypes import c_char_p, c_float, c_int, c_int32, c_uint32, c_void_p
+from ctypes import c_char_p, c_float, c_int, c_int32, c_uint32, c_uint64, c_void_p
 from pathlib import Path
 
 import numpy as np
@@ -151,6 +151,9 @@ class ChronoPhysics:
             d.hsim_set_domain_randomization.restype = c_int
         d.hsim_set_state.argtypes = [c_void_p, c_void_p, c_void_p, c_void_p]
         d.hsim_set_state.restype = c_int
+        if hasattr(d, "hsim_set_state_ex"):
+            d.hsim_set_state_ex.argtypes = [c_void_p, c_void_p, c_void_p, c_void_p, c_int]
+            d.hsim_set_state_ex.restype = c_int
         d.hsim_step_physics.argtypes = [
             c_void_p, c_int32, c_int32, c_int32, c_void_p, c_void_p, c_void_p, c_int32,
         ]
@@ -160,6 +163,15 @@ class ChronoPhysics:
             c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
         ]
         d.hsim_get_state.restype = c_int
+        if hasattr(d, "hsim_reset_ws_masked"):
+            d.hsim_reset_ws_masked.argtypes = [c_void_p, c_void_p]
+            d.hsim_reset_ws_masked.restype = c_int
+        if hasattr(d, "hsim_get_device_ptrs"):
+            d.hsim_get_device_ptrs.argtypes = [c_void_p, c_void_p]
+            d.hsim_get_device_ptrs.restype = c_int
+        if hasattr(d, "hsim_get_state_layout"):
+            d.hsim_get_state_layout.argtypes = [c_void_p, c_void_p]
+            d.hsim_get_state_layout.restype = c_int
 
     def get_device_profile(self) -> GpuProfile | None:
         if not self._h or not hasattr(self._dll, "hsim_get_device_profile"):
@@ -288,14 +300,30 @@ class ChronoPhysics:
         assert rc == 0, "hsim_set_domain_randomization failed"
         return sample
 
-    def set_state(self, qpos: np.ndarray | None, qvel: np.ndarray | None, ctrl: np.ndarray | None) -> None:
+    def set_state(
+        self,
+        qpos: np.ndarray | None,
+        qvel: np.ndarray | None,
+        ctrl: np.ndarray | None,
+        *,
+        clear_ws: bool = True,
+    ) -> None:
         keep: list[np.ndarray] = []
-        rc = self._dll.hsim_set_state(
-            self._h,
-            _keep_ptr(keep, qpos, np.float32),
-            _keep_ptr(keep, qvel, np.float32),
-            _keep_ptr(keep, ctrl, np.float32),
-        )
+        if not clear_ws and hasattr(self._dll, "hsim_set_state_ex"):
+            rc = self._dll.hsim_set_state_ex(
+                self._h,
+                _keep_ptr(keep, qpos, np.float32),
+                _keep_ptr(keep, qvel, np.float32),
+                _keep_ptr(keep, ctrl, np.float32),
+                0,
+            )
+        else:
+            rc = self._dll.hsim_set_state(
+                self._h,
+                _keep_ptr(keep, qpos, np.float32),
+                _keep_ptr(keep, qvel, np.float32),
+                _keep_ptr(keep, ctrl, np.float32),
+            )
         assert rc == 0
 
     def step(
@@ -353,6 +381,76 @@ class ChronoPhysics:
         )
         assert rc == 0
         return out
+
+    @property
+    def has_masked_ws_reset(self) -> bool:
+        """True if native library exports V4.1 `hsim_reset_ws_masked` (D5)."""
+        return hasattr(self._dll, "hsim_reset_ws_masked")
+
+    @property
+    def has_zero_copy_ptrs(self) -> bool:
+        """True if native library exports V4.1 `hsim_get_device_ptrs`."""
+        return hasattr(self._dll, "hsim_get_device_ptrs")
+
+    def reset_ws_masked(self, env_mask: np.ndarray) -> bool:
+        """Selectively zero Delassus SPG warm-starts only for environments with `env_mask[b] != 0` (D5).
+
+        Returns `True` when executed on GPU via `hsim_reset_ws_masked`, or `False` cleanly if the
+        loaded native library has not yet been rebuilt with V4.1 exports.
+        """
+        mask_arr = np.asarray(env_mask)
+        if mask_arr.size != self.B:
+            raise ValueError(f"env_mask must have {self.B} elements, got shape {mask_arr.shape}")
+        mask_i32 = np.ascontiguousarray((mask_arr.reshape((self.B,)) != 0).astype(np.int32), dtype=np.int32)
+        if not hasattr(self._dll, "hsim_reset_ws_masked"):
+            return False
+        rc = self._dll.hsim_reset_ws_masked(self._h, c_void_p(mask_i32.ctypes.data))
+        if rc != 0:
+            raise RuntimeError(f"hsim_reset_ws_masked failed (rc={rc})")
+        return True
+
+    def get_device_ptrs(self) -> dict[str, int]:
+        """Return raw GPU device pointers `[d_qpos, d_qvel, d_xpos, d_xquat, d_ctrl, d_qfrc_act]`."""
+        if not hasattr(self._dll, "hsim_get_device_ptrs"):
+            raise NotImplementedError(
+                "chrono_physics_host does not export hsim_get_device_ptrs; rebuild native library for Chrono V4.1"
+            )
+        ptrs = (c_uint64 * 6)()
+        rc = self._dll.hsim_get_device_ptrs(self._h, ctypes.byref(ptrs))
+        if rc != 0:
+            raise RuntimeError(f"hsim_get_device_ptrs failed (rc={rc})")
+        return {
+            "qpos": int(ptrs[0]),
+            "qvel": int(ptrs[1]),
+            "xpos": int(ptrs[2]),
+            "xquat": int(ptrs[3]),
+            "ctrl": int(ptrs[4]),
+            "qfrc_act": int(ptrs[5]),
+        }
+
+    def get_state_layout(self) -> dict[str, int]:
+        """Return physics state layout `[B, NB, nq, nv, nu, w32_stride]` (graceful fallback if unbuilt)."""
+        if hasattr(self._dll, "hsim_get_state_layout"):
+            dims = (c_int32 * 6)()
+            rc = self._dll.hsim_get_state_layout(self._h, ctypes.byref(dims))
+            if rc != 0:
+                raise RuntimeError(f"hsim_get_state_layout failed (rc={rc})")
+            return {
+                "B": int(dims[0]),
+                "NB": int(dims[1]),
+                "nq": int(dims[2]),
+                "nv": int(dims[3]),
+                "nu": int(dims[4]),
+                "w32_stride": int(dims[5]),
+            }
+        return {
+            "B": int(self.B),
+            "NB": int(self.md.nb),
+            "nq": int(self.md.nq),
+            "nv": int(self.md.nv),
+            "nu": int(self.md.nu),
+            "w32_stride": ((int(self.B) + 31) // 32) * 32,
+        }
 
     def close(self) -> None:
         if not self._closed and self._h:

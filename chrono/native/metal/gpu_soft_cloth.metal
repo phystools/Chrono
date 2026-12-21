@@ -399,126 +399,170 @@ struct Args_chrono_soft_contact_f32 {
 
 kernel void chrono_soft_contact_f32(
     constant Args_chrono_soft_contact_f32& a [[buffer(0)]],
-    uint gid [[thread_position_in_grid]])
+    uint gid     [[thread_position_in_grid]],
+    uint lane    [[thread_index_in_simdgroup]],
+    uint simd_sz [[threads_per_simdgroup]])
 {
+    if (a.B == 0u || a.V == 0u) return;
+
     const uint total = a.B * a.V;
-    if (gid >= total) return;
+    const bool active = (gid < total);
 
-    const uint b = gid / a.V;
-    const uint v = gid - b * a.V;
-    const float w_v = a.inv_mass[v];
-    if (w_v <= 0.0f) {
-        if (a.dx_in != nullptr) csoft_st3(a.dx_in, static_cast<ulong>(gid), {0.0f, 0.0f, 0.0f});
-        return;
-    }
+    const uint b = active ? (gid / a.V) : 0u;
+    const uint v = active ? (gid - b * a.V) : 0u;
+    const float w_v = active ? a.inv_mass[v] : 0.0f;
+    const bool mobile = active && (w_v > 0.0f);
 
-    float3s p = csoft_ld3(a.pos, static_cast<ulong>(gid));
-    const float3s xp = csoft_ld3(a.x_prev, static_cast<ulong>(gid));
-
-    if (a.dx_in != nullptr) {
-        float3s dself = csoft_ld3(a.dx_in, static_cast<ulong>(gid));
-        p = v3_add(p, dself);
+    if (active && !mobile && a.dx_in != nullptr) {
         csoft_st3(a.dx_in, static_cast<ulong>(gid), {0.0f, 0.0f, 0.0f});
     }
 
+    float3s p = {0.0f, 0.0f, 0.0f};
+    float3s xp = {0.0f, 0.0f, 0.0f};
     const float inv_dt = 1.0f / a.dt_sub;
     const bool do_floor = (a.has_floor & 1u) != 0u;
     const bool static_only = (a.has_floor & 2u) != 0u;
 
-    if (do_floor) {
-        const float fz = a.floor_z + a.half_thick;
-        const float pen = fz - p.z;
-        if (pen > 0.0f) {
-            p.z = fz;
-            const float dx = p.x - xp.x;
-            const float dy = p.y - xp.y;
-            const float dist_t = sqrt(dx * dx + dy * dy);
-            if (dist_t > 1e-12f) {
-                const float mu_eff = csoft_stribeck_mu(a.mu_k, a.mu_s, a.stribeck_vs, dist_t * inv_dt);
-                const float corr = min(dist_t, mu_eff * pen) / dist_t;
-                p.x -= corr * dx;
-                p.y -= corr * dy;
+    if (mobile) {
+        p = csoft_ld3(a.pos, static_cast<ulong>(gid));
+        xp = csoft_ld3(a.x_prev, static_cast<ulong>(gid));
+
+        if (a.dx_in != nullptr) {
+            float3s dself = csoft_ld3(a.dx_in, static_cast<ulong>(gid));
+            p = v3_add(p, dself);
+            csoft_st3(a.dx_in, static_cast<ulong>(gid), {0.0f, 0.0f, 0.0f});
+        }
+
+        if (do_floor) {
+            const float fz = a.floor_z + a.half_thick;
+            const float pen = fz - p.z;
+            if (pen > 0.0f) {
+                p.z = fz;
+                const float dx = p.x - xp.x;
+                const float dy = p.y - xp.y;
+                const float dist_t = sqrt(dx * dx + dy * dy);
+                if (dist_t > 1e-12f) {
+                    const float mu_eff = csoft_stribeck_mu(a.mu_k, a.mu_s, a.stribeck_vs, dist_t * inv_dt);
+                    const float corr = min(dist_t, mu_eff * pen) / dist_t;
+                    p.x -= corr * dx;
+                    p.y -= corr * dy;
+                }
             }
         }
     }
 
+    const uint warp_base = gid - lane;
+    const uint warp_end = (warp_base + simd_sz - 1u < total)
+        ? (warp_base + simd_sz - 1u)
+        : (total - 1u);
+    const uint b_first = (warp_base < total) ? (warp_base / a.V) : 0u;
+    const bool single_env_warp = (warp_base < total) && (b_first == (warp_end / a.V));
+
     for (uint r = 0u; r < a.R; ++r) {
-        const ulong rb_idx = static_cast<ulong>(b) * a.R + r;
-        const device float* rd = a.rb_data + rb_idx * CSOFT_RB_STRIDE;
-        const float w_rb_lin = rd[17];
-        if (static_only && w_rb_lin > 0.0f) continue;
-        const int kind = static_cast<int>(rd[0] + 0.5f);
-        const float4s rq = q_norm({rd[4], rd[5], rd[6], rd[7]});
-        const float3s rsz = {rd[8], rd[9], rd[10]};
-        const float3s p_pred = csoft_ld3(a.rb_pos_pred, rb_idx);
+        float jx = 0.0f, jy = 0.0f, jz = 0.0f;
+        float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+        bool hit = false;
 
-        float phi = 0.0f;
-        float3s n = {0.0f, 0.0f, 1.0f};
-        csoft_sdf_primitive(kind, p_pred, rq, rsz, p, phi, n);
-        const float pen = a.half_thick - phi;
-        if (pen <= 0.0f) continue;
+        if (mobile) {
+            const ulong rb_idx = static_cast<ulong>(b) * a.R + r;
+            const device float* rd = a.rb_data + rb_idx * CSOFT_RB_STRIDE;
+            const float w_rb_lin = rd[17];
+            if (!(static_only && w_rb_lin > 0.0f)) {
+                const int kind = static_cast<int>(rd[0] + 0.5f);
+                const float4s rq = q_norm({rd[4], rd[5], rd[6], rd[7]});
+                const float3s rsz = {rd[8], rd[9], rd[10]};
+                const float3s p_pred = csoft_ld3(a.rb_pos_pred, rb_idx);
 
-        const float3s p_prev = csoft_ld3(a.rb_pos_prev, rb_idx);
-        const float3s inv_id = {rd[18], rd[19], rd[20]};
-        const float3s r_arm = v3_sub(xp, p_prev);
-        const float3s rxn = v3_cross(r_arm, n);
-        const float w_rb_n = (w_rb_lin > 0.0f)
-            ? (w_rb_lin + v3_dot(rxn, csoft_inv_i_world_mul(rq, inv_id, rxn)))
-            : 0.0f;
-        const float denom_n = w_v + w_rb_n;
-        if (denom_n <= 1e-24f) continue;
+                float phi = 0.0f;
+                float3s n = {0.0f, 0.0f, 1.0f};
+                csoft_sdf_primitive(kind, p_pred, rq, rsz, p, phi, n);
+                const float pen = a.half_thick - phi;
+                if (pen > 0.0f) {
+                    const float3s p_prev = csoft_ld3(a.rb_pos_prev, rb_idx);
+                    const float3s inv_id = {rd[18], rd[19], rd[20]};
+                    const float3s r_arm = v3_sub(xp, p_prev);
+                    const float3s rxn = v3_cross(r_arm, n);
+                    const float w_rb_n = (w_rb_lin > 0.0f)
+                        ? (w_rb_lin + v3_dot(rxn, csoft_inv_i_world_mul(rq, inv_id, rxn)))
+                        : 0.0f;
+                    const float denom_n = w_v + w_rb_n;
+                    if (denom_n > 1e-24f) {
+                        const float lam_n = pen / denom_n;
+                        const float3s j_n = v3_mul(n, lam_n * inv_dt);
 
-        const float lam_n = pen / denom_n;
-        const float3s j_n = v3_mul(n, lam_n * inv_dt);
+                        const float3s v_v = v3_mul(v3_sub(p, xp), inv_dt);
+                        const float3s rb_vel = {rd[11], rd[12], rd[13]};
+                        const float3s rb_ang = {rd[14], rd[15], rd[16]};
+                        const float3s v_rel = v3_sub(v_v, v3_add(rb_vel, v3_cross(rb_ang, r_arm)));
+                        const float vn = v3_dot(v_rel, n);
+                        const float3s v_t = v3_sub(v_rel, v3_mul(n, vn));
+                        const float vt_norm = sqrt(v3_dot(v_t, v_t));
 
-        const float3s v_v = v3_mul(v3_sub(p, xp), inv_dt);
-        const float3s rb_vel = {rd[11], rd[12], rd[13]};
-        const float3s rb_ang = {rd[14], rd[15], rd[16]};
-        const float3s v_rel = v3_sub(v_v, v3_add(rb_vel, v3_cross(rb_ang, r_arm)));
-        const float vn = v3_dot(v_rel, n);
-        const float3s v_t = v3_sub(v_rel, v3_mul(n, vn));
-        const float vt_norm = sqrt(v3_dot(v_t, v_t));
+                        float3s j_t = {0.0f, 0.0f, 0.0f};
+                        if (vt_norm > 1e-12f) {
+                            const float3s t_hat = v3_mul(v_t, 1.0f / vt_norm);
+                            const float3s rxt = v3_cross(r_arm, t_hat);
+                            const float w_rb_t = (w_rb_lin > 0.0f)
+                                ? (w_rb_lin + v3_dot(rxt, csoft_inv_i_world_mul(rq, inv_id, rxt)))
+                                : 0.0f;
+                            const float mk = min(a.mu_k, rd[21]);
+                            const float ms = min(a.mu_s, rd[22]);
+                            const float vs = max(a.stribeck_vs, rd[23]);
+                            const float mu_eff = csoft_stribeck_mu(mk, ms, vs, vt_norm);
+                            const float lam_t_stick = (vt_norm * a.dt_sub) / max(w_v + w_rb_t, 1e-24f);
+                            const float lam_t = min(lam_t_stick, mu_eff * lam_n);
+                            j_t = v3_mul(t_hat, -lam_t * inv_dt);
+                        }
 
-        float3s j_t = {0.0f, 0.0f, 0.0f};
-        if (vt_norm > 1e-12f) {
-            const float3s t_hat = v3_mul(v_t, 1.0f / vt_norm);
-            const float3s rxt = v3_cross(r_arm, t_hat);
-            const float w_rb_t = (w_rb_lin > 0.0f)
-                ? (w_rb_lin + v3_dot(rxt, csoft_inv_i_world_mul(rq, inv_id, rxt)))
-                : 0.0f;
-            const float mk = min(a.mu_k, rd[21]);
-            const float ms = min(a.mu_s, rd[22]);
-            const float vs = max(a.stribeck_vs, rd[23]);
-            const float mu_eff = csoft_stribeck_mu(mk, ms, vs, vt_norm);
-            const float lam_t_stick = (vt_norm * a.dt_sub) / max(w_v + w_rb_t, 1e-24f);
-            const float lam_t = min(lam_t_stick, mu_eff * lam_n);
-            j_t = v3_mul(t_hat, -lam_t * inv_dt);
+                        const float3s j_soft = v3_add(j_n, j_t);
+                        const float3s j_rb = {-j_soft.x, -j_soft.y, -j_soft.z};
+                        const float3s tau_rb = v3_cross(r_arm, j_rb);
+
+                        p = v3_add(p, v3_mul(j_soft, w_v * a.dt_sub));
+                        jx = j_rb.x; jy = j_rb.y; jz = j_rb.z;
+                        tx = tau_rb.x; ty = tau_rb.y; tz = tau_rb.z;
+                        hit = true;
+                    }
+                }
+            }
         }
 
-        const float3s j_soft = v3_add(j_n, j_t);
-        const float3s j_rb = {-j_soft.x, -j_soft.y, -j_soft.z};
-        const float3s tau_rb = v3_cross(r_arm, j_rb);
-
-        p = v3_add(p, v3_mul(j_soft, w_v * a.dt_sub));
-
-        device float* imp_s = a.rb_imp_sub + rb_idx * 6ul;
-        device float* imp_t = a.rb_imp_step + rb_idx * 6ul;
-        hs_atomic_add_f32(&imp_s[0], j_rb.x);
-        hs_atomic_add_f32(&imp_s[1], j_rb.y);
-        hs_atomic_add_f32(&imp_s[2], j_rb.z);
-        hs_atomic_add_f32(&imp_s[3], tau_rb.x);
-        hs_atomic_add_f32(&imp_s[4], tau_rb.y);
-        hs_atomic_add_f32(&imp_s[5], tau_rb.z);
-
-        hs_atomic_add_f32(&imp_t[0], j_rb.x);
-        hs_atomic_add_f32(&imp_t[1], j_rb.y);
-        hs_atomic_add_f32(&imp_t[2], j_rb.z);
-        hs_atomic_add_f32(&imp_t[3], tau_rb.x);
-        hs_atomic_add_f32(&imp_t[4], tau_rb.y);
-        hs_atomic_add_f32(&imp_t[5], tau_rb.z);
+        if (single_env_warp) {
+            if (simd_any(hit)) {
+                jx = simd_sum(jx);
+                jy = simd_sum(jy);
+                jz = simd_sum(jz);
+                tx = simd_sum(tx);
+                ty = simd_sum(ty);
+                tz = simd_sum(tz);
+                if (lane == 0u) {
+                    const ulong rb_w = static_cast<ulong>(b_first) * a.R + r;
+                    device float* imp_s = a.rb_imp_sub + rb_w * 6ul;
+                    device float* imp_t = a.rb_imp_step + rb_w * 6ul;
+                    hs_atomic_add_f32(&imp_s[0], jx); hs_atomic_add_f32(&imp_t[0], jx);
+                    hs_atomic_add_f32(&imp_s[1], jy); hs_atomic_add_f32(&imp_t[1], jy);
+                    hs_atomic_add_f32(&imp_s[2], jz); hs_atomic_add_f32(&imp_t[2], jz);
+                    hs_atomic_add_f32(&imp_s[3], tx); hs_atomic_add_f32(&imp_t[3], tx);
+                    hs_atomic_add_f32(&imp_s[4], ty); hs_atomic_add_f32(&imp_t[4], ty);
+                    hs_atomic_add_f32(&imp_s[5], tz); hs_atomic_add_f32(&imp_t[5], tz);
+                }
+            }
+        } else if (hit) {
+            const ulong rb_idx = static_cast<ulong>(b) * a.R + r;
+            device float* imp_s = a.rb_imp_sub + rb_idx * 6ul;
+            device float* imp_t = a.rb_imp_step + rb_idx * 6ul;
+            hs_atomic_add_f32(&imp_s[0], jx); hs_atomic_add_f32(&imp_t[0], jx);
+            hs_atomic_add_f32(&imp_s[1], jy); hs_atomic_add_f32(&imp_t[1], jy);
+            hs_atomic_add_f32(&imp_s[2], jz); hs_atomic_add_f32(&imp_t[2], jz);
+            hs_atomic_add_f32(&imp_s[3], tx); hs_atomic_add_f32(&imp_t[3], tx);
+            hs_atomic_add_f32(&imp_s[4], ty); hs_atomic_add_f32(&imp_t[4], ty);
+            hs_atomic_add_f32(&imp_s[5], tz); hs_atomic_add_f32(&imp_t[5], tz);
+        }
     }
 
-    csoft_st3(a.pos, static_cast<ulong>(gid), p);
+    if (mobile) {
+        csoft_st3(a.pos, static_cast<ulong>(gid), p);
+    }
 }
 
 // ----------------------------------------------------------------------------

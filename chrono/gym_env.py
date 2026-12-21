@@ -317,9 +317,24 @@ class ChronoVecEnv:
                     dt=float(self.md.dt) * self.decimation, strength=self.dr_strength
                 )
                 self.sim.apply_domain_randomization(sample)
-            self.sim.set_state(q_next, v_next, None)
+            # D5 fix: on partial resets, upload state without wiping all B warm-starts,
+            # then selectively zero Delassus SPG warm-starts ONLY for resetting envs.
+            is_partial = not bool(np.all(done))
+            if is_partial and hasattr(self.sim, "reset_ws_masked"):
+                try:
+                    self.sim.set_state(q_next, v_next, None, clear_ws=False)
+                except TypeError:
+                    self.sim.set_state(q_next, v_next, None)
+                self.sim.reset_ws_masked(done)
+            else:
+                self.sim.set_state(q_next, v_next, None)
+            self._qpos = q_next
+            self._qvel = v_next
             st["qpos"] = q_next
             st["qvel"] = v_next
+        else:
+            self._qpos = st["qpos"]
+            self._qvel = st["qvel"]
 
         obs = self._build_obs(st)
         info = {

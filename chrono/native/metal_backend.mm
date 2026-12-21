@@ -81,7 +81,7 @@ struct MetalModule {
 //   'B' = HsParamBatch (336 bytes, 8-byte aligned)
 const char* lookup_kernel_arg_spec(const std::string& name) {
     static const std::unordered_map<std::string, const char*> kSpecs = {
-        // Physics (9: ABA + Narrowphase + 4-Tier Register-Resident Delassus SPG + Epilogue + RecordContacts)
+        // Physics (10: ABA + Narrowphase + 4-Tier Register-Resident Delassus SPG + Epilogue + RecordContacts + ResetWSMask)
         {"hypersim_aba_substep_f32",              "PPUUU"},
         {"hypersim_narrowphase_f32",              "PPUUU"},
         {"hypersim_delassus_reg5_pack2_w32_f32",  "PPUUUU"},
@@ -91,6 +91,7 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"hypersim_delassus_reg32_w32_f32",       "PPUU"},
         {"hypersim_epilogue_euler_f32",           "PPUUU"},
         {"hypersim_record_contacts_f32",          "PPPPPUUU"},
+        {"hypersim_reset_ws_mask_f32",            "PPU"},
         // Env (6)
         {"hypersim_rng_normal_f32",      "PPUU"},
         {"hypersim_gen_perm_f32",        "PUUU"},
@@ -169,10 +170,11 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"chrono_cloth_stretch_color_f32", "PPPPPPPUUUUUUU"},
         {"chrono_cloth_bend_color_f32",    "PPPPPPUUUUUU"},
         {"chrono_cloth_self_contact_f32",  "PPPPPPUUUU"},
-        // Chrono V4 Headless Batched GPU Render2Sim2Real (3)
-        {"chrono_render_rigid_f32",        "PPPPPPUUUUU"},
-        {"chrono_render_mesh_f32",         "PPPPPPPPUUUUUU"},
-        {"chrono_render_post_f32",         "PPPPUUUUU"},
+        // Chrono V4.1 Headless Batched GPU Render2Sim2Real (4)
+        {"chrono_render_mesh_aabb_f32",    "PPUU"},
+        {"chrono_render_rigid_f32",        "PPPPPPUUUUUU"},
+        {"chrono_render_mesh_f32",         "PPPPPPPPPUUUUUU"},
+        {"chrono_render_post_f32",         "PPPPPUUUUU"},
     };
     auto it = kSpecs.find(name);
     return (it != kSpecs.end()) ? it->second : nullptr;

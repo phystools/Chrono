@@ -2,7 +2,7 @@
 """Static Cross-Backend Kernel ABI, Line-Ending, Metal-Safety & Hygiene Auditor.
 
 Runs on CPU-only CI (Linux/macOS/Windows) in <1s with zero GPU requirement:
-  1. Verifies exact CUDA/ROCm <-> Apple Metal kernel symbol parity (85/85).
+  1. Verifies exact CUDA/ROCm <-> Apple Metal kernel symbol parity (87/87).
   2. Verifies every Metal kernel has a registered ABI signature in `metal_backend.mm`.
   3. Verifies zero C++ lambdas and zero `double` types in `.metal` sources.
   4. Verifies pure LF (`\\n`) line endings across all native/shell sources.
@@ -54,8 +54,8 @@ def main() -> int:
     print(f"[AUDIT] Metal kernels     : {len(mtl_k)}")
     print(f"[AUDIT] Metal ABI specs   : {len(abi_k)}")
 
-    if len(gpu_k) < 85:
-        errors.append(f"Expected >= 85 generic kernels, found {len(gpu_k)}")
+    if len(gpu_k) < 87:
+        errors.append(f"Expected >= 87 generic kernels, found {len(gpu_k)}")
     if gpu_k != mtl_k:
         missing_mtl = sorted(gpu_k - mtl_k)
         extra_mtl = sorted(mtl_k - gpu_k)

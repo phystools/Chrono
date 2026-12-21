@@ -43,6 +43,26 @@ GEOM_KIND_TO_ID: dict[str, int] = {
     "cylinder": 3,
 }
 
+MATERIAL_MODE_TO_ID: dict[str, int] = {
+    "smooth": 0,
+    "wood": 1,
+    "marble": 2,
+    "brushed_metal": 3,
+    "fabric": 4,
+}
+
+
+def _resolve_material_mode(mode: str | int | float) -> int:
+    if isinstance(mode, (int, np.integer, float, np.floating)):
+        m = int(round(float(mode)))
+        if m not in (0, 1, 2, 3, 4):
+            raise ValueError(f"Unknown material_mode id {m}; expected 0..4")
+        return m
+    key = str(mode).strip().lower()
+    if key not in MATERIAL_MODE_TO_ID:
+        raise ValueError(f"Unknown material_mode '{mode}'; expected {list(MATERIAL_MODE_TO_ID)}")
+    return MATERIAL_MODE_TO_ID[key]
+
 # MuJoCo `mjtGeom` (model_extractor.py: 2=sphere, 3=capsule, 5=cylinder, 6=box) -> Chrono render kind
 _MJ_GEOM_TYPE_TO_RENDER: dict[int, int] = {
     2: 0,
@@ -424,6 +444,7 @@ class GeomVisualSpec:
     roughness: float = 0.45
     metallic: float = 0.05
     seg_id: int = 1
+    material_mode: Literal["smooth", "wood", "marble", "brushed_metal", "fabric"] | int = 0
 
     def kind_id(self) -> int:
         if isinstance(self.kind, (int, np.integer)):
@@ -435,6 +456,9 @@ class GeomVisualSpec:
         if key not in GEOM_KIND_TO_ID:
             raise ValueError(f"Unknown geom kind '{self.kind}'; expected {list(GEOM_KIND_TO_ID)}")
         return GEOM_KIND_TO_ID[key]
+
+    def material_mode_id(self) -> int:
+        return _resolve_material_mode(self.material_mode)
 
     def to_array(self) -> np.ndarray:
         row = np.zeros((_GEOM_STRIDE,), dtype=np.float32)
@@ -449,6 +473,7 @@ class GeomVisualSpec:
         row[14] = np.float32(np.clip(self.roughness, 0.02, 1.0))
         row[15] = np.float32(np.clip(self.metallic, 0.0, 1.0))
         row[16] = np.float32(self.seg_id)
+        row[17] = np.float32(self.material_mode_id())
         return row
 
 
@@ -546,6 +571,7 @@ def pack_geoms_for_render(
     roughness: float | Sequence[float] = 0.45,
     metallic: float | Sequence[float] = 0.05,
     seg_ids: Sequence[int] | np.ndarray | None = None,
+    material_modes: str | int | Sequence[str | int] | np.ndarray | None = None,
     include_static_env: bool = True,
 ) -> np.ndarray:
     """Pack rigid primitives, `GeomVisualSpec`, pose dicts, or `ChronoModelData` into `[B, G, 20]` float32."""
@@ -623,6 +649,9 @@ def pack_geoms_for_render(
             g_arr[:, 14] = np.float32(roughness if np.isscalar(roughness) else roughness[gi])  # type: ignore[index]
             g_arr[:, 15] = np.float32(metallic if np.isscalar(metallic) else metallic[gi])  # type: ignore[index]
             g_arr[:, 16] = np.float32(seg_ids[gi] if (seg_ids is not None and gi < len(seg_ids)) else (bi + 1))
+            if material_modes is not None:
+                mm = material_modes if isinstance(material_modes, (str, int, np.integer, float, np.floating)) else material_modes[gi]
+                g_arr[:, 17] = np.float32(_resolve_material_mode(mm))
             geoms_list.append(g_arr)
 
         if include_static_env:
@@ -707,6 +736,17 @@ def pack_geoms_for_render(
             out[:, :, 16] = s_arr[None, :] if s_arr.ndim == 1 else s_arr
         else:
             out[:, :, 16] = np.arange(1, G + 1, dtype=np.float32)[None, :]
+
+        mm_src = source.get("material_mode", material_modes)
+        if mm_src is not None:
+            if isinstance(mm_src, (str, int, np.integer, float, np.floating)):
+                out[:, :, 17] = np.float32(_resolve_material_mode(mm_src))
+            elif isinstance(mm_src, (list, tuple)) and mm_src and isinstance(mm_src[0], str):
+                mm_arr = np.array([_resolve_material_mode(m) for m in mm_src], dtype=np.float32)
+                out[:, :, 17] = mm_arr[None, :]
+            else:
+                mm_arr = np.asarray(mm_src, dtype=np.float32)
+                out[:, :, 17] = mm_arr[None, :] if mm_arr.ndim == 1 else mm_arr
         return np.ascontiguousarray(out, dtype=np.float32)
 
     # Case 4: Sequence of `GeomVisualSpec` or `RigidPrimitive`
@@ -731,6 +771,13 @@ def pack_geoms_for_render(
             r_val = float(roughness if np.isscalar(roughness) else roughness[g])  # type: ignore[index]
             m_val = float(metallic if np.isscalar(metallic) else metallic[g])  # type: ignore[index]
             s_val = int(seg_ids[g]) if (seg_ids is not None and g < len(seg_ids)) else (g + 1)
+            mm_val: str | int = 0
+            if material_modes is not None:
+                mm_val = (
+                    material_modes
+                    if isinstance(material_modes, (str, int, np.integer))
+                    else material_modes[g]  # type: ignore[index]
+                )
             rows[g] = GeomVisualSpec(
                 kind=item.kind,
                 pos=item.pos,
@@ -740,6 +787,7 @@ def pack_geoms_for_render(
                 roughness=r_val,
                 metallic=m_val,
                 seg_id=s_val,
+                material_mode=mm_val,
             ).to_array()
         else:
             raise TypeError(f"Unsupported geom element type: {type(item)}")
@@ -930,12 +978,25 @@ class ChronoRendererGPU:
         if self._dll.crender_sync_mesh_from_soft(self._h, soft_h, is_cloth_flag, _ptr(mat_c)) != 0:
             raise RuntimeError("crender_sync_mesh_from_soft failed")
 
-    def render(self, frame_seed: int = 0, *, enable_mesh: bool = False, enable_post: bool = True) -> None:
+    def render(
+        self,
+        frame_seed: int = 0,
+        *,
+        enable_mesh: bool = False,
+        enable_post: bool | int = True,
+        aces_tonemap: bool = False,
+    ) -> None:
+        if isinstance(enable_post, bool):
+            post_mode = (2 if aces_tonemap else 1) if enable_post else 0
+        else:
+            post_mode = int(enable_post)
+            if post_mode == 1 and aces_tonemap:
+                post_mode = 2
         rc = self._dll.crender_render(
             self._h,
             c_uint32(int(frame_seed) & 0xFFFFFFFF),
             1 if enable_mesh else 0,
-            1 if enable_post else 0,
+            post_mode,
         )
         if rc != 0:
             raise RuntimeError(f"crender_render failed (rc={rc})")
@@ -978,6 +1039,18 @@ class ChronoRendererGPU:
             "seg_i32": int(ptrs[2]),
             "rgb_f32": int(ptrs[3]),
         }
+
+    def torch_views(self, *, device: Any = None, allow_host_fallback: bool = False) -> dict[str, Any]:
+        """Return zero-copy PyTorch CUDA tensor views `{'rgb_u8', 'depth_f32', 'seg_i32', 'rgb_f32'}`."""
+        from .torch_bridge import renderer_to_torch_views
+
+        return renderer_to_torch_views(self, device=device, allow_host_fallback=allow_host_fallback)
+
+    def get_torch_views(self, *, device: Any = None, allow_host_fallback: bool = False) -> dict[str, Any]:
+        """Return zero-copy PyTorch CUDA tensor views from the active `ChronoRendererGPU`."""
+        if self.renderer is None:
+            raise RuntimeError("Zero-copy torch views require an active ChronoRendererGPU (use_cpu_reference=False)")
+        return self.renderer.torch_views(device=device, allow_host_fallback=allow_host_fallback)
 
     def close(self) -> None:
         if not self._closed and self._h:
@@ -1241,6 +1314,38 @@ def _shade_pbr(
     return np.maximum(0.0, ambient + diffuse + specular).astype(np.float32)
 
 
+def _apply_procedural_material(
+    hit_pos: np.ndarray,
+    albedo: np.ndarray,
+    roughness: np.ndarray,
+    mat_mode: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Deterministic procedural PBR albedo/roughness modulation matching V4.1 material modes 1..4."""
+    if mat_mode == 1:
+        # Walnut/oak wood grain rings along X/Y
+        r_ring = np.sqrt((hit_pos[:, 0] * 14.0) ** 2 + (hit_pos[:, 1] * 4.0) ** 2)
+        wave = 0.5 + 0.5 * np.sin(r_ring + 1.8 * np.sin(hit_pos[:, 2] * 9.0 + hit_pos[:, 0] * 6.0))
+        grain = (0.72 + 0.32 * wave).astype(np.float32)
+        return np.clip(albedo * grain[:, None], 0.0, 1.0), np.clip(roughness * (0.90 + 0.20 * (1.0 - wave)), 0.04, 1.0).astype(np.float32)
+    if mat_mode == 2:
+        # Veined marble/stone
+        v = np.sin(hit_pos[:, 0] * 12.0 + 3.0 * np.sin(hit_pos[:, 1] * 9.0 + hit_pos[:, 2] * 7.0))
+        vein = np.power(np.abs(v), 0.35).astype(np.float32)
+        return np.clip(albedo * (0.68 + 0.34 * vein)[:, None], 0.0, 1.0), np.clip(roughness * (0.75 + 0.25 * (1.0 - vein)), 0.04, 1.0).astype(np.float32)
+    if mat_mode == 3:
+        # Brushed metallic anisotropic streaks
+        streak = 0.5 + 0.5 * np.sin(hit_pos[:, 0] * 65.0 + hit_pos[:, 2] * 12.0)
+        mod = (0.88 + 0.18 * streak).astype(np.float32)
+        return np.clip(albedo * mod[:, None], 0.0, 1.0), np.clip(roughness * (0.85 + 0.25 * streak), 0.04, 1.0).astype(np.float32)
+    if mat_mode == 4:
+        # Woven fabric / ceramic micro-speckle
+        wx = np.sin(hit_pos[:, 0] * 50.0)
+        wy = np.sin(hit_pos[:, 1] * 50.0 + hit_pos[:, 2] * 50.0)
+        weave = (0.84 + 0.16 * (0.5 + 0.5 * wx * wy)).astype(np.float32)
+        return np.clip(albedo * weave[:, None], 0.0, 1.0), np.clip(roughness + 0.08 * (1.0 - weave), 0.04, 1.0).astype(np.float32)
+    return albedo, roughness
+
+
 def render_cpu_reference(
     cam_params: CameraSpec | Sequence[CameraSpec] | np.ndarray,
     dr_params: VisualDRConfig | np.ndarray,
@@ -1253,7 +1358,8 @@ def render_cpu_reference(
     mesh_mat: MeshMaterialSpec | np.ndarray | None = None,
     frame_seed: int = 0,
     enable_mesh: bool = False,
-    enable_post: bool = True,
+    enable_post: bool | int = True,
+    aces_tonemap: bool = False,
 ) -> dict[str, np.ndarray]:
     """Exact vectorized NumPy analytical mirror of Chrono V4 GPU Render2Sim2Real kernels.
 
@@ -1385,8 +1491,17 @@ def render_cpu_reference(
                     hit_any[better] = True
                     is_floor[better] = False
                     hit_n[better] = ng[better]
-                    hit_albedo[better] = gd[11:14]
-                    hit_rough[better] = gd[14]
+                    mat_mode = int(round(float(gd[17]))) if gd.shape[0] > 17 else 0
+                    if mat_mode in (1, 2, 3, 4):
+                        hp = ro[better] + tg[better, None] * rd[better]
+                        alb_b = np.broadcast_to(gd[11:14][None, :], (hp.shape[0], 3)).astype(np.float32)
+                        r_b = np.full((hp.shape[0],), gd[14], dtype=np.float32)
+                        alb_b, r_b = _apply_procedural_material(hp, alb_b, r_b, mat_mode)
+                        hit_albedo[better] = alb_b
+                        hit_rough[better] = r_b
+                    else:
+                        hit_albedo[better] = gd[11:14]
+                        hit_rough[better] = gd[14]
                     hit_metal[better] = gd[15]
                     hit_seg[better] = int(round(float(gd[16])))
 
@@ -1484,10 +1599,25 @@ def render_cpu_reference(
             rgb_f32[b, c] = hdr.reshape((H, W, 3))
             dep_out = best_t.copy()
 
-            # 6. Post-processing: exposure + Lean-verified Reinhard + sRGB gamma + sensor noise
-            if enable_post:
+            # 6. Post-processing: exposure + Reinhard (mode=1) or ACES Filmic (mode=2) + sRGB gamma + sensor noise
+            if isinstance(enable_post, bool):
+                post_mode = (2 if aces_tonemap else 1) if enable_post else 0
+            else:
+                post_mode = int(enable_post)
+                if post_mode == 1 and aces_tonemap:
+                    post_mode = 2
+            if post_mode > 0:
                 rad = np.maximum(0.0, hdr * np.float32(max(exposure, 0.0)))
-                tm = rad / (np.float32(1.0) + rad)
+                if post_mode == 2:
+                    # Narkowicz ACES Filmic PBR tone-mapping curve
+                    tm = np.clip(
+                        (rad * (np.float32(2.51) * rad + np.float32(0.03)))
+                        / (rad * (np.float32(2.43) * rad + np.float32(0.59)) + np.float32(0.14)),
+                        0.0,
+                        1.0,
+                    )
+                else:
+                    tm = rad / (np.float32(1.0) + rad)
                 srgb = np.power(np.clip(tm, 0.0, 1.0), np.float32(1.0 / 2.2))
 
                 base_idx = np.uint32(((b * C + c) * N)) + np.arange(N, dtype=np.uint32)
@@ -1734,6 +1864,7 @@ class ChronoRenderVecEnv:
         device_id: int = -1,
         use_cpu_reference: bool = False,
         renderer: ChronoRendererGPU | None = None,
+        aces_tonemap: bool = False,
         seed: int = 0,
     ) -> None:
         self.env = env
@@ -1749,6 +1880,7 @@ class ChronoRenderVecEnv:
         self.mesh_mat = pack_mesh_material(mesh_mat) if mesh_mat is not None else pack_mesh_material()
         self.geom_builder = geom_builder
         self.use_cpu_reference = bool(use_cpu_reference)
+        self.aces_tonemap = bool(aces_tonemap)
         self._rng = np.random.default_rng(int(seed))
         self._frame_seed = int(seed)
         self._dr_batch = self.visual_dr.nominal_batch(self.num_envs)
@@ -1837,7 +1969,12 @@ class ChronoRenderVecEnv:
                         else self.soft_sim.model.surface_tris
                     )
                     self.renderer.set_mesh(verts, tris, self.mesh_mat)
-            self.renderer.render(frame_seed=seed, enable_mesh=enable_mesh, enable_post=True)
+            self.renderer.render(
+                frame_seed=seed,
+                enable_mesh=enable_mesh,
+                enable_post=True,
+                aces_tonemap=self.aces_tonemap,
+            )
             rgb = self.renderer.read_rgb_u8()
             depth = self.renderer.read_depth_f32()
             seg = self.renderer.read_seg_i32()
@@ -1866,6 +2003,7 @@ class ChronoRenderVecEnv:
                 frame_seed=seed,
                 enable_mesh=enable_mesh,
                 enable_post=True,
+                aces_tonemap=self.aces_tonemap,
             )
             rgb = ref["rgb_u8"]
             depth = ref["depth_f32"]
@@ -1918,6 +2056,12 @@ class ChronoRenderVecEnv:
         obs = self._render_obs(proprio, info)
         return obs, rew, term, trunc, info
 
+    def get_torch_views(self, *, device: Any = None, allow_host_fallback: bool = False) -> dict[str, Any]:
+        """Return zero-copy PyTorch CUDA tensor views from the active `ChronoRendererGPU`."""
+        if self.renderer is None:
+            raise RuntimeError("Zero-copy torch views require an active ChronoRendererGPU (use_cpu_reference=False)")
+        return self.renderer.torch_views(device=device, allow_host_fallback=allow_host_fallback)
+
     def close(self) -> None:
         if self._owns_renderer and self.renderer is not None:
             self.renderer.close()
@@ -1933,6 +2077,7 @@ class ChronoRenderVecEnv:
 
 __all__ = [
     "GEOM_KIND_TO_ID",
+    "MATERIAL_MODE_TO_ID",
     "CameraSpec",
     "ChronoRenderVecEnv",
     "ChronoRendererGPU",
