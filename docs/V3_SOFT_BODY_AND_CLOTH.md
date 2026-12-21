@@ -76,11 +76,30 @@ cl.close()
   - **NVIDIA CUDA:** Verified `0B` spill across **all 82 kernels** on **`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_100`, and `sm_120`** (`nvcc -O3 -Xptxas=-v --cubin chrono/native/chrono_all.gpu`).
   - **AMD ROCm:** Verified `vspill=0, sspill=0, scratch=0` across all rigid & V3 kernels on **`gfx1032` (RDNA2)**.
 - **Live GPU vs. FP64 CPU Golden-Oracle Parity (`python tests/test_chrono_v3_soft_cloth.py --gpu`):**
-  - Soft-body drop + floor $C^1$ Stribeck friction: **`0.0060 mm`** (`6 µm`) max vertex error (`B=4`, 15 steps, graph-captured).
-  - Cloth drape over rigid sphere: **`0.0269 mm`** (`27 µm`) max vertex error.
+  - Soft-body drop + floor $C^1$ Stribeck friction: **`0.0057 mm`** (`5.7 µm`) max vertex error (`B=4`, 15 steps, graph-captured, interleaved XPBD contact).
+  - Cloth drape over rigid sphere: **`0.0296 mm`** (`29.6 µm`) max vertex error.
   - Cloth ISA wind billowing: **`0.0016 mm`** (`1.6 µm`) max vertex error.
   - GPU two-way soft-rigid impact: **`|Δp| / |p₀| = 4.9 × 10⁻⁵`** (FP32 machine precision), dynamic sphere spin = `4.43 rad/s`.
   - GPU cloth-cloth self-collision clearance: **`103.05 mm`** (`≥ 0.85 × thickness`).
+
+---
+
+## Visual Stress Tests: Complexity & Contact-Count Scaling (`40 → 8,640` Tets on `64` Rigid Obstacles)
+
+Interleaved per-iteration XPBD contact projection eliminates sharp-corner surface pinching across all tested mesh resolutions (`0/8,640` residual inverted tets, `99.4%` volume retained, `2.24×` lower cloth edge strain, and zero NaNs/explosions up to `25 m/s` impacts and `11,250` tets):
+
+![Chrono V3 4x5 3D Shaded Soft-Body & Cloth Stress Filmstrip](figures/v3_soft_body_stress_filmstrip.png)
+
+![Chrono V3 Complexity & Contact-Count Stress Telemetry Dashboard](figures/v3_complexity_and_contact_scaling.png)
+
+| Stress Test (`B=1`, Live RX 6800S GPU) | Mesh / Contacts | Transient → Final Inverted Tets | Volume Retained / Strain | Peak Speed |
+|---|---|---:|---|---:|
+| **64-Peg Bed (`40` → `1,715` tets)** | `27–512` verts, `9–71` peak con | **`0 → 0`** (`min J > +0.06` always) | `98.9%–99.1%` vol | `1.86–3.58 m/s` |
+| **64-Peg Bed (`5,000` tets)** | `1,331` verts, `120` peak con | **`8 → 0`** (`end J = +0.362`) | **`98.9%`** vol | `3.25 m/s` |
+| **64-Peg Bed (`8,640` tets)** | `2,197` verts, `153` peak con | **`28 → 0`** (`end J = +0.279`) | **`99.4%`** vol (`27.8 ms/step`) | `2.80 m/s` |
+| **Hydraulic Press 80% Crush (`625` tets)** | `216` verts, `103` peak con | **`28 → 0`** (`end J = +0.783`) | **`97.9%`** vol (`21.4% → 83.1%` H) | `1.47 m/s` |
+| **5.5 m/s Two-Way Dynamic Bowling** | `625` tets → `12` dynamic rigids | **`16 → 0`** (`end J = +0.909`) | `|Δp|/|p₀| = 1.02×10⁻⁴` | `7.63 m/s` |
+| **800-Tri Cloth + 9 Pegs + ISA Breeze** | `441` verts, `1,240` edges, self-col | N/A (`100%` finite) | **`17.66%`** max strain | `4.58 m/s` |
 
 ---
 
@@ -107,3 +126,12 @@ Verifies the O(1) lazy-rescan `HsConAcc` overflow fast-reject, warp-level warm-s
 | **`24`** | `reg32` | `0.104 / 0.104 mm` | `0.094 mm` | **`747K / s`** (`3.74M` sub/s) | **`710K / s`** | **`95.1%`** | `4.1%` |
 | **`32`** (Cap) | `reg32` | `0.077 / 0.080 mm` | `0.166 mm` | **`674K / s`** (`3.37M` sub/s) | **`647K / s`** | **`96.0%`** | `4.7%` |
 | **`44 → 32`** (Overflow) | `reg32` | `0.073 / 0.074 mm` | `0.833 mm` | **`367K / s`** (`1.84M` sub/s) | **`332K / s`** | **`90.6%`** | `12.2%` |
+
+---
+
+## V4+ Roadmap: Render2Sim2Real & Beyond-PPO Foundation Model Compatibility
+
+Chrono's next major iterations (`V4+`) expand beyond standalone GPU PPO so any modern embodied-AI model trains and evaluates directly on top of Chrono's rigid, soft-body, and cloth GPU state:
+
+- **Batched GPU Render2Sim2Real:** Zero-copy multi-view RGB-D, semantic/instance segmentation, optical flow, and deformable tactile sensor rendering coupled directly to Chrono's GPU physics buffers (with lighting/material/camera domain randomization).
+- **Non-PPO Policy & World-Model Compatibility:** First-class training, rollout-collection, and closed-loop online evaluation adapters for **VLAs (Vision-Language-Action models)**, **VLMs**, **Diffusion & Flow-Matching Policies**, **Off-Policy RL (SAC / TD3 / Dreamer)**, and **Learned World Models**, exporting standard RLDS / LeRobot / Hugging Face rollout streams.

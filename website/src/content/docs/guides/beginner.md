@@ -156,7 +156,7 @@ python examples/05_gymnasium_quadruped.py --accurate --dr --backend auto
 
 ---
 
-### Step 3 — Verify Sim2Sim Parity & Bring Your Own Robot
+### Step 3 — Verify Sim2Sim Parity & Convert Any Simulator (PhysX USD, Newton, MuJoCo-Warp, Brax, URDF, SDF)
 
 Before trusting any simulator for real hardware, always verify that its physics matches reference MuJoCo 4.1.0:
 
@@ -166,22 +166,59 @@ python examples/01_quadruped_parity.py --backend auto --steps 50
 
 You should see sub-millimeter position agreement (`|dz| ≈ 0.33 mm` at step 25) and matching contact counts (`ncon = 4`).
 
-When you are ready to load **your own robot**, Chrono accepts **MuJoCo MJCF (`.xml`)**, **URDF (`.urdf`)**, **Gazebo SDF (`.sdf`)**, and **OpenUSD (`.usda`)** directly — and you can toggle between `--light` (maximum speed) and `--accurate` (Stribeck stick-slip friction, Hunt–Crossley non-adhesive compliance, 3D torsional/rolling resistance, electromechanical motor curves, and sea-level ISA aerodynamics at `0 m`, `1.225 kg/m³`, zero wind, backed by **35 headline / 129 total zero-`sorry` Lean 4 proofs** in [Accurate Physics, DR & Proofs](/Chrono/guides/v2-physics-and-verification/)):
+When you are ready to bring **your own robot or scene**, Chrono converts assets in **1 line** from **NVIDIA PhysX / Isaac Sim / Isaac Lab OpenUSD (`.usda`/`.usd`/`.usdc`)**, **Newton / NVIDIA Warp (`newton.Model`, `ModelBuilder`, `warp.sim`, `.json`)**, **MuJoCo-Warp / MJX**, **Brax**, **PyBullet URDF (`.urdf`)**, **Gazebo SDF (`.sdf`)**, and **MuJoCo MJCF (`.xml`)** — with zero hard dependency on Omniverse/Warp/Brax — and automatically maps joint limits (deg → rad), `DriveAPI` PD gains, `PhysicsMaterialAPI` Stribeck friction, and `--accurate` configs (backed by **189 zero-`sorry` Lean 4 proofs** in [Accurate Physics, DR & Proofs](/Chrono/guides/v2-physics-and-verification/)):
 
 ```python
-from chrono import ChronoDR, ChronoPhysics, DRConfig, load_robot_model
+from chrono import ChronoDR, ChronoPhysics, DRConfig, convert_from, from_newton, from_physx_usd
 
-# Load MJCF (.xml), URDF (.urdf), Gazebo SDF (.sdf), or OpenUSD (.usda)
-md, accurate_cfg = load_robot_model("your_robot.urdf")
+# Universal 1-line converter (auto-detects .usda, .xml, .urdf, .sdf, Newton/Warp, or Brax)
+md, accurate_cfg, report = convert_from("unitree_go2.usda")   # or from_physx_usd(...) / from_newton(builder)
 sim = ChronoPhysics(md, B=2048, mode="accurate", physics_config=accurate_cfg)
 sim.apply_domain_randomization(ChronoDR(DRConfig.sim2real_default(), B=2048, nu=md.nu), strength=0.5)
+```
+
+Or convert from the command line and auto-generate a tuned GPU training script:
+
+```bash
+chrono-convert unitree_go2.usda --from physx --out go2_chrono.xml --gen-script train_chrono.py --gpu l4
+chrono-convert hopper_newton.json --from newton --out hopper_chrono.xml
 ```
 
 *(Training on a laptop CPU integrated GPU? Prefix any command with `CHRONO_IGPU_MODE=1` on Linux/macOS or `$env:CHRONO_IGPU_MODE = "1"` in Windows PowerShell to automatically keep memory around ~256–407 MiB inside your iGPU's on-chip L2 cache.)*
 
 ---
 
-### Step 4 — Benchmark Your GPU & Join the Community Leaderboard
+### Step 4 — Simulate GPU Soft Bodies & Cloth (Chrono V3)
+
+Chrono V3 runs **Lean-verified matrix-free GPU tetrahedral soft bodies** (coupled 2×2 Stable Neo-Hookean XPBD with interleaved contact projection) and **ISA-aerodynamic dihedral cloth** with exact two-way rigid coupling and PhysX Deformable USD / Newton soft-body importers:
+
+```python
+from chrono import (
+    AtmosphereConfig, ChronoClothGPU, ChronoSoftBodyGPU,
+    SoftBodyMaterial, from_physx_deformable_usd, make_cloth_grid, make_tet_box,
+)
+
+# Batched GPU Soft Body (or load via from_physx_deformable_usd("gel.usda") / from_newton_soft_body(d))
+box = make_tet_box(size=(0.2, 0.2, 0.2), divs=(3, 3, 3), center=(0.0, 0.0, 0.25),
+                   material=SoftBodyMaterial(youngs_modulus=3.0e4, poissons_ratio=0.35))
+sb = ChronoSoftBodyGPU(box, B=512, backend="auto", floor_z=0.0)
+sb.step(50, dt=0.01, substeps=4, iters=4)
+pos = sb.get_state()["pos"]   # (512, 64, 3) float32
+sb.close()
+
+# Batched GPU Cloth with ISA sea-level wind & 1-ring self-collision
+cloth = make_cloth_grid(width=0.6, height=0.6, nx=10, ny=10, origin=(-0.3, -0.3, 0.50))
+cl = ChronoClothGPU(cloth, B=256, backend="auto", floor_z=0.0,
+                    atmosphere=AtmosphereConfig(enabled=True, elevation_m=0.0, wind_vel=(2.0, 0.0, 0.0)))
+cl.step(50, dt=0.01, substeps=4, iters=4)
+cl.close()
+```
+
+See the full **[V3 Soft Bodies & Cloth Guide](/Chrono/guides/v3-soft-body-and-cloth/)** for hydraulic-press crush, two-way dynamic rigid coupling, and 8,640-tet stress benchmarks.
+
+---
+
+### Step 5 — Benchmark Your GPU & Join the Community Leaderboard
 
 Measure how fast **your** NVIDIA, AMD, or Apple Silicon GPU runs Chrono in both `--light` and `--accurate` modes:
 
@@ -190,7 +227,7 @@ CHRONO_USE_GRAPH=1 chrono-bench --light --batch-sizes 1024,4096,8192,16384 --out
 CHRONO_USE_GRAPH=1 chrono-bench --accurate --batch-sizes 1024,4096,8192,16384 --out my_gpu_accurate.json
 ```
 
-Compare your numbers against NVIDIA L4 (`14.29M env/s`), AMD RX 6800S (`3.65M env/s`), and Tesla T4 (`2.60M env/s`) — and open a 1-line PR to add your GPU to the **[Community GPU Leaderboard](/Chrono/leaderboard/)**!
+Compare your numbers against **NVIDIA RTX PRO 6000 Blackwell (`46.48M env/s`)**, **NVIDIA L4 (`14.29M env/s`)**, **AMD RX 6800S (`3.65M env/s`)**, and **Tesla T4 (`2.60M env/s`)** — and open a 1-line PR to add your GPU to the **[Community GPU Leaderboard](/Chrono/leaderboard/)**!
 
 ---
 

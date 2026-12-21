@@ -96,11 +96,14 @@
 
 ## Chrono V3: Lean-Verified GPU Soft Bodies & Cloth ([Guide & Benchmarks](docs/V3_SOFT_BODY_AND_CLOTH.md))
 
-- **Matrix-Free Batched GPU Soft Bodies (`ChronoSoftBodyGPU`) & Cloth (`ChronoClothGPU`):** Single-source CUDA / ROCm / Apple Metal kernels (`82/82` kernel ABI parity, **`0 bytes` register spills** across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` & `gfx1032`) with CUDA/HIP Graph capture and **`0.006 mm–0.027 mm` live GPU vs. FP64 CPU golden-oracle parity**:
-  - **Coupled 2×2 Stable Neo-Hookean XPBD** (`1.64e-8 m` zero rest drift, `det(F) > 0` under heavy crush, IPC floor barrier, $C^1$ Stribeck friction): **`21.82M` tet-steps/s (`10.34M` vert-steps/s, `162K` env-steps/s)** at `B=2,048` on `1× Tesla T4` (70W).
-  - **ISA-Aerodynamic Isometric Dihedral Cloth** (sea-level vs. altitude wind drag/lift, 1-ring CSR self-collision): **`25.90M` tri-steps/s (`15.67M` vert-steps/s, `129K` env-steps/s)** at `B=512` on `1× Tesla T4`.
+![Chrono V3 Live GPU Soft-Body & Cloth Complexity / Contact Stress Filmstrip](docs/figures/v3_soft_body_stress_filmstrip.png)
+
+- **Matrix-Free Batched GPU Soft Bodies (`ChronoSoftBodyGPU`) & Cloth (`ChronoClothGPU`):** Single-source CUDA / ROCm / Apple Metal kernels (`82/82` kernel ABI parity, **`0 bytes` register spills** across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` & `gfx1032`) with CUDA/HIP Graph capture, **interleaved per-iteration XPBD contact projection**, and **`0.0057 mm–0.0296 mm` live GPU vs. FP64 CPU golden-oracle parity**:
+  - **Coupled 2×2 Stable Neo-Hookean XPBD** (`1.64e-8 m` zero rest drift, **`0/8,640` residual inverted tets & `99.4%` volume retained** on 64 rigid obstacles, 80% hydraulic press rebound, IPC floor barrier, $C^1$ Stribeck friction): **`21.82M` tet-steps/s (`10.34M` vert-steps/s, `162K` env-steps/s)** at `B=2,048` on `1× Tesla T4` (70W).
+  - **ISA-Aerodynamic Isometric Dihedral Cloth** (sea-level vs. altitude wind drag/lift, 1-ring CSR self-collision, `17.66%` peak edge strain on 9-peg drape): **`25.90M` tri-steps/s (`15.67M` vert-steps/s, `129K` env-steps/s)** at `B=512` on `1× Tesla T4`.
   - **Two-Way Rigid-Deformable Coupling & Importers:** Analytical sphere/box/capsule primitives conserving exact linear & angular momentum (`|Δp|/|p₀| = 4.9×10⁻⁵` on GPU) + `from_physx_deformable_usd()` & `from_newton_soft_body()`.
 - **V2.1 Many-Contact Tier & Overflow Hardening:** O(1) lazy-rescan `HsConAcc` fast-reject + zero-atomic grid-stride `reg21`/`reg32` Delassus SPG sustain **`4.18M → 367K` env-steps/s** across `4, 8, 16, 24, 32, and 44→32 (overflow)` contacts/env at `B=32,768` on Tesla T4 with `0.07–0.52 mm` penetration and `90.6%–96.8%` `--accurate` retention.
+- **V4+ Roadmap — Render2Sim2Real & Beyond-PPO Foundation Models:** Expanding Chrono beyond standalone PPO with batched GPU **Render2Sim2Real** visual/RGB-D/segmentation/tactile rendering and model-agnostic training & evaluation pipelines for **VLAs (Vision-Language-Action models)**, **VLMs**, **Diffusion / Flow-Matching Policies**, **Off-Policy RL (SAC / TD3 / Dreamer)**, and **World Models**.
 
 ---
 

@@ -61,7 +61,15 @@ cl.close()
 ## Verified Parity, Zero-Spill & Benchmarks (`1× Tesla T4`, 70W, CUDA Graph ON)
 
 - **Cross-Backend Lockstep:** **`82/82`** CUDA/ROCm ↔ Apple Metal ABI parity, **`0B` spills** on `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` and `gfx1032`.
-- **GPU vs. FP64 CPU Parity:** `0.0060 mm` soft-body drop + Stribeck, `0.0269 mm` cloth drape, `0.0016 mm` ISA wind billowing, `4.9 × 10⁻⁵` relative two-way linear momentum error.
+- **GPU vs. FP64 CPU Parity (Interleaved XPBD Contact):** `0.0057 mm` soft-body drop + Stribeck, `0.0296 mm` cloth drape, `0.0016 mm` ISA wind billowing, `4.9 × 10⁻⁵` relative two-way linear momentum error.
+
+## Visual Stress Tests (`40 → 8,640` Tets on `64` Rigid Obstacles, 80% Crush, 2-Way Bowling & Cloth)
+
+Interleaved per-iteration XPBD contact projection yields **`0/8,640` residual inverted tets (`end J = +0.279`, `99.4%` volume retained)** on a 64-obstacle peg bed, **`0 → 0` inversions** across `40–1,715` tets, **`7.5×` fewer peak inversions** under 80% hydraulic press crush (`28 → 0`), and **`2.24×` lower cloth edge strain (`17.66%`)**:
+
+![Chrono V3 4x5 3D Shaded Soft-Body & Cloth Stress Filmstrip](/Chrono/figures/v3_soft_body_stress_filmstrip.png)
+
+![Chrono V3 Complexity & Contact-Count Stress Telemetry Dashboard](/Chrono/figures/v3_complexity_and_contact_scaling.png)
 
 ### Batched V3 Soft-Body & Cloth Throughput (`substeps=4, iters=4`)
 
@@ -82,3 +90,7 @@ cl.close()
 | **`24`** | `reg32` | `0.104 / 0.104 mm` | `0.094 mm` | **`747K / s`** | **`710K / s`** | **`95.1%`** | `4.1%` |
 | **`32`** (Cap) | `reg32` | `0.077 / 0.080 mm` | `0.166 mm` | **`674K / s`** | **`647K / s`** | **`96.0%`** | `4.7%` |
 | **`44 → 32`** (Overflow) | `reg32` | `0.073 / 0.074 mm` | `0.833 mm` | **`367K / s`** | **`332K / s`** | **`90.6%`** | `12.2%` |
+
+## V4+ Roadmap: Render2Sim2Real & Beyond-PPO Foundation Models
+
+Chrono `V4+` expands beyond standalone GPU PPO to support **Render2Sim2Real** batched GPU multi-view RGB-D / segmentation / tactile rendering directly from GPU physics buffers, plus model-agnostic training and closed-loop evaluation adapters for **VLAs (Vision-Language-Action models)**, **VLMs**, **Diffusion & Flow-Matching Policies**, **Off-Policy RL (SAC / TD3 / Dreamer)**, and **World Models**.
