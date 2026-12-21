@@ -447,6 +447,7 @@ def urdf_to_mjcf_xml(
     act_block = "  <actuator>\n" + "\n".join(actuators_xml) + "\n  </actuator>\n" if actuators_xml else ""
     return (
         f'<mujoco model="{robot_name}">\n'
+        f'  <compiler angle="radian"/>\n'
         f'  <option timestep="0.004" integrator="implicitfast" gravity="0 0 -9.81"/>\n'
         f"  <worldbody>\n"
         f"{floor_xml}"
@@ -531,9 +532,19 @@ def sdf_to_mjcf_xml(sdf_path: str | Path, *, floating_base: bool = True, add_flo
 
 
 def usda_to_mjcf_xml(usda_path: str | Path, *, floating_base: bool = True, add_floor: bool = True) -> str:
-    """Parse lightweight OpenUSD ASCII (`.usda`) PhysicsRigidBody / PhysicsRevoluteJoint scenes into MJCF."""
-    txt = Path(usda_path).read_text(encoding="utf-8", errors="replace")
-    mname = Path(usda_path).stem
+    """Parse OpenUSD (`.usda` / `.usd` / `.usdc`) PhysX articulation scenes into `<compiler angle="radian"/>` MJCF."""
+    p = Path(usda_path)
+    raw = p.read_bytes()
+    txt = "" if raw.startswith(b"PXR-USDC") else raw.decode("utf-8", errors="replace")
+    if raw.startswith(b"PXR-USDC") or any(
+        tok in txt for tok in ("PhysicsRevoluteJoint", "PhysicsFixedJoint", "DriveAPI", "PhysxJointAPI", "PhysicsRigidBodyAPI")
+    ):
+        from .importers import physx_usd_to_mjcf_xml
+
+        xml, _, _ = physx_usd_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor)
+        return xml
+
+    mname = p.stem
     # Extract prim blocks: def Xform "name" { ... }
     body_names = re.findall(r'def\s+(?:Xform|Cube|Sphere|Capsule)\s+"([A-Za-z0-9_]+)"', txt)
     masses = {m.group(1): float(m.group(2)) for m in re.finditer(
@@ -562,6 +573,7 @@ def usda_to_mjcf_xml(usda_path: str | Path, *, floating_base: bool = True, add_f
     acts = f"  <actuator>\n{act_xml}  </actuator>\n" if act_xml else ""
     return (
         f'<mujoco model="{mname}">\n'
+        f'  <compiler angle="radian"/>\n'
         f'  <option timestep="0.004" integrator="implicitfast" gravity="0 0 -9.81"/>\n'
         f"  <worldbody>\n"
         f"{floor_xml}"
@@ -597,10 +609,10 @@ def load_robot_model(
         md = extract_mujoco_model(urdf_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor))
     elif ext == ".sdf":
         md = extract_mujoco_model(sdf_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor))
-    elif ext in (".usda", ".usd"):
+    elif ext in (".usda", ".usd", ".usdc"):
         md = extract_mujoco_model(usda_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor))
     else:
-        raise ValueError(f"Unsupported robot format '{ext}' (expected .xml, .urdf, .sdf, or .usda)")
+        raise ValueError(f"Unsupported robot format '{ext}' (expected .xml, .urdf, .sdf, or .usda/.usd/.usdc)")
 
     pcfg: PhysicsConfig | None = None
     if characterization is not None:

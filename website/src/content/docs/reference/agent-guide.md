@@ -27,6 +27,8 @@ Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migra
 | `chrono/physics_config.py` | `PhysicsConfig.light()`, `PhysicsConfig.accurate()`, `AtmosphereConfig`, `ContactConfig`, `MotorConfig`, `compute_isa_air_density` | Ground-level ISA default (`elevation=0 m`, `rho=1.225 kg/m^3`, zero wind); `--light`/`--accurate` CLI helpers |
 | `chrono/domain_randomization.py` | `DRConfig`, `DRSample`, `ChronoDR` | Vectorized per-env GPU DR with curriculum strength, `env_mask`, OU wind gusts & latency ring buffers |
 | `chrono/characterization.py` | `RobotCharacterization`, `fit_motor_characterization_from_csv`, `load_robot_model` | Native MJCF/URDF/SDF/USDA loaders + hardware presets + bench CSV motor Sys-ID |
+| `chrono/importers.py` | `from_physx_usd`, `from_newton`, `from_mujoco_warp`, `from_brax`, `convert_from`, `convert_to_mjcf`, `ConversionReport` | Zero-dependency PhysX USD (`DriveAPI`/`PhysxJointAPI`/`PhysicsMaterialAPI`/deg→rad) & Newton/Warp importers |
+| `chrono/convert_cli.py` | `chrono-convert` CLI (`--from auto\|physx\|newton\|urdf\|sdf\|mjcf --out --gen-script --gpu`) | One-command asset conversion + hardware-tuned Chrono training script generation |
 | `proofs/lean4/` | Self-contained Lean 4 formal proof suite (`ChronoProofs`) | `35` headline (`129` total) machine-checked theorems (`0 sorry`, `0 admit`, CI-gated via `lake build`) |
 | `chrono/ppo.py` | `ChronoPPO(obs_dim, act_dim, critic_dim=..., hidden_dims=(h0,h1,h2), ...)` | Accepts NumPy arrays OR zero-copy PyTorch CUDA/HIP tensors (`.data_ptr()`) |
 | `chrono/ddp.py` | `fedavg_state_dicts` + `chan_merge_normalizers` (exact float64 incremental Chan merge) | Prevents exponential count drift across multi-GPU DDP workers |
@@ -116,8 +118,8 @@ Whenever an agent edits any `.gpu`, `.metal`, `.hpp`, or `.cpp` file in `chrono/
 
 ## 5. Automated Pipeline Porting Checklist (Agent Recipe)
 
-When asked to port a user's MuJoCo / `rsl_rl` / `mjlab` / Isaac Lab project into Chrono:
-1. Inspect the MJCF via `python -m chrono.studio --inspect <model.xml>` (or `extract_mujoco_model`) to verify `nb <= 128`, joint types (`free`, `hinge`, `weld`), and primitive collision geoms (replace convex `mesh` collision geoms with primitive proxies `box`/`capsule`/`sphere`/`cylinder` if present).
+When asked to port a user's PhysX / Isaac Sim / Newton / Warp / MuJoCo / `rsl_rl` / `mjlab` / Brax project into Chrono:
+1. Convert non-MJCF assets immediately with `from_physx_usd` / `from_newton` / `convert_from` (or `chrono-convert <asset> --out <out.xml> --gen-script train_chrono.py`) and inspect via `chrono-studio --inspect <model>` to verify `nb <= 128`, joint types (`free`, `hinge`, `weld`), and primitive collision geoms (replace convex `mesh` collision geoms with primitive proxies `box`/`capsule`/`sphere`/`cylinder` if present).
 2. Map the environment loop:
    - **Fastest (zero-copy GPU):** Keep env obs/reward on GPU (PyTorch/Warp/custom `.gpu` kernel) and pass GPU tensors directly to `ChronoPPO.act()` / `ChronoPPO.update()`.
    - **Drop-in Hybrid:** Replace `mujoco.mj_step` loops with `ChronoPhysics(extract_mujoco_model(m), B=B)` and replace `rsl_rl` `OnPolicyRunner` PPO loop with `ChronoPPO` (same `model_*.pt` format!).

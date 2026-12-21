@@ -20,7 +20,7 @@
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 [![Backends: CUDA | ROCm | Metal](https://img.shields.io/badge/Backends-CUDA%20%7C%20ROCm%20%7C%20Apple%20Metal-10b981.svg)](#multi-vendor-hardware-matrix)
 [![Lean 4 Proofs: 35 Verified](https://img.shields.io/badge/Lean%204%20Proofs-35%20Verified%20(0%20sorry)-6366f1.svg)](proofs/lean4/)
-[![MuJoCo / URDF / SDF / USD](https://img.shields.io/badge/Formats-MJCF%20%7C%20URDF%20%7C%20SDF%20%7C%20USD-0ea5e9.svg)](#dual-fidelity-physics-domain-randomization--lean-4-proofs-v20)
+[![Formats: MJCF | PhysX USD | Newton | URDF | SDF](https://img.shields.io/badge/Formats-MJCF%20%7C%20PhysX%20USD%20%7C%20Newton%20%7C%20URDF%20%7C%20SDF-0ea5e9.svg)](#dual-fidelity-physics-domain-randomization--lean-4-proofs-v20)
 
 **Chrono** is a zero-dependency, single-source GPU rigid-body physics engine and standalone PPO/DDP RL runtime designed from first principles around modern GPU memory hierarchies (L2 residency, Wave32/Warp coalescing, register-resident contact solvers, and lossless kinematic state compression). It runs **drop-in MuJoCo MJCF models** across **NVIDIA CUDA (`sm_75..sm_120`)**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, and AMD iGPUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)** — scaling from **256 MiB CPU integrated GPUs** to **multi-node H100/Blackwell clusters**.
 
@@ -87,7 +87,7 @@
   - **Electromechanical Motors:** Back-EMF torque–speed ceiling ($\omega_{\max}$), thermal derating ($s_T \in [0, 1]$), gearbox backlash deadzone, and smooth Coulomb + viscous joint friction.
   - **ISA Atmosphere & Aerodynamics:** Defaults to **sea-level ground (`elevation = 0 m`, `ρ = 1.225 kg/m³`, zero wind `[0, 0, 0] m/s`)**; configurable elevation and 3D wind fields (`--elevation`, `--wind`).
 - **Built-In GPU-Native Domain Randomization (`ChronoDR`):** Zero-recompilation per-env GPU randomization of mass, friction, stiffness, PD gains, motor strength, gravity, air density, Ornstein–Uhlenbeck wind gusts, encoder offsets, control latency ring buffers, and sensor noise with curriculum strength ramping (`0.0 → 1.0`).
-- **Multi-Format Loaders & Real Motor Characterization (`chrono/characterization.py`):** Native ingestion of **MuJoCo MJCF (`.xml`)**, **URDF (`.urdf`)**, **Gazebo SDF (`.sdf`)**, and **OpenUSD (`.usda`)**, built-in hardware presets (Unitree, Dynamixel, ODrive, MIT QDD), and real-world bench CSV Sys-ID (`chrono-studio --fit-motor-data bench.csv`).
+- **1-Line Multi-Simulator Importers (`chrono/importers.py` & `chrono-convert`):** Convert existing scenes and live models from **NVIDIA PhysX / Isaac Sim / Isaac Lab USD** (`.usda`/`.usd`/`.usdc`, mapping `DriveAPI`, `PhysxJointAPI`, `PhysicsMaterialAPI`, and deg→rad limits), **Newton / NVIDIA Warp** (`newton.Model`, `ModelBuilder`, `warp.sim.Model`, or JSON), **MuJoCo-Warp / MJX**, **Brax**, **PyBullet URDF**, and **Gazebo SDF** directly into Chrono with zero hard dependency on Omniverse/Warp/Brax (`from_physx_usd`, `from_newton`, `convert_from`, or `chrono-convert robot.usda --out robot_chrono.xml --gen-script train.py`). Includes built-in hardware presets (Unitree, Dynamixel, ODrive, MIT QDD) and real-world bench CSV Sys-ID (`chrono-studio --fit-motor-data bench.csv`).
 - **Machine-Checked Lean 4 Formal Proofs ([`proofs/lean4/`](proofs/lean4/)):** **35 headline physics & solver theorems (`129` total verified theorems, `0 sorry`, `0 admit`, zero external dependencies)** (CI-gated via `lake build`) verifying `condim=3/6` friction cones, Stribeck bounds, 3D rotational couple passivity & discrete contractivity, Hunt–Crossley non-adhesion, Delassus QP strict positive-definiteness, ISA ground-level atmosphere & drag passivity, motor torque/back-EMF/backlash bounds, `bv_decide` lossless 32-bit GPU contact packing, and **exact algebraic equivalence & race-freedom of level-synchronous concurrent-branch Delassus tree elimination (`TreeElimination.lean`)**.
 
 ---
@@ -99,7 +99,7 @@
 3. **4-Tier Level-Synchronous Register-Resident Delassus SPG Contact Solver:** Solves up to 32 simultaneous frictional contacts per environment inside GPU registers and warp/wave shuffles (`reg5_pack2` at 2 envs/warp & 80 regs, `reg10_blk32`, `reg10`, `reg21`, `reg32`) with `__match_any_sync` concurrent-branch tree elimination (formally proved in Lean 4), single-barrier register-shuffle cone projection, O(1) warm-start, fused impulse+Euler epilogue, and multi-stream tier DAG captured into CUDA/HIP Graphs — hitting **`14.29M` env-steps/s (`71.43M` substeps/s)** on a single L4 while maintaining `0.33 mm` MuJoCo 4.1.0 quadruped contact parity.
 4. **Occupancy-Aware Per-Silicon Auto-Tuner (`gpu_runtime.hpp`):** Queries SM/CU count, L2 cache size, and unified-memory flags at runtime to tune physics tiling, micro-batching, and Tensor Core precision across Blackwell (`B100/B200/B300`, `RTX PRO 6000`, `RTX 5090`), Hopper (`H100`), Ada (`RTX 4090`, `L4`), Ampere (`A100`), Turing (`T4`), AMD RDNA2/3/4 + CDNA, Apple M1–M5+, and CPU iGPUs.
 5. **Standalone Zero-Copy GPU PPO + DDP (`ChronoPPO` + `chrono.ddp`):** Drop-in `rsl_rl`-compatible `.pt` checkpoint schema, fused `cuBLASLt RELU_BIAS` / Dynamic Scaled FP8 (`fp8_l0bf16`) / 2-byte FP16 hidden pyramid, CUDA/HIP Graph capture (`CHRONO_USE_GRAPH=1`), and exact `float64` incremental Chan variance merging across distributed workers.
-6. **Chrono Studio (`chrono-studio`):** Zero-dependency local web GUI + CLI to inspect any MJCF robot, auto-translate `rsl_rl` / `mjlab` / Isaac Lab / Gym configs into hardware-tuned Chrono training scripts, convert checkpoints (`.pt ↔ ONNX / TorchScript`), and run live Sim2Sim parity checks against MuJoCo.
+6. **Chrono Studio (`chrono-studio`) & `chrono-convert`:** Zero-dependency local web GUI + CLI to inspect and convert PhysX USD / Newton / URDF / SDF / MJCF robots, auto-translate `rsl_rl` / `mjlab` / PhysX / Newton / Isaac Lab / Gym configs into hardware-tuned Chrono training scripts, convert checkpoints (`.pt ↔ ONNX / TorchScript`), and run live Sim2Sim parity checks against MuJoCo.
 
 ---
 
@@ -150,9 +150,10 @@ metrics = ppo.update(obs_b, act_b, lp_b, mean_b, std_b, val_b, rew_b, done_b, la
 ppo.save_checkpoint("model_100.pt", iteration=100)
 ```
 
-Launch **Chrono Studio** (local browser GUI for MJCF inspection, pipeline translation, ONNX export & Sim2Sim parity):
+Launch **Chrono Studio** or convert assets directly from PhysX USD / Newton / URDF / SDF via `chrono-convert`:
 
 ```bash
+chrono-convert unitree_go2.usda --from physx --out go2_chrono.xml --gen-script train_chrono.py --gpu l4
 chrono-studio --port 8765
 # or: python -m chrono.studio --inspect path/to/robot.xml
 ```

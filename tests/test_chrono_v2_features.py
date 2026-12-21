@@ -33,14 +33,23 @@ from chrono import (
     ACTUATOR_PRESETS,
     CONTACT_MATERIAL_PRESETS,
     ChronoDR,
+    ConversionReport,
     DRConfig,
     PhysicsConfig,
     RobotCharacterization,
     add_physics_mode_args,
     compute_isa_air_density,
+    convert_from,
+    convert_to_mjcf,
     fit_motor_characterization_from_csv,
+    from_brax,
+    from_mujoco_warp,
+    from_newton,
+    from_physx_usd,
     load_robot_model,
+    newton_to_mjcf_xml,
     physics_config_from_args,
+    physx_usd_to_mjcf_xml,
     sdf_to_mjcf_xml,
     urdf_to_mjcf_xml,
     usda_to_mjcf_xml,
@@ -178,10 +187,13 @@ def Xform "upper_arm" {
         p_sdf.write_text(sample_sdf, encoding="utf-8")
         p_usda.write_text(sample_usda, encoding="utf-8")
 
-        # Test XML conversion outputs
-        assert "<mujoco" in urdf_to_mjcf_xml(p_urdf)
-        assert "<mujoco" in sdf_to_mjcf_xml(p_sdf)
-        assert "<mujoco" in usda_to_mjcf_xml(p_usda)
+        # Test XML conversion outputs (all must emit explicit <compiler angle="radian"/>)
+        u_xml = urdf_to_mjcf_xml(p_urdf)
+        s_xml = sdf_to_mjcf_xml(p_sdf)
+        a_xml = usda_to_mjcf_xml(p_usda)
+        assert "<mujoco" in u_xml and 'angle="radian"' in u_xml
+        assert "<mujoco" in s_xml and 'angle="radian"' in s_xml
+        assert "<mujoco" in a_xml and 'angle="radian"' in a_xml
 
         # Synthetic real-world hardware bench test CSV with known motor law:
         # tau = 35*(q_des - q) - 1.4*qd - 0.25*tanh(qd/0.05)
@@ -228,6 +240,220 @@ def Xform "upper_arm" {
             print("[PASS] URDF/SDF/USDA -> ChronoModelData + bench CSV motor Sys-ID verified.")
         except ImportError:
             print("[PASS] URDF/SDF/USDA XML conversion + bench CSV motor Sys-ID verified (mujoco optional).")
+
+
+SAMPLE_PHYSX_USDA = """#usda 1.0
+def Xform "World" {
+    def Material "RubberMat" (prepend apiSchemas = ["PhysicsMaterialAPI"]) {
+        float physics:dynamicFriction = 0.80
+        float physics:staticFriction = 1.20
+        float physics:restitution = 0.10
+    }
+    def Xform "base" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]) {
+        float physics:mass = 6.0
+        float3 physics:diagonalInertia = (0.08, 0.10, 0.12)
+        double3 xformOp:translate = (0.0, 0.0, 0.45)
+        def Cube "base_col" {
+            double size = 0.24
+            float3 xformOp:scale = (1.2, 0.8, 0.5)
+        }
+    }
+    def Xform "thigh" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]) {
+        float physics:mass = 1.1
+        float3 physics:diagonalInertia = (0.01, 0.01, 0.004)
+        def Capsule "thigh_col" {
+            double radius = 0.03
+            double height = 0.20
+        }
+    }
+    def Xform "shin" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]) {
+        float physics:mass = 0.6
+        float3 physics:diagonalInertia = (0.005, 0.005, 0.002)
+        def Sphere "foot_col" {
+            double radius = 0.035
+            double3 xformOp:translate = (0.0, 0.0, -0.18)
+        }
+    }
+    def PhysicsRevoluteJoint "hip_j" (prepend apiSchemas = ["DriveAPI:angular", "PhysxJointAPI"]) {
+        rel physics:body0 = </World/base>
+        rel physics:body1 = </World/thigh>
+        token physics:axis = "Y"
+        point3f physics:localPos0 = (0.15, 0.0, -0.05)
+        point3f physics:localPos1 = (0.0, 0.0, 0.0)
+        float physics:lowerLimit = -90.0
+        float physics:upperLimit = 90.0
+        float drive:angular:physics:stiffness = 65.0
+        float drive:angular:physics:damping = 2.2
+        float drive:angular:physics:maxForce = 55.0
+        float physxJoint:armature = 0.015
+        float physxJoint:jointFriction = 0.30
+        float physxJoint:maxJointVelocity = 1800.0
+    }
+    def PhysicsRevoluteJoint "knee_j" (prepend apiSchemas = ["DriveAPI:angular", "PhysxJointAPI"]) {
+        rel physics:body0 = </World/thigh>
+        rel physics:body1 = </World/shin>
+        token physics:axis = "Y"
+        point3f physics:localPos0 = (0.0, 0.0, -0.22)
+        point3f physics:localPos1 = (0.0, 0.0, 0.0)
+        float physics:lowerLimit = -120.0
+        float physics:upperLimit = -15.0
+        float drive:angular:physics:stiffness = 50.0
+        float drive:angular:physics:damping = 1.8
+        float drive:angular:physics:maxForce = 45.0
+        float physxJoint:armature = 0.012
+        float physxJoint:jointFriction = 0.20
+        float physxJoint:maxJointVelocity = 1440.0
+    }
+}
+"""
+
+
+def _sample_newton_dict() -> dict:
+    return {
+        "body_label": ["chassis", "upper_leg", "lower_leg"],
+        "body_mass": [5.0, 1.0, 0.5],
+        "body_inertia": [[0.06, 0.08, 0.10], [0.008, 0.008, 0.003], [0.004, 0.004, 0.002]],
+        "body_q": [[0.0, 0.0, 0.45, 0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.30, 0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.12, 0.0, 0.0, 0.0, 1.0]],
+        "joint_label": ["root_free", "hip", "knee"],
+        "joint_type": [4, 1, "revolute"],
+        "joint_parent": [-1, 0, 1],
+        "joint_child": [0, 1, 2],
+        "joint_axis": [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        "joint_X_p": [[0.0, 0.0, 0.45], [0.0, 0.0, -0.06], [0.0, 0.0, -0.20]],
+        "joint_limit_lower": [0.0, -1.4, -2.1],
+        "joint_limit_upper": [0.0, 1.4, -0.2],
+        "joint_target_ke": [0.0, 55.0, 42.0],
+        "joint_target_kd": [0.0, 1.8, 1.2],
+        "joint_effort_limit": [0.0, 48.0, 36.0],
+        "joint_armature": [0.0, 0.014, 0.010],
+        "shape_body": [0, 1, 2],
+        "shape_type": ["box", "capsule", "sphere"],
+        "shape_scale": [[0.18, 0.10, 0.06], [0.025, 0.10, 0.0], [0.03, 0.0, 0.0]],
+        "shape_transform": [[0.0, 0.0, 0.0], [0.0, 0.0, -0.10], [0.0, 0.0, -0.18]],
+        "shape_material_mu": [0.90, 0.90, 0.90],
+        "shape_material_restitution": [0.12, 0.12, 0.12],
+    }
+
+
+def test_physx_newton_and_multisim_importers() -> None:
+    import ast
+    import json
+    from chrono.convert_cli import main as convert_cli_main
+    from chrono.studio import generate_translated_pipeline
+
+    # 1. PhysX / Isaac Sim USD XML + PhysicsConfig mapping
+    xml_px, cfg_px, meta_px = physx_usd_to_mjcf_xml(SAMPLE_PHYSX_USDA)
+    assert 'angle="radian"' in xml_px
+    assert abs(cfg_px.contact.stribeck_ratio - 1.5) < 1e-4
+    assert cfg_px.motor.coulomb_fric is not None and abs(float(cfg_px.motor.coulomb_fric[0]) - 0.30) < 1e-4
+    assert cfg_px.motor.omega_max is not None and abs(float(cfg_px.motor.omega_max[0]) - math.radians(1800.0)) < 1e-3
+    assert "DriveAPI (kp/kv/maxForce)" in meta_px["mapped_features"]
+    assert "PhysxJointAPI" in meta_px["mapped_features"]
+    assert "PhysX deg->rad limits" in meta_px["mapped_features"]
+
+    # 2. Newton / Warp duck-typed object (mimics warp.array `.numpy()`)
+    class _FakeWarpArray:
+        def __init__(self, data):
+            self._a = np.asarray(data, dtype=np.float32)
+
+        def numpy(self):
+            return self._a
+
+    nd = _sample_newton_dict()
+
+    class _MockNewtonModel:
+        body_label = nd["body_label"]
+        body_mass = _FakeWarpArray(nd["body_mass"])
+        body_inertia = _FakeWarpArray(nd["body_inertia"])
+        body_q = _FakeWarpArray(nd["body_q"])
+        joint_label = nd["joint_label"]
+        joint_type = nd["joint_type"]
+        joint_parent = np.asarray(nd["joint_parent"], dtype=np.int32)
+        joint_child = np.asarray(nd["joint_child"], dtype=np.int32)
+        joint_axis = _FakeWarpArray(nd["joint_axis"])
+        joint_X_p = _FakeWarpArray(nd["joint_X_p"])
+        joint_limit_lower = _FakeWarpArray(nd["joint_limit_lower"])
+        joint_limit_upper = _FakeWarpArray(nd["joint_limit_upper"])
+        joint_target_ke = _FakeWarpArray(nd["joint_target_ke"])
+        joint_target_kd = _FakeWarpArray(nd["joint_target_kd"])
+        joint_effort_limit = _FakeWarpArray(nd["joint_effort_limit"])
+        joint_armature = _FakeWarpArray(nd["joint_armature"])
+        shape_body = np.asarray(nd["shape_body"], dtype=np.int32)
+        shape_type = nd["shape_type"]
+        shape_scale = _FakeWarpArray(nd["shape_scale"])
+        shape_transform = _FakeWarpArray(nd["shape_transform"])
+        shape_material_mu = _FakeWarpArray(nd["shape_material_mu"])
+        shape_material_restitution = _FakeWarpArray(nd["shape_material_restitution"])
+
+    xml_nw, cfg_nw, _ = newton_to_mjcf_xml(_MockNewtonModel(), model_name="newton_hopper")
+    assert 'angle="radian"' in xml_nw and 'model="newton_hopper"' in xml_nw
+    assert cfg_nw.mode == "accurate"
+
+    # 3. Studio pipeline translator for PhysX & Newton + chrono-convert CLI
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        p_usd = td_p / "hopper.usda"
+        p_njson = td_p / "hopper_newton.json"
+        p_out_usd = td_p / "hopper_usd_chrono.xml"
+        p_out_nw = td_p / "hopper_nw_chrono.xml"
+        p_script = td_p / "train_from_usd.py"
+        p_usd.write_text(SAMPLE_PHYSX_USDA, encoding="utf-8")
+        p_njson.write_text(json.dumps(nd), encoding="utf-8")
+
+        assert convert_cli_main([str(p_usd), "--from", "physx", "--out", str(p_out_usd), "--gen-script", str(p_script), "--gpu", "l4"]) == 0
+        assert p_out_usd.is_file() and p_script.is_file()
+        ast.parse(p_script.read_text(encoding="utf-8"))
+
+        assert convert_cli_main([str(p_njson), "--from", "newton", "--out", str(p_out_nw)]) == 0
+        assert p_out_nw.is_file()
+
+        tr_px = generate_translated_pipeline({"framework": "physx_isaac", "gpu": "rtx_pro_6000", "xml_path": str(p_usd)})
+        tr_nw = generate_translated_pipeline({"framework": "newton", "gpu": "nvidia_h100", "xml_path": str(p_njson)})
+        assert "from_physx_usd" in tr_px["script"] and "from_newton" in tr_nw["script"]
+        ast.parse(tr_px["script"])
+        ast.parse(tr_nw["script"])
+
+        # 4. Full MuJoCo extraction & universal convert_from verification (when mujoco installed)
+        try:
+            import mujoco
+
+            md_px, pcfg_px, rep_px = from_physx_usd(p_usd)
+            assert isinstance(rep_px, ConversionReport)
+            assert md_px.nb == 3 and md_px.nu == 2
+            assert abs(float(md_px.kp[0]) - 65.0) < 1e-3
+            assert abs(float(md_px.tau_lim[0]) - 55.0) < 1e-3
+            assert abs(float(md_px.jnt_lo[0]) - (-math.pi / 2.0)) < 1e-3
+            assert abs(float(md_px.jnt_hi[0]) - (math.pi / 2.0)) < 1e-3
+            assert abs(pcfg_px.contact.stribeck_ratio - 1.5) < 1e-4
+
+            md_nw, pcfg_nw, rep_nw = from_newton(_MockNewtonModel(), model_name="newton_hopper")
+            assert md_nw.nb == 3 and md_nw.nu == 2
+            assert abs(float(md_nw.kp[0]) - 55.0) < 1e-3
+            assert abs(float(md_nw.floor_mu) - 0.90) < 1e-3
+
+            # Universal convert_from auto-detect + RobotCharacterization override
+            rc = RobotCharacterization(
+                robot_name="custom_bot",
+                actuators=[ACTUATOR_PRESETS["unitree_go2_m8010"], ACTUATOR_PRESETS["unitree_go2_m8010"]],
+                default_contact=CONTACT_MATERIAL_PRESETS["rubber_on_granite"],
+            )
+            md_auto, pcfg_auto, rep_auto = convert_from(nd, characterization=rc)
+            assert md_auto.nb == 3 and abs(float(md_auto.kp[0]) - 25.0) < 1e-3
+            assert abs(float(md_auto.floor_mu) - 0.95) < 1e-3
+            assert "RobotCharacterization" in rep_auto.summary()
+
+            # MuJoCo-Warp & Brax duck-typed adapters
+            m_mj = mujoco.MjModel.from_xml_string(rep_px.mjcf_xml)
+
+            class _MockMjWrapper:
+                mj_model = m_mj
+
+            md_mjw, _, rep_mjw = from_mujoco_warp(_MockMjWrapper())
+            md_brx, _, rep_brx = from_brax(_MockMjWrapper())
+            assert md_mjw.nb == 3 and md_brx.nb == 3 and rep_mjw.source_format == "mujoco_warp" and rep_brx.source_format == "brax"
+            print("[PASS] PhysX USD, Newton/Warp, MuJoCo-Warp, Brax, convert_from, Studio & chrono-convert verified.")
+        except ImportError:
+            print("[PASS] PhysX USD & Newton XML/CLI/Studio converters verified (mujoco optional).")
 
 
 def test_lean4_proofs() -> None:
@@ -420,8 +646,27 @@ def test_gpu_light_vs_accurate_and_dr(backend: str = "auto") -> None:
         assert vz_heavy < vz_light - 0.5, f"Expected heavier DR gravity to fall faster: {vz_heavy:.3f} vs {vz_light:.3f}"
         assert vx_pos_w > 0.05 and vx_neg_w < -0.05, f"Expected per-env DR wind divergence: {vx_pos_w:.3f} vs {vx_neg_w:.3f}"
 
+        # 5. Live GPU stepping of robots imported directly from PhysX USD and Newton/Warp
+        md_px, pcfg_px, _ = from_physx_usd(SAMPLE_PHYSX_USDA)
+        md_nw, pcfg_nw, _ = from_newton(_sample_newton_dict(), model_name="newton_live")
+        for label, md_i, cfg_i in (("PhysX USD", md_px, pcfg_px), ("Newton/Warp", md_nw, pcfg_nw)):
+            sim_i = ChronoPhysics(md_i, B=16, backend=backend, physics_config=cfg_i)
+            try:
+                qi = np.zeros((16, md_i.nq), dtype=np.float32)
+                qi[:, 2] = 0.45
+                qi[:, 3] = 1.0
+                vi = np.zeros((16, md_i.nv), dtype=np.float32)
+                ui = np.zeros((16, md_i.nu), dtype=np.float32)
+                sim_i.set_state(qi, vi, ui)
+                sim_i.step(num_steps=15, decimation=5, pg_iters=16)
+                sti = sim_i.get_state()
+                assert np.all(np.isfinite(sti["qpos"])) and np.all(np.isfinite(sti["qvel"])), f"{label} produced non-finite state"
+                assert float(np.mean(sti["qpos"][:, 2])) > 0.05, f"{label} fell through floor: z={sti['qpos'][0, 2]}"
+            finally:
+                sim_i.close()
+
         print(
-            f"[PASS] Live GPU ({sim_a.backend_name} / {sim_a.device_name}) --light vs --accurate & ChronoDR verified "
+            f"[PASS] Live GPU ({sim_a.backend_name} / {sim_a.device_name}) --light vs --accurate, ChronoDR & PhysX/Newton imports verified "
             f"(vx_light={vx_l:.2f}, vx_acc={vx_a:.2f}, vx_hw={vx_hw:.2f}; spin_l={wz_l:.2f}, spin_a={wz_a:.2f}; "
             f"thermal_tau={af_th:.2f}Nm, backemf_tau={af_emf:.3f}Nm)."
         )
@@ -439,6 +684,7 @@ if __name__ == "__main__":
     test_physics_modes_and_atmosphere()
     test_domain_randomization()
     test_multiformat_importers_and_characterization()
+    test_physx_newton_and_multisim_importers()
     test_lean4_proofs()
     if cli_args.gpu:
         test_gpu_light_vs_accurate_and_dr(backend=cli_args.backend)

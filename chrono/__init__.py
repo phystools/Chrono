@@ -26,6 +26,17 @@ from .characterization import (
 from .ddp import chan_merge_normalizers, fedavg_state_dicts
 from .domain_randomization import ChronoDR, DRConfig, DRSample
 from .gym_env import BUILTIN_ROBOTS, ChronoVecEnv, make_env
+from .importers import (
+    ConversionReport,
+    convert_from,
+    convert_to_mjcf,
+    from_brax,
+    from_mujoco_warp,
+    from_newton,
+    from_physx_usd,
+    newton_to_mjcf_xml,
+    physx_usd_to_mjcf_xml,
+)
 from .model_extractor import ChronoModelData, extract_mujoco_model
 from .physics import ChronoPhysics
 from .physics_config import (
@@ -55,6 +66,7 @@ __all__ = [
     "ChronoVecEnv",
     "ContactConfig",
     "ContactMaterialPair",
+    "ConversionReport",
     "DRConfig",
     "DRSample",
     "GpuProfile",
@@ -65,14 +77,22 @@ __all__ = [
     "build_native",
     "chan_merge_normalizers",
     "compute_isa_air_density",
+    "convert_from",
+    "convert_to_mjcf",
     "detect_build_backend",
     "detect_gpu_profile",
     "extract_mujoco_model",
     "fedavg_state_dicts",
     "fit_motor_characterization_from_csv",
+    "from_brax",
+    "from_mujoco_warp",
+    "from_newton",
+    "from_physx_usd",
     "load_robot_model",
     "make_env",
+    "newton_to_mjcf_xml",
     "physics_config_from_args",
+    "physx_usd_to_mjcf_xml",
     "resolve_gpu_module",
     "sdf_to_mjcf_xml",
     "shared_lib_path",

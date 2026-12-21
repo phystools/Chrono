@@ -152,6 +152,10 @@ def test_cpu_only() -> None:
         assert info["nb"] == 13 and info["nq"] == 19 and info["nv"] == 18 and info["nu"] == 12, info
         tr = generate_translated_pipeline({"source_framework": "rsl_rl", "target_hardware": "nvidia_h100", "xml_path": str(xml_p)})
         assert "from chrono import ChronoPhysics, ChronoPPO, extract_mujoco_model" in tr["script"]
+        assert "train_chrono.py" in tr["bash_cmd"]
+        tr_px = generate_translated_pipeline({"framework": "physx_isaac", "gpu": "l4", "xml_path": "unitree_go2.usda"})
+        tr_nw = generate_translated_pipeline({"framework": "newton", "gpu": "l4", "xml_path": "scene.json"})
+        assert "from_physx_usd" in tr_px["script"] and "from_newton" in tr_nw["script"]
 
     # 4. Built-in starter robots, chrono-build backend detection & Colab notebook JSON + AST validity
     import ast, json

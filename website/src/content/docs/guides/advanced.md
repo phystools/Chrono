@@ -1,9 +1,9 @@
 ---
 title: "Advanced & Porting Guide"
-description: "Lossless compression layouts, per-silicon tuning matrix, and migration from MuJoCo, rsl_rl, mjlab, and Isaac Lab."
+description: "Lossless compression layouts, per-silicon tuning matrix, and migration from PhysX, Newton, MuJoCo-Warp, Brax, rsl_rl, and Isaac Lab."
 ---
 
-This guide is for robotics engineers, RL researchers, and GPU performance engineers porting existing **MuJoCo**, **`rsl_rl`**, **`mjlab` / `mujoco-warp`**, or **Isaac Lab** environments and training pipelines into **Chrono (`v2.0.0`)**.
+This guide is for robotics engineers, RL researchers, and GPU performance engineers porting existing **MuJoCo**, **NVIDIA PhysX / Isaac Sim / Isaac Lab**, **Newton / NVIDIA Warp**, **`rsl_rl`**, **`mjlab` / `mujoco-warp`**, **Brax**, or **PyBullet / Gazebo** environments and training pipelines into **Chrono (`v2.0.0`)**.
 
 ---
 
@@ -161,12 +161,46 @@ for it in range(2000):
 | `rsl_rl` `PPO` + `EmpiricalNormalization` | `ChronoPPO(..., obs_normalization=True)` |
 | `torch.cuda.CUDAGraph` manual capture | `CHRONO_USE_GRAPH=1` (captures both rollout + multi-epoch PPO!) |
 
-### 4.3 From Isaac Lab / Isaac Gym → Chrono
-1. **Export robot asset to MJCF** (or use existing MuJoCo `.xml` — verify joint order matches your observation/action vectors!).
-2. **Map PD actuator gains:** Isaac's `stiffness` → MJCF `kp`, `damping` → MJCF `kv`, `effort_limit` → `forcerange`.
-3. **Use Chrono Studio's Pipeline Translator** (`chrono-studio`) to auto-generate a ready-to-run script from your Isaac Lab / `rsl_rl` config YAML, and to remap checkpoints if your layer key prefixes differ (`actor.0.weight` → `mlp.0.weight`).
+### 4.3 From NVIDIA PhysX / Isaac Sim / Isaac Lab USD → Chrono
+Chrono provides a native zero-dependency PhysX USD importer (`from_physx_usd` / `chrono-convert`) that parses OpenUSD PhysicsSchema directly — translating `PhysicsRigidBodyAPI`, `PhysicsMassAPI`, `PhysicsRevoluteJoint`/`PhysicsFixedJoint`, **PhysX degrees → Chrono radians** joint limits, `DriveAPI` (`stiffness` → `kp`, `damping` → `kv`, `maxForce` → `forcerange`), `PhysxJointAPI` (`armature`, `jointFriction` → `coulomb_fric`, `maxJointVelocity` → `omega_max`), and `PhysicsMaterialAPI` (`staticFriction`/`dynamicFriction` → Stribeck ratio, `restitution` → Hunt–Crossley damping) into a matched `--accurate` `PhysicsConfig`:
 
-### 4.4 Maximum Performance: 100%-VRAM-Resident Fused Env Kernels
+```python
+from chrono import ChronoPhysics, from_physx_usd
+
+md, pcfg, report = from_physx_usd("unitree_go2.usda")  # binary .usd/.usdc supported via optional `usd-core`
+print(report.summary())
+sim = ChronoPhysics(md, B=8192, backend="auto", physics_config=pcfg)
+```
+
+Or convert from the terminal and generate a GPU-tuned training script in one command:
+```bash
+chrono-convert unitree_go2.usda --from physx --out go2_chrono.xml --gen-script train_chrono.py --gpu l4
+```
+
+### 4.4 From Newton / NVIDIA Warp (`newton.Model`, `ModelBuilder`, `warp.sim`) → Chrono
+Drop an in-memory `newton.Model`, `newton.ModelBuilder`, `warp.sim.Model`, or JSON scene export straight into Chrono (Warp/Torch tensors are converted automatically with zero hard dependency on `warp`/`newton`):
+
+```python
+from chrono import ChronoPhysics, from_newton
+
+# Works on live `newton.ModelBuilder`, `newton.Model`, `warp.sim.Model`, or JSON export
+md, pcfg, report = from_newton(builder)
+print(report.summary())
+sim = ChronoPhysics(md, B=8192, backend="auto", physics_config=pcfg)
+```
+
+### 4.5 Universal 1-Line Multi-Simulator Matrix (`convert_from`)
+
+| Source Simulator | Input Format / Object | Python 1-Liner | CLI Command |
+|---|---|---|---|
+| **NVIDIA PhysX / Isaac Sim / Isaac Lab** | `.usda`, `.usd`/`.usdc` (`pxr`) | `from_physx_usd("robot.usda")` | `chrono-convert robot.usda --from physx` |
+| **Newton / NVIDIA Warp** | `newton.Model`, `ModelBuilder`, `warp.sim.Model`, `.json` | `from_newton(builder)` | `chrono-convert scene.json --from newton` |
+| **MuJoCo-Warp / MJX** | `mujoco.MjModel`, `mjw.Model` | `from_mujoco_warp(mjw_model)` | `chrono-studio --inspect robot.xml` |
+| **Brax** | `brax.System` or MJCF XML | `from_brax(sys)` | `chrono-convert brax_bot.xml --from mjcf` |
+| **PyBullet / ROS** | `.urdf` | `convert_from("robot.urdf")` | `chrono-convert robot.urdf --from urdf` |
+| **Gazebo** | `.sdf` | `convert_from("robot.sdf")` | `chrono-convert robot.sdf --from sdf` |
+
+### 4.6 Maximum Performance: 100%-VRAM-Resident Fused Env Kernels
 For the absolute hardware ceiling (zero Python loop between physics steps), keep your observation/reward buffers on GPU (zero-copy PyTorch CUDA/HIP tensors passed via `.data_ptr()` to `ChronoPPO.act()` and `ChronoPPO.update()`) or fuse your task's `prestep`, `poststep_rew`, `reset_envs`, and `build_obs` directly as custom CUDA/HIP/Metal kernels alongside `gpu_physics.gpu`.
 
 ---

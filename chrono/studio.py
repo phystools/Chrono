@@ -248,7 +248,7 @@ def _collect_geom_defaults(root: ET.Element) -> dict[str, dict[str, str]]:
 
 
 def inspect_mjcf(xml_path: str | Path | None = None, xml_text: str | None = None) -> dict[str, Any]:
-    """Analyze a MuJoCo MJCF file for Chrono v1.0 compatibility, compression & VRAM estimates."""
+    """Analyze a MuJoCo MJCF file for Chrono v2.0 compatibility, compression & VRAM estimates."""
     src_label = str(xml_path) if xml_path else "<inline XML>"
     base_dir: Path | None = None
     seen_files: set[Path] = set()
@@ -427,7 +427,7 @@ def inspect_mjcf(xml_path: str | Path | None = None, xml_text: str | None = None
 
 
 # ---------------------------------------------------------------------------
-# 2. Pipeline Translator (rsl_rl / mjlab / Isaac Lab / Gym -> Chrono v1.0)
+# 2. Pipeline Translator (PhysX / Newton / rsl_rl / mjlab / Isaac Lab / Gym -> Chrono v2.0)
 # ---------------------------------------------------------------------------
 def parse_simple_yaml_hints(yaml_text: str) -> dict[str, Any]:
     """Extract common RL/env hyperparams from pasted YAML/Python configs without requiring PyYAML."""
@@ -461,9 +461,9 @@ def parse_simple_yaml_hints(yaml_text: str) -> dict[str, Any]:
 
 
 def generate_translated_pipeline(req: dict[str, Any]) -> dict[str, Any]:
-    """Generate hardware-tuned Chrono v1.0 training script & env vars from user pipeline spec."""
-    fw = str(req.get("framework", "rsl_rl"))
-    gpu_key = str(req.get("gpu", "rtx_pro_6000"))
+    """Generate hardware-tuned Chrono v2.0 training script & env vars from user pipeline spec."""
+    fw = str(req.get("framework") or req.get("source_framework") or "rsl_rl")
+    gpu_key = str(req.get("gpu") or req.get("target_hardware") or "rtx_pro_6000")
     preset = GPU_PRESETS.get(gpu_key, GPU_PRESETS["rtx_pro_6000"])
 
     hints = parse_simple_yaml_hints(str(req.get("config_text", "")))
@@ -500,8 +500,8 @@ def generate_translated_pipeline(req: dict[str, Any]) -> dict[str, Any]:
         "CHRONO_PPO_MICRO_MB": str(preset["micro_mb"]),
     }
 
-    bash_cmd = " ".join(f"{k}={v}" for k, v in env_vars.items()) + " python train_hypersim.py"
-    ps_cmd = "; ".join(f"$env:{k}='{v}'" for k, v in env_vars.items()) + "; python train_hypersim.py"
+    bash_cmd = " ".join(f"{k}={v}" for k, v in env_vars.items()) + " python train_chrono.py"
+    ps_cmd = "; ".join(f"$env:{k}='{v}'" for k, v in env_vars.items()) + "; python train_chrono.py"
 
     checklist_map = {
         "rsl_rl": [
@@ -514,9 +514,19 @@ def generate_translated_pipeline(req: dict[str, Any]) -> dict[str, Any]:
             "Replaced inner `decimation` loop of `mjw.step` with single C++ `sim.step(1, decimation=decim, pg_iters=16)`.",
             "Hardware L2 cache tiling and branch-slot compression are enabled automatically.",
         ],
+        "physx_isaac": [
+            "Native zero-dependency PhysX USD importer (`from_physx_usd` / `chrono-convert`) translates `DriveAPI`, `PhysxJointAPI`, `PhysicsMaterialAPI`, and deg->rad limits.",
+            "Stribeck static/dynamic friction ratio and Hunt-Crossley restitution map automatically into Chrono `--accurate` `PhysicsConfig`.",
+            "Use Chrono Studio Tab 3 (Checkpoint Converter) if importing an existing Isaac Lab `.pt` policy.",
+        ],
+        "newton": [
+            "Native Newton/Warp importer (`from_newton` / `chrono-convert`) ingests `newton.Model`, `newton.ModelBuilder`, `warp.sim.Model`, or JSON exports directly.",
+            "Body masses, diagonal inertias, joint axes/limits/drives, and primitive collision shapes convert automatically with zero Warp runtime lock-in.",
+            "Pass the returned `pcfg` to `ChronoPhysics(..., physics_config=pcfg)` for matched material restitution and friction.",
+        ],
         "isaac_lab": [
-            "Verify MJCF joint order matches your Isaac Lab observation/action joint order!",
-            "Mapped Isaac PD gains (`stiffness` -> `kp`, `damping` -> `kv`, `effort_limit` -> `forcerange`).",
+            "Import your USD directly with `from_physx_usd('robot.usda')` or `chrono-convert robot.usda --from physx`.",
+            "Mapped Isaac PD gains (`stiffness` -> `kp`, `damping` -> `kv`, `effort_limit` -> `forcerange`) and PhysX deg->rad limits.",
             "Use Chrono Studio Tab 3 (Checkpoint Converter) if importing an Isaac Lab `.pt` policy.",
         ],
         "gym": [
@@ -526,8 +536,35 @@ def generate_translated_pipeline(req: dict[str, Any]) -> dict[str, Any]:
         ],
     }
 
+    if fw == "physx_isaac" and xml_path.lower().endswith((".usd", ".usda", ".usdc")):
+        import_line = "from chrono import ChronoPhysics, ChronoPPO, extract_mujoco_model, from_physx_usd"
+        load_block = (
+            f'    asset_path = Path(r"{xml_path}")\n'
+            f"    hs_model, pcfg, conv_report = from_physx_usd(asset_path)\n"
+            f"    print(conv_report.summary())\n"
+            f"    mj_model = mujoco.MjModel.from_xml_string(conv_report.mjcf_xml)"
+        )
+        sim_ctor = f'    sim = ChronoPhysics(hs_model, B=B, backend="{preset["backend"]}", physics_config=pcfg)'
+    elif fw == "newton" and xml_path.lower().endswith(".json"):
+        import_line = "from chrono import ChronoPhysics, ChronoPPO, extract_mujoco_model, from_newton"
+        load_block = (
+            f'    asset_path = Path(r"{xml_path}")\n'
+            f"    hs_model, pcfg, conv_report = from_newton(asset_path)\n"
+            f"    print(conv_report.summary())\n"
+            f"    mj_model = mujoco.MjModel.from_xml_string(conv_report.mjcf_xml)"
+        )
+        sim_ctor = f'    sim = ChronoPhysics(hs_model, B=B, backend="{preset["backend"]}", physics_config=pcfg)'
+    else:
+        import_line = "from chrono import ChronoPhysics, ChronoPPO, extract_mujoco_model"
+        load_block = (
+            f'    xml_path = Path(r"{xml_path}")\n'
+            f"    mj_model = mujoco.MjModel.from_xml_path(str(xml_path))\n"
+            f"    hs_model = extract_mujoco_model(mj_model)"
+        )
+        sim_ctor = f'    sim = ChronoPhysics(hs_model, B=B, backend="{preset["backend"]}")'
+
     script = f'''#!/usr/bin/env python3
-"""Auto-generated Chrono v1.0 Training Pipeline
+"""Auto-generated Chrono v2.0 Training Pipeline
 Source Framework : {fw}
 Target Silicon   : {preset["label"]}
 Notes            : {preset["notes"]}
@@ -549,7 +586,7 @@ os.environ.setdefault("CHRONO_IGPU_MODE", "{env_vars["CHRONO_IGPU_MODE"]}")
 os.environ.setdefault("CHRONO_PHYS_TILE", "{env_vars["CHRONO_PHYS_TILE"]}")
 os.environ.setdefault("CHRONO_PPO_MICRO_MB", "{env_vars["CHRONO_PPO_MICRO_MB"]}")
 
-from chrono import ChronoPhysics, ChronoPPO, extract_mujoco_model
+{import_line}
 
 
 def compute_obs_reward_done(state: dict[str, np.ndarray], q0: np.ndarray, prev_act: np.ndarray, obs_dim: int, critic_dim: int):
@@ -575,9 +612,7 @@ def compute_obs_reward_done(state: dict[str, np.ndarray], q0: np.ndarray, prev_a
 
 
 def main() -> None:
-    xml_path = Path(r"{xml_path}")
-    mj_model = mujoco.MjModel.from_xml_path(str(xml_path))
-    hs_model = extract_mujoco_model(mj_model)
+{load_block}
 
     B = {num_envs}
     T = {steps_per_env}
@@ -586,7 +621,7 @@ def main() -> None:
     CRITIC_DIM = {critic_dim}
     ACT_DIM = min({act_dim}, max(hs_model.nu, 1))
 
-    sim = ChronoPhysics(hs_model, B=B, backend="{preset["backend"]}")
+{sim_ctor}
     ppo = ChronoPPO(
         obs_dim=OBS_DIM,
         critic_dim=CRITIC_DIM,
@@ -696,7 +731,7 @@ def inspect_checkpoint(ckpt_path: str | Path) -> dict[str, Any]:
     actor_sd = None
     critic_sd = None
     if "actor_state_dict" in raw:
-        fmt = "hypersim_rsl_rl_v5"
+        fmt = "chrono_rsl_rl_v5"
         actor_sd = raw["actor_state_dict"]
         critic_sd = raw.get("critic_state_dict", {})
     elif "model_state_dict" in raw:
@@ -1033,10 +1068,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <body>
 <header>
   <div class="brand">
-    <div class="logo">HS</div>
+    <div class="logo">CH</div>
     <div>
-      <h1>Project Chrono Studio <span style="color:var(--accent2)">v6.0</span></h1>
-      <div class="sub">Zero-Memcpy GPU Physics + PPO &bull; Pipeline Translator &bull; Sim2Sim Transfer Workbench (MIT)</div>
+      <h1>Chrono Studio <span style="color:var(--accent2)">v2.0</span></h1>
+      <div class="sub">Zero-Memcpy GPU Physics + PPO &bull; Multi-Sim Converter &bull; Sim2Sim Transfer Workbench (MITNC-1.0)</div>
     </div>
   </div>
   <div class="pill" id="sysPill">CUDA &bull; ROCm &bull; Metal &bull; CPU iGPU Turbo Ready</div>
@@ -1064,7 +1099,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
       </div>
       <div class="card" id="mjOutCard">
-        <h2>Compatibility &amp; v6.0 Compression Report</h2>
+        <h2>Compatibility &amp; v2.0 Compression Report</h2>
         <div id="mjOut" style="color:var(--muted)">Click <b>Analyze MJCF</b> to inspect bodies, joints, branch-slot compression ratio, and L2 cache residency across all GPUs.</div>
       </div>
     </div>
@@ -1074,11 +1109,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <section id="tab2" class="view">
     <div class="grid2">
       <div class="card">
-        <h2>Translate Training Pipeline &rarr; Chrono v1.0</h2>
+        <h2>Translate Training Pipeline &rarr; Chrono v2.0</h2>
         <div class="row">
           <div>
-            <label>Source Framework</label>
+            <label>Source Framework / Simulator</label>
             <select id="trFw">
+              <option value="physx_isaac">NVIDIA PhysX / Isaac Sim / Isaac Lab (USD)</option>
+              <option value="newton">Newton / NVIDIA Warp (Model / ModelBuilder)</option>
               <option value="rsl_rl">rsl_rl (OnPolicyRunner)</option>
               <option value="mjlab">mjlab / mujoco-warp</option>
               <option value="isaac_lab">Isaac Lab / Isaac Gym</option>
@@ -1122,7 +1159,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <textarea id="trCfg" placeholder="learning_rate: 3e-4&#10;num_learning_epochs: 5&#10;num_mini_batches: 4&#10;desired_kl: 0.01"></textarea>
         <div style="display:flex; gap:8px; flex-wrap:wrap">
           <button class="btn" onclick="runTranslate()">Generate Chrono Pipeline</button>
-          <button class="btn sec" onclick="downloadScript()">Download train_hypersim.py</button>
+          <button class="btn sec" onclick="downloadScript()">Download train_chrono.py</button>
         </div>
       </div>
 
@@ -1308,7 +1345,7 @@ function downloadScript() {
   const blob = new Blob([lastScript], { type: 'text/x-python' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'train_hypersim.py';
+  a.download = 'train_chrono.py';
   a.click();
 }
 
@@ -1404,9 +1441,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Chrono Studio v2.0 (GUI & CLI)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--inspect", type=str, default="", help="CLI: inspect MJCF/URDF/SDF/USDA robot file and print JSON report")
+    ap.add_argument("--inspect", type=str, default="", help="CLI: inspect MJCF/PhysX USD/Newton JSON/URDF/SDF robot file and print JSON report")
     ap.add_argument("--translate", action="store_true", help="CLI: generate translated Chrono pipeline")
-    ap.add_argument("--framework", type=str, default="rsl_rl", choices=["rsl_rl", "mjlab", "isaac_lab", "gym"])
+    ap.add_argument("--framework", type=str, default="rsl_rl", choices=["rsl_rl", "mjlab", "physx_isaac", "newton", "isaac_lab", "gym"])
     ap.add_argument("--gpu", type=str, default="rtx_pro_6000", choices=list(GPU_PRESETS.keys()))
     ap.add_argument("--xml", type=str, default="path/to/your_robot.xml")
     ap.add_argument("--out", type=str, default="")
@@ -1430,21 +1467,19 @@ def main() -> None:
         return
     if args.inspect:
         insp_path = Path(args.inspect)
-        if insp_path.suffix.lower() in (".urdf", ".sdf", ".usda", ".usd"):
+        if insp_path.suffix.lower() in (".urdf", ".sdf", ".usda", ".usd", ".usdc", ".json"):
             import tempfile
-            from chrono.characterization import sdf_to_mjcf_xml, urdf_to_mjcf_xml, usda_to_mjcf_xml
+            from chrono.importers import convert_to_mjcf
             ext = insp_path.suffix.lower()
-            xml_txt = (
-                urdf_to_mjcf_xml(insp_path)
-                if ext == ".urdf"
-                else (sdf_to_mjcf_xml(insp_path) if ext == ".sdf" else usda_to_mjcf_xml(insp_path))
-            )
+            xml_txt, conv_cfg, conv_meta = convert_to_mjcf(insp_path)
             with tempfile.TemporaryDirectory() as td:
                 tmp_xml = Path(td) / f"{insp_path.stem}.xml"
                 tmp_xml.write_text(xml_txt, encoding="utf-8")
                 rep = inspect_mjcf(str(tmp_xml))
                 rep["source_format"] = ext.lstrip(".")
-                rep["physics_mode"] = pcfg.mode
+                rep["mapped_features"] = conv_meta["mapped_features"]
+                rep["conversion_warnings"] = conv_meta["warnings"]
+                rep["physics_mode"] = conv_cfg.mode if pcfg.mode == "light" else pcfg.mode
                 print(json.dumps(rep, indent=2))
                 return
         rep = inspect_mjcf(args.inspect)
