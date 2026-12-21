@@ -72,6 +72,8 @@ export default defineConfig({
             { label: 'Advanced & Porting Guide', link: '/guides/advanced/' },
             { label: 'Accurate Physics, DR & Proofs', link: '/guides/v2-physics-and-verification/' },
             { label: 'V3 Soft Bodies & Cloth', link: '/guides/v3-soft-body-and-cloth/' },
+            { label: 'V4 Render2Sim2Real & VLA', link: '/guides/v4-render2sim2real/' },
+            { label: 'Architecture Audit & 9-Silicon Roadmap', link: '/guides/architecture-audit/' },
             { label: 'Chrono Studio (GUI & CLI)', link: '/guides/studio/' },
           ],
         },

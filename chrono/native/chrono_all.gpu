@@ -5,8 +5,10 @@
 //   2. `chrono_rng_utils.gpu` — On-GPU Box-Muller Gaussian RNG & Coalesced Chunk-32 Permutation
 //   3. `ppo_kernels.gpu`      — Direct 2-Byte FP16/BF16, Dynamic Scaled FP8, Fused PreNorm+ObsNorm, Multi-Tensor AdamW
 //   4. `gpu_soft_cloth.gpu`   — Chrono V3 Matrix-Free Batched Stable Neo-Hookean Soft Bodies & Cloth XPBD
+//   5. `gpu_render.gpu`       — Chrono V4 Headless Batched GPU Render2Sim2Real Raycaster & Sensor Post-FX
 
 #include "gpu_physics.gpu"
 #include "chrono_rng_utils.gpu"
 #include "ppo_kernels.gpu"
 #include "gpu_soft_cloth.gpu"
+#include "gpu_render.gpu"

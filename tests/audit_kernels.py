@@ -2,7 +2,7 @@
 """Static Cross-Backend Kernel ABI, Line-Ending, Metal-Safety & Hygiene Auditor.
 
 Runs on CPU-only CI (Linux/macOS/Windows) in <1s with zero GPU requirement:
-  1. Verifies exact CUDA/ROCm <-> Apple Metal kernel symbol parity (72/72).
+  1. Verifies exact CUDA/ROCm <-> Apple Metal kernel symbol parity (85/85).
   2. Verifies every Metal kernel has a registered ABI signature in `metal_backend.mm`.
   3. Verifies zero C++ lambdas and zero `double` types in `.metal` sources.
   4. Verifies pure LF (`\\n`) line endings across all native/shell sources.
@@ -22,7 +22,7 @@ METAL_DIR = NATIVE_DIR / "metal"
 
 def extract_gpu_kernels() -> set[str]:
     names: set[str] = set()
-    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu"):
+    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu", "gpu_render.gpu"):
         txt = (NATIVE_DIR / fname).read_text(encoding="utf-8")
         for m in re.finditer(r"GPU_GLOBAL(?:\s+[A-Z0-9_]+(?:\([^)]*\))?)?\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
             names.add(m.group(1))
@@ -31,7 +31,7 @@ def extract_gpu_kernels() -> set[str]:
 
 def extract_metal_kernels() -> set[str]:
     names: set[str] = set()
-    for fname in ("gpu_physics.metal", "chrono_rng_utils.metal", "ppo_kernels.metal", "gpu_soft_cloth.metal"):
+    for fname in ("gpu_physics.metal", "chrono_rng_utils.metal", "ppo_kernels.metal", "gpu_soft_cloth.metal", "gpu_render.metal"):
         txt = (METAL_DIR / fname).read_text(encoding="utf-8")
         for m in re.finditer(r"\bkernel\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
             names.add(m.group(1))
@@ -54,8 +54,8 @@ def main() -> int:
     print(f"[AUDIT] Metal kernels     : {len(mtl_k)}")
     print(f"[AUDIT] Metal ABI specs   : {len(abi_k)}")
 
-    if len(gpu_k) < 70:
-        errors.append(f"Expected >= 70 generic kernels, found {len(gpu_k)}")
+    if len(gpu_k) < 85:
+        errors.append(f"Expected >= 85 generic kernels, found {len(gpu_k)}")
     if gpu_k != mtl_k:
         missing_mtl = sorted(gpu_k - mtl_k)
         extra_mtl = sorted(mtl_k - gpu_k)

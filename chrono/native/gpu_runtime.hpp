@@ -107,7 +107,7 @@ inline GpuArchTuning query_arch_tuning(const GpuDeviceProfile& p, size_t l2_byte
     GpuArchTuning t{};
     t.l2_cache_bytes = l2_bytes;
     const uint32_t mp = (p.num_multiprocessors > 0) ? static_cast<uint32_t>(p.num_multiprocessors) : 16u;
-    const bool force_igpu = hs_env_flag_on("HYPERSIM_IGPU_MODE");
+    const bool force_igpu = hs_env_flag_on("CHRONO_IGPU_MODE");
     const bool is_cuda  = (std::strcmp(p.backend, "cuda") == 0);
     const bool is_metal = (std::strcmp(p.backend, "metal") == 0);
     const bool is_rocm  = !is_cuda && !is_metal;

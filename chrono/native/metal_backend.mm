@@ -169,6 +169,10 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"chrono_cloth_stretch_color_f32", "PPPPPPPUUUUUUU"},
         {"chrono_cloth_bend_color_f32",    "PPPPPPUUUUUU"},
         {"chrono_cloth_self_contact_f32",  "PPPPPPUUUU"},
+        // Chrono V4 Headless Batched GPU Render2Sim2Real (3)
+        {"chrono_render_rigid_f32",        "PPPPPPUUUUU"},
+        {"chrono_render_mesh_f32",         "PPPPPPPPUUUUUU"},
+        {"chrono_render_post_f32",         "PPPPUUUUU"},
     };
     auto it = kSpecs.find(name);
     return (it != kSpecs.end()) ? it->second : nullptr;
@@ -257,7 +261,10 @@ int query_apple_gpu_core_count() {
 }
 
 bool is_physics_or_env_kernel(const std::string& name) {
-    return name.rfind("hypersim_", 0) == 0;
+    return name.rfind("hypersim_", 0) == 0
+        || name.rfind("chrono_soft_", 0) == 0
+        || name.rfind("chrono_cloth_", 0) == 0
+        || name.rfind("chrono_render_", 0) == 0;
 }
 
 bool is_multiple_of_32_kernel(const std::string& name) {

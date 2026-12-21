@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "hypersim_metal_common.h"
+#include "chrono_metal_common.h"
 
 // Compile-time PSO specialization via MTLFunctionConstantValues:
 // When kMetalAllowBf16 == false (universal FP16 / MPS mode), Metal AGX compiler completely
