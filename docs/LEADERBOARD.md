@@ -8,16 +8,39 @@ Run Chrono's reproducible physics benchmark on **your own GPU** (NVIDIA CUDA, AM
 
 | Rank | GPU Silicon | Backend | Batch `B` | `--light` (`env-steps/s`) | `--accurate` (`env-steps/s`) | Substeps/s (`--light`) | `--accurate` Retention | Notes |
 |---:|---|---|---:|---:|---:|---:|---:|---|
-| 1 | **NVIDIA L4** (72W, Ada) | CUDA (`sm_89`) | `16,384` | **`14,285,304`** | **`13,447,627`** | **`71.43M / s`** | **`94.1%`** | `v2.0.0`, CUDA Graph ON, `0B` spill |
-| 2 | **NVIDIA L4** (72W, Ada) | CUDA (`sm_89`) | `8,192` | **`13,793,941`** | **`12,747,380`** | **`68.97M / s`** | **`92.4%`** | `v2.0.0`, CUDA Graph ON |
-| 3 | **AMD Radeon RX 6800S** (80W, Laptop) | ROCm (`gfx1032`) | `4,096` | **`3,646,854`** | **`3,480,825`** | **`18.23M / s`** | **`95.4%`** | `0` VGPR/SGPR spills, `--accurate + DR`: `3.32M` |
-| 4 | **NVIDIA Tesla T4** (70W, Turing) | CUDA (`sm_75`) | `8,192` | **`2,599,342`** | **`2,490,126`** | **`13.00M / s`** | **`95.8%`** | Free Colab T4 tier (`--accurate + DR`: `2.25M`) |
+| 1 | **NVIDIA RTX PRO 6000 Blackwell Server Edition** (96 GB, 600W) | CUDA (`sm_120`) | `32,768` | **`46,481,150`** | **`43,464,179`** | **`232.41M / s`** | **`93.5%`** | `v2.0.0`, CUDA Graph ON, `quad13_nc4_reg5` (`4` contacts, `13` geoms); peak `47,407,428` (`237.04M / s` sub., `44,257,940` acc. / `93.4%`) on `17`-geom variant (`quad13_nc8_reg10`, `4` active contacts) |
+| 2 | **NVIDIA RTX PRO 6000 Blackwell Server Edition** (96 GB, 600W) | CUDA (`sm_120`) | `8,192` | **`19,765,415`** | **`18,495,051`** | **`98.83M / s`** | **`93.6%`** | `v2.0.0`, CUDA Graph ON, `quad13_nc4_reg5` (`4` contacts, `13` geoms) |
+| 3 | **NVIDIA L4** (72W, Ada) | CUDA (`sm_89`) | `16,384` | **`14,285,304`** | **`13,447,627`** | **`71.43M / s`** | **`94.1%`** | `v2.0.0`, CUDA Graph ON, `0B` spill |
+| 4 | **NVIDIA L4** (72W, Ada) | CUDA (`sm_89`) | `8,192` | **`13,793,941`** | **`12,747,380`** | **`68.97M / s`** | **`92.4%`** | `v2.0.0`, CUDA Graph ON |
+| 5 | **AMD Radeon RX 6800S** (80W, Laptop) | ROCm (`gfx1032`) | `4,096` | **`3,646,854`** | **`3,480,825`** | **`18.23M / s`** | **`95.4%`** | `0` VGPR/SGPR spills, `--accurate + DR`: `3.32M` |
+| 6 | **NVIDIA Tesla T4** (70W, Turing) | CUDA (`sm_75`) | `8,192` | **`2,599,342`** | **`2,490,126`** | **`13.00M / s`** | **`95.8%`** | Free Colab T4 tier (`--accurate + DR`: `2.25M`) |
 
-*Want to see **RTX 5090 / 4090 / 3090**, **H100 / B200**, **Apple M3 / M4 Max**, **AMD RX 7900 XTX / 9070 XT**, or **Ryzen 780M / 890M iGPU** here? Follow the 3 commands below and submit a PR!*
+*Want to see **RTX 5090 / 4090 / 3090**, **H100 / B200**, **Apple M1–M4 Max/Ultra**, **AMD RX 7900 XTX / 9070 XT**, or **Ryzen 780M / 890M iGPUs** here? Follow the 3 commands below and submit a 1-line PR!*
 
 ---
 
-## 2. Verified 78-Body Humanoid & End-to-End RL Entries
+## 2. Many-Contact Tier Scaling (`NVIDIA RTX PRO 6000 Blackwell`, `B=32,768`)
+
+Verified across all four Delassus SPG register tiers (`reg5`, `reg10`, `reg21`, `reg32`) plus the `HS_MAX_CON=32` contact-eviction overflow cap on **NVIDIA RTX PRO 6000 Blackwell Server Edition** (`96 GB`, `sm_120`, `600W`, `decimation=5`, `pg_iters=16`, CUDA Graph ON, `100%` finite):
+
+| Active Contacts | SPG Tier | Benchmark Case (`NB` / `DoF` / Geoms) | `--light` (`env-steps/s`) | `--accurate` (`env-steps/s`) | Substeps/s (`--light`) | `--accurate` Retention | Max Pen. (`--light`) |
+|---:|---|---|---:|---:|---:|---:|---:|
+| `4` | `reg5` | `quad13_nc4_reg5` (`13` / `18` / `13`) | **`46,481,150`** (`46.48M`) | **`43,464,179`** (`43.46M`) | **`232.41M / s`** | **`93.5%`** | `0.675 mm` |
+| `8` | `reg10` | `quad13_nc44_ovflw` (`13` / `18` / `53`) | **`23,600,645`** (`23.60M`) | **`22,048,813`** (`22.05M`) | **`118.00M / s`** | **`93.4%`** | `0.329 mm` |
+| `16` | `reg21` | `art25b_nc16_reg21` (`17` / `22` / `33`) | **`13,401,930`** (`13.40M`) | **`12,441,447`** (`12.44M`) | **`67.01M / s`** | **`92.8%`** | `0.108 mm` |
+| `24` | `reg32` | `art33b_nc24_reg32` (`25` / `30` / `49`) | **`5,706,422`** (`5.71M`) | **`5,337,284`** (`5.34M`) | **`28.53M / s`** | **`93.5%`** | `0.093 mm` |
+| `32` | `reg32` ceiling | `art41b_nc32_ceil` (`33` / `38` / `65`) | **`4,477,182`** (`4.48M`) | **`4,236,081`** (`4.24M`) | **`22.39M / s`** | **`94.6%`** | `0.086 mm` |
+| `40 → 32 cap` | `reg32` overflow | `art49b_nc40_ovflw` (`41` / `46` / `81`) | **`2,846,740`** (`2.85M`) | **`2,118,406`** (`2.12M`) | **`14.23M / s`** | **`74.4%`** | `0.122 mm` |
+
+Reproduce on any CUDA, ROCm, or Apple Metal GPU in one command:
+
+```bash
+python benchmarks/many_contact_stress.py --backend auto
+```
+
+---
+
+## 3. Verified 78-Body Humanoid & End-to-End RL Entries
 
 | Workload | GPU Silicon | Backend | Batch `B` | Throughput (`env-steps/s`) | Substeps/s | Notes |
 |---|---|---|---:|---:|---:|---|
@@ -30,7 +53,7 @@ Run Chrono's reproducible physics benchmark on **your own GPU** (NVIDIA CUDA, AM
 
 ---
 
-## 3. Submit Your GPU in 3 Commands
+## 4. Submit Your GPU in 3 Commands
 
 ```bash
 # 1. Build Chrono for your GPU (auto-detects CUDA / ROCm / Apple Metal)
@@ -41,4 +64,4 @@ CHRONO_USE_GRAPH=1 chrono-bench --light --batch-sizes 1024,4096,8192,16384 --out
 CHRONO_USE_GRAPH=1 chrono-bench --accurate --batch-sizes 1024,4096,8192,16384 --out my_gpu_accurate.json
 ```
 
-Then open a Pull Request updating `docs/LEADERBOARD.md` (and `website/src/content/docs/leaderboard.md`) with your printed `env-steps/s`, `substeps/s`, GPU name, OS, and Chrono commit hash — or paste the JSON output into a [GitHub Issue](https://github.com/phystools/Chrono/issues/new)!
+Open a Pull Request updating `docs/LEADERBOARD.md` and `website/src/content/docs/leaderboard.md` with your printed `env-steps/s`, `substeps/s`, GPU name, OS, and Chrono commit hash — or paste the JSON output into a [GitHub Issue](https://github.com/phystools/Chrono/issues/new)!

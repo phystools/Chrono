@@ -66,7 +66,7 @@ def make_fixed_nb_contact_quadruped_xml(pads_per_foot: int) -> str:
           <geom name="{name}_t_g" type="capsule" fromto="0 0 0 0 0 -0.16" size="0.022"/>
           <body name="{name}_calf" pos="0 0 -0.20">
             <inertial pos="0 0 -0.1" mass="0.4" diaginertia="0.003 0.003 0.001"/>
-            <joint name="{name}_calf_j" type="hinge" axis="0 1 0" range="-2.2 -0.2" damping="0.3" armature="0.01"/>
+            <joint name="{name}_calf_j" type="hinge" axis="0 1 0" range="-1.5 1.5" damping="0.3" armature="0.01"/>
             <geom name="{name}_c_g" type="capsule" fromto="0 0 0 0 0 -0.16" size="0.018"/>
             {pad_str}
           </body>
@@ -266,6 +266,7 @@ def bench_throughput_and_profile(
             finally:
                 sim.close()
 
+    prof_b = min(8192, max(batches)) if batches else 8192
     prof_code = f"""
 import os, sys, numpy as np, mujoco
 os.environ['CHRONO_PROFILE'] = '1'
@@ -274,7 +275,7 @@ from chrono import ChronoPhysics, extract_mujoco_model
 xml = {xml!r}
 mj = mujoco.MjModel.from_xml_string(xml)
 md = extract_mujoco_model(mj)
-B = 8192
+B = {prof_b}
 q0 = mj.qpos0.astype(np.float32).copy()
 u_base = np.clip(np.zeros((md.nu,), np.float32), md.jnt_lo[:md.nu] + 0.05, md.jnt_hi[:md.nu] - 0.05)
 q0[7:] = u_base; q0[2] -= 0.03
@@ -286,7 +287,8 @@ sim.close()
 """
     p = subprocess.run([sys.executable, "-c", prof_code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     prof_lines = [ln for ln in p.stdout.splitlines() if "[CHRONO_PROFILE]" in ln]
-    res["profile_b8192"] = prof_lines[-1] if prof_lines else p.stdout[-300:]
+    res[f"profile_b{prof_b}"] = prof_lines[-1] if prof_lines else p.stdout[-300:]
+    res["profile_b8192"] = res[f"profile_b{prof_b}"]
     return res
 
 

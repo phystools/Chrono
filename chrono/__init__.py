@@ -23,6 +23,13 @@ from .characterization import (
     urdf_to_mjcf_xml,
     usda_to_mjcf_xml,
 )
+from .cloth import (
+    ClothMaterial,
+    ClothModelData,
+    ClothReferenceSolver,
+    build_cloth_model,
+    make_cloth_grid,
+)
 from .ddp import chan_merge_normalizers, fedavg_state_dicts
 from .domain_randomization import ChronoDR, DRConfig, DRSample
 from .gym_env import BUILTIN_ROBOTS, ChronoVecEnv, make_env
@@ -49,8 +56,20 @@ from .physics_config import (
     physics_config_from_args,
 )
 from .ppo import ChronoPPO
+from .soft_body import (
+    RigidPrimitive,
+    SoftBodyMaterial,
+    SoftBodyModelData,
+    SoftBodyReferenceSolver,
+    build_soft_body_model,
+    color_constraints_greedy,
+    from_newton_soft_body,
+    from_physx_deformable_usd,
+    make_tet_box,
+    make_tet_sphere,
+)
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 __all__ = [
     "__version__",
@@ -64,6 +83,9 @@ __all__ = [
     "ChronoPhysics",
     "ChronoPPO",
     "ChronoVecEnv",
+    "ClothMaterial",
+    "ClothModelData",
+    "ClothReferenceSolver",
     "ContactConfig",
     "ContactMaterialPair",
     "ConversionReport",
@@ -72,10 +94,17 @@ __all__ = [
     "GpuProfile",
     "MotorConfig",
     "PhysicsConfig",
+    "RigidPrimitive",
     "RobotCharacterization",
+    "SoftBodyMaterial",
+    "SoftBodyModelData",
+    "SoftBodyReferenceSolver",
     "add_physics_mode_args",
+    "build_cloth_model",
     "build_native",
+    "build_soft_body_model",
     "chan_merge_normalizers",
+    "color_constraints_greedy",
     "compute_isa_air_density",
     "convert_from",
     "convert_to_mjcf",
@@ -87,9 +116,14 @@ __all__ = [
     "from_brax",
     "from_mujoco_warp",
     "from_newton",
+    "from_newton_soft_body",
+    "from_physx_deformable_usd",
     "from_physx_usd",
     "load_robot_model",
+    "make_cloth_grid",
     "make_env",
+    "make_tet_box",
+    "make_tet_sphere",
     "newton_to_mjcf_xml",
     "physics_config_from_args",
     "physx_usd_to_mjcf_xml",
