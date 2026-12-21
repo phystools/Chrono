@@ -153,14 +153,17 @@ def test_cpu_only() -> None:
         tr = generate_translated_pipeline({"source_framework": "rsl_rl", "target_hardware": "nvidia_h100", "xml_path": str(xml_p)})
         assert "from chrono import ChronoPhysics, ChronoPPO, extract_mujoco_model" in tr["script"]
 
-    # 4. Built-in starter robots, chrono-build backend detection & Colab notebook JSON validity
-    import json
+    # 4. Built-in starter robots, chrono-build backend detection & Colab notebook JSON + AST validity
+    import ast, json
     from chrono import BUILTIN_ROBOTS, detect_build_backend
     assert "quadruped" in BUILTIN_ROBOTS and "fixed_arm" in BUILTIN_ROBOTS
     assert detect_build_backend() in ("cuda", "rocm", "metal")
     nb_path = REPO_ROOT / "examples" / "chrono_v2_quickstart.ipynb"
     nb_data = json.loads(nb_path.read_text(encoding="utf-8"))
-    assert nb_data.get("nbformat") == 4 and len(nb_data.get("cells", [])) >= 4
+    code_cells = [c for c in nb_data.get("cells", []) if c.get("cell_type") == "code"]
+    assert nb_data.get("nbformat") == 4 and len(code_cells) >= 1
+    for cell in code_cells:
+        ast.parse("".join(cell["source"]))
 
     print(f"[PASS] CPU-only SDK checks passed (chrono v{chrono.__version__}, DDP Chan merge, Studio inspector/translator, Gym starters & Colab nb).")
 

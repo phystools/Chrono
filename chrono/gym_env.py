@@ -28,6 +28,7 @@ from .physics_config import PhysicsConfig, PhysicsMode
 
 
 QUADRUPED_STARTER_XML = """<mujoco model="chrono_quadruped">
+  <compiler angle="radian"/>
   <option timestep="0.004" gravity="0 0 -9.81" integrator="implicitfast"/>
   <worldbody>
     <geom name="floor" type="plane" pos="0 0 0" size="10 10 0.1" friction="1.0 0.005 0.0001"/>
@@ -95,6 +96,7 @@ QUADRUPED_STARTER_XML = """<mujoco model="chrono_quadruped">
 """
 
 FIXED_ARM_STARTER_XML = """<mujoco model="chrono_fixed_arm">
+  <compiler angle="radian"/>
   <option timestep="0.004" gravity="0 0 -9.81" integrator="implicitfast"/>
   <worldbody>
     <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.8 0.005 0.0001"/>

@@ -76,19 +76,35 @@ fi
 
 echo "GENCODES: ${GENCODES[*]} | PTX_ARCH: ${PTX_ARCH}"
 
-echo "Compiling gpu_physics.gpu -> chrono_physics_cuda.fatbin + chrono_physics_cuda.ptx ..."
-nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/gpu_physics.gpu" -o "$DIR/chrono_physics_cuda.fatbin"
-nvcc -x cu -std=c++17 --ptx -O3 -arch="$PTX_ARCH" "$DIR/gpu_physics.gpu" -o "$DIR/chrono_physics_cuda.ptx"
+echo "Compiling CUDA kernels & C++20 host libraries in parallel (zero OpenMP, dynamic libcuda.so.1)..."
+pids=()
+if [ "${CHRONO_FAST_BUILD:-0}" = "1" ]; then
+    # Fast single-arch Colab/dev mode: fatbin embeds both live SASS + PTX fallback; compile all 4 targets concurrently
+    nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/gpu_physics.gpu" -o "$DIR/chrono_physics_cuda.fatbin" &
+    pids+=($!)
+    nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/chrono_all.gpu" -o "$DIR/chrono_all_cuda.fatbin" &
+    pids+=($!)
+else
+    nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/gpu_physics.gpu" -o "$DIR/chrono_physics_cuda.fatbin" &
+    pids+=($!)
+    nvcc -x cu -std=c++17 --ptx -O3 -arch="$PTX_ARCH" "$DIR/gpu_physics.gpu" -o "$DIR/chrono_physics_cuda.ptx" &
+    pids+=($!)
+    nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/chrono_all.gpu" -o "$DIR/chrono_all_cuda.fatbin" &
+    pids+=($!)
+    nvcc -x cu -std=c++17 --ptx -O3 -arch="$PTX_ARCH" "$DIR/chrono_all.gpu" -o "$DIR/chrono_all_cuda.ptx" &
+    pids+=($!)
+fi
 
-echo "Compiling chrono_all.gpu -> chrono_all_cuda.fatbin + chrono_all_cuda.ptx ..."
-nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/chrono_all.gpu" -o "$DIR/chrono_all_cuda.fatbin"
-nvcc -x cu -std=c++17 --ptx -O3 -arch="$PTX_ARCH" "$DIR/chrono_all.gpu" -o "$DIR/chrono_all_cuda.ptx"
+g++ -shared -fPIC -O3 -march=native -std=c++20 -Wall -Wextra -Wno-unused-parameter \
+    "$DIR/chrono_physics_host.cpp" -ldl -o "$DIR/libchrono_physics_host.so" &
+pids+=($!)
+g++ -shared -fPIC -O3 -march=native -std=c++20 -Wall -Wextra -Wno-unused-parameter \
+    "$DIR/chrono_ppo_host.cpp" -ldl -o "$DIR/libchrono_ppo_host.so" &
+pids+=($!)
 
-echo "Compiling host shared libraries (C++20, zero OpenMP, dynamic libcuda.so.1)..."
-g++ -shared -fPIC -O3 -march=native -std=c++20 -Wall -Wextra -Wno-unused-parameter \
-    "$DIR/chrono_physics_host.cpp" -ldl -o "$DIR/libchrono_physics_host.so"
-g++ -shared -fPIC -O3 -march=native -std=c++20 -Wall -Wextra -Wno-unused-parameter \
-    "$DIR/chrono_ppo_host.cpp" -ldl -o "$DIR/libchrono_ppo_host.so"
+for pid in "${pids[@]}"; do
+    wait "$pid"
+done
 
 echo "Linux CUDA Chrono build complete:"
-ls -lh "$DIR"/chrono_all_cuda.fatbin "$DIR"/chrono_all_cuda.ptx "$DIR"/libchrono_ppo_host.so "$DIR"/libchrono_physics_host.so
+ls -lh "$DIR"/chrono_all_cuda.fatbin "$DIR"/chrono_physics_cuda.fatbin "$DIR"/libchrono_ppo_host.so "$DIR"/libchrono_physics_host.so

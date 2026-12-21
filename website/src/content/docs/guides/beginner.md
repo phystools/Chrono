@@ -109,8 +109,8 @@ Follow these four short steps to go from zero setup to training a real quadruped
 
 ### Step 1 — Try in 1 Click (Google Colab) or Build Locally in 1 Command
 
-:::tip[No Local GPU Needed — Try in Google Colab]
-Launch our 60-second notebook directly on a free Google Colab T4 or L4 GPU: **[Open Chrono v2.0.0 Quickstart in Google Colab ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)**. It compiles CUDA automatically, verifies sub-millimeter MuJoCo parity, benchmarks `--light` vs. `--accurate`, and trains 2,048 quadrupeds with a live reward curve.
+:::tip[No Local GPU Needed — 1-Click Google Colab Speedrun + Live MuJoCo Video]
+Launch our 1-click notebook directly on a free Google Colab T4 or L4 GPU: **[Open Chrono v2.0.0 1-Click Speedrun in Google Colab ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)**. Press **▶ Run** (or `Ctrl+F9`) to compile CUDA in parallel (`--fast`), verify sub-mm MuJoCo 4.1 parity, benchmark `--light` vs. `--accurate`, train ~1M quadruped steps in seconds, and **autoplay a side-by-side Before vs. After MuJoCo 4.1 zero-shot video**.
 :::
 
 Or install and compile locally in one command (auto-detects **NVIDIA CUDA**, **AMD ROCm**, or **Apple Silicon Metal**):

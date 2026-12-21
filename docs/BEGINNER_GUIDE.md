@@ -106,12 +106,12 @@ Follow these four short steps to go from zero setup to training a real quadruped
 
 ### Step 1 — Try in 1 Click (Google Colab) or Build Locally in 1 Command
 
-**Option A — Zero Local Setup (Google Colab Free GPU):**
-Click the badge below to launch [`examples/chrono_v2_quickstart.ipynb`](../examples/chrono_v2_quickstart.ipynb) directly on a free Google Colab T4 or L4 GPU:
+**Option A — Zero Local Setup (1-Click Google Colab Speedrun + Live MuJoCo Video):**
+Click the badge below to launch [`examples/chrono_v2_quickstart.ipynb`](../examples/chrono_v2_quickstart.ipynb) directly on a free Google Colab T4 or L4 GPU — then click the single **▶ Run** button (or press `Ctrl+F9`):
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)
 
-In ~60 seconds the notebook compiles Chrono's CUDA backend, verifies sub-millimeter MuJoCo parity, benchmarks `--light` vs. `--accurate` on your Colab GPU, and trains 2,048 parallel quadrupeds with a live reward plot.
+In one click, the notebook compiles Chrono's CUDA backend in parallel (`chrono-build --backend cuda --fast`), verifies sub-millimeter MuJoCo 4.1 parity, benchmarks `--light` vs. `--accurate` at millions of env-steps/s, trains ~1M steps of quadruped locomotion with `--accurate` + `ChronoDR`, and **autoplays a side-by-side Before vs. After video rendered zero-shot inside CPU MuJoCo 4.1**.
 
 **Option B — Local Machine (NVIDIA CUDA, AMD ROCm, Apple Silicon Metal, or Laptop iGPU):**
 ```bash

@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -34,7 +35,7 @@ def detect_build_backend() -> str:
     return "cuda"
 
 
-def build_native(backend: str = "auto") -> int:
+def build_native(backend: str = "auto", *, fast: bool = False) -> int:
     target = detect_build_backend() if backend == "auto" else backend.lower()
     if target == "metal":
         script = NATIVE_DIR / "build_metal.sh"
@@ -52,16 +53,20 @@ def build_native(backend: str = "auto") -> int:
     else:
         raise ValueError(f"Unsupported backend: {backend!r} (expected auto, cuda, rocm, metal)")
 
-    print(f"[chrono-build] Building Chrono native runtime for backend={target} ({script.name})...")
-    proc = subprocess.run(cmd, cwd=str(NATIVE_DIR.parents[1]))
+    env = dict(os.environ)
+    if fast:
+        env["CHRONO_FAST_BUILD"] = "1"
+    print(f"[chrono-build] Building Chrono native runtime for backend={target} (fast={fast}, {script.name})...")
+    proc = subprocess.run(cmd, cwd=str(NATIVE_DIR.parents[1]), env=env)
     return int(proc.returncode)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Build Chrono native GPU physics & PPO libraries.")
     ap.add_argument("--backend", default="auto", choices=["auto", "cuda", "rocm", "metal"])
+    ap.add_argument("--fast", action="store_true", help="Skip redundant standalone PTX outputs for fastest Colab/dev builds")
     args = ap.parse_args(argv)
-    return build_native(args.backend)
+    return build_native(args.backend, fast=args.fast)
 
 
 if __name__ == "__main__":
