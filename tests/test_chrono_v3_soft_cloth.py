@@ -320,14 +320,164 @@ def Mesh "SoftGelCube" (
     print("[PASS] PhysX Deformable USD & Newton soft-body importers verified")
 
 
+def test_gpu_soft_body_and_cloth_parity(backend: str = "auto") -> None:
+    """Tiny safe (B=1..4) live GPU vs CPU golden-oracle parity & momentum conservation tests."""
+    from chrono import ChronoClothGPU, ChronoSoftBodyGPU
+
+    # 1. Soft-Body drop + floor Stribeck contact parity (B=4, graph-captured multi-step)
+    mat_sb = SoftBodyMaterial(
+        youngs_modulus=2.5e4,
+        poissons_ratio=0.35,
+        density=1000.0,
+        rayleigh_damping=0.005,
+        mu_k=0.5,
+        mu_s=0.7,
+        stribeck_vs=0.08,
+    )
+    box = make_tet_box(size=(0.18, 0.18, 0.18), divs=(2, 2, 2), center=(0.0, 0.0, 0.14), material=mat_sb)
+    cpu_sb = SoftBodyReferenceSolver(box, gravity=(0.0, 0.0, -9.81), floor_z=0.0)
+    gpu_sb = ChronoSoftBodyGPU(box, B=4, backend=backend, gravity=(0.0, 0.0, -9.81), floor_z=0.0)
+    try:
+        v0 = np.tile(np.array([[0.35, -0.20, 0.0]], dtype=np.float32), (box.n_verts, 1))
+        cpu_sb.reset(vel=v0.astype(np.float64))
+        gpu_sb.reset(vel=v0)
+        for _ in range(15):
+            cpu_sb.step(dt=0.008, substeps=4, iters=4)
+        gpu_sb.step(15, dt=0.008, substeps=4, iters=4, sync=True)
+        st = gpu_sb.get_state()
+        assert np.all(np.isfinite(st["pos"])) and np.all(np.isfinite(st["vel"]))
+        # All B=4 envs must match identically
+        batch_spread = float(np.max(np.abs(st["pos"] - st["pos"][0:1])))
+        assert batch_spread < 1e-6, f"Batched soft-body spread {batch_spread}"
+        pos_err = float(np.max(np.abs(st["pos"][0] - cpu_sb.pos)))
+        assert pos_err < 1e-4, f"Soft-body GPU vs CPU parity drift too large: {pos_err:.3e} m"
+        dev_str = f"{gpu_sb.backend_name} / {gpu_sb.device_name}"
+    finally:
+        gpu_sb.close()
+
+    # 2. Soft-Body exact two-way linear & angular momentum conservation on GPU (zero gravity)
+    mat_tw = SoftBodyMaterial(youngs_modulus=6.0e4, poissons_ratio=0.35, density=1200.0, rayleigh_damping=0.0, mu_k=0.6, mu_s=0.8)
+    box_tw = make_tet_box(size=(0.16, 0.16, 0.16), divs=(2, 2, 2), center=(0.0, 0.0, 0.0), material=mat_tw)
+    ball = RigidPrimitive(
+        kind="sphere",
+        pos=np.array([0.04, 0.03, 0.20]),
+        size=np.array([0.10, 0.0, 0.0]),
+        vel=np.array([0.0, 0.0, -2.0]),
+        mass=1.5,
+        mu_k=0.6,
+        mu_s=0.8,
+    )
+    m_v = np.where(box_tw.inv_mass > 0.0, 1.0 / np.maximum(box_tw.inv_mass, 1e-30), 0.0).astype(np.float64)
+    p_init = ball.linear_momentum().copy()
+    l_init = ball.angular_momentum().copy()
+    gpu_tw = ChronoSoftBodyGPU(box_tw, B=2, backend=backend, gravity=(0.0, 0.0, 0.0), floor_z=None, max_rigids=1)
+    try:
+        gpu_tw.set_rigids([ball])
+        gpu_tw.step(12, dt=0.005, substeps=5, iters=4, update_dynamic_primitives=True, sync=True)
+        st_tw = gpu_tw.get_state(include_rigids=True)
+        pos_f = st_tw["pos"][0].astype(np.float64)
+        vel_f = st_tw["vel"][0].astype(np.float64)
+        rb_f = st_tw["rb_data"][0, 0]
+        rb_pos = rb_f[1:4].astype(np.float64)
+        rb_vel = rb_f[11:14].astype(np.float64)
+        rb_ang = rb_f[14:17].astype(np.float64)
+        p_soft = np.sum(m_v[:, None] * vel_f, axis=0)
+        p_rb = ball.mass * rb_vel
+        dp_err = float(np.linalg.norm((p_soft + p_rb) - p_init))
+        # Verify ball actually collided (slowed down and acquired spin from off-center Stribeck friction)
+        assert float(rb_vel[2]) > -1.9, f"GPU two-way ball did not recoil: vz={rb_vel[2]:.4f}"
+        p_ref = max(1e-9, float(np.linalg.norm(p_init)))
+        assert dp_err / p_ref < 1e-4, f"GPU two-way linear momentum violated: |dp|={dp_err:.3e} (rel={dp_err/p_ref:.3e})"
+        # Total angular momentum: L_soft + r_rb x p_rb + I_rb w_rb (sphere I is isotropic)
+        i_iso = float(ball.inertia_diag[0])
+        l_soft = np.sum(np.cross(pos_f, m_v[:, None] * vel_f), axis=0)
+        l_rb = np.cross(rb_pos, p_rb) + i_iso * rb_ang
+        dl_err = float(np.linalg.norm((l_soft + l_rb) - l_init))
+        assert dl_err < 5e-3, f"GPU two-way angular momentum error too high: |dL|={dl_err:.3e}"
+        ball_spin = float(np.linalg.norm(rb_ang))
+    finally:
+        gpu_tw.close()
+
+    # 3. Cloth drape + ISA wind + self-collision GPU vs CPU parity (B=4)
+    cmat = ClothMaterial(area_density=0.25, stretch_stiffness=2.0e4, bend_stiffness=5.0e-3, thickness=0.012, rayleigh_damping=0.002)
+    cloth = make_cloth_grid(width=0.5, height=0.5, nx=4, ny=4, origin=(-0.25, -0.25, 0.45), plane="xy", material=cmat)
+    sphere = RigidPrimitive(kind="sphere", pos=np.array([0.0, 0.0, 0.25]), size=np.array([0.14, 0.0, 0.0]), mass=0.0)
+    cpu_cl = ClothReferenceSolver(cloth, gravity=(0.0, 0.0, -9.81), floor_z=0.0, enable_self_collision=False)
+    gpu_cl = ChronoClothGPU(cloth, B=4, backend=backend, gravity=(0.0, 0.0, -9.81), floor_z=0.0, enable_self_collision=False, max_rigids=1)
+    try:
+        gpu_cl.set_rigids([sphere])
+        for _ in range(25):
+            cpu_cl.step(dt=0.01, substeps=3, iters=4, primitives=[sphere], update_dynamic_primitives=False)
+        gpu_cl.step(25, dt=0.01, substeps=3, iters=4, update_dynamic_primitives=False, sync=True)
+        st_cl = gpu_cl.get_state()
+        assert np.all(np.isfinite(st_cl["pos"]))
+        drape_err = float(np.max(np.abs(st_cl["pos"][0] - cpu_cl.pos)))
+        assert drape_err < 1e-4, f"Cloth drape GPU vs CPU drift too large: {drape_err:.3e} m"
+    finally:
+        gpu_cl.close()
+
+    # 4. Cloth ISA wind parity + GPU self-collision clearance
+    flag = make_cloth_grid(width=0.5, height=0.35, nx=4, ny=3, origin=(0.0, 0.0, 0.5), plane="xz", pinned_edge="left", material=cmat)
+    atmo = AtmosphereConfig(enabled=True, elevation_m=0.0, wind_vel=(0.0, 8.0, 0.0))
+    cpu_wind = ClothReferenceSolver(flag, gravity=(0.0, 0.0, -9.81), floor_z=0.0, atmosphere=atmo, enable_self_collision=False)
+    gpu_wind = ChronoClothGPU(flag, B=4, backend=backend, gravity=(0.0, 0.0, -9.81), floor_z=0.0, atmosphere=atmo, enable_self_collision=False)
+    try:
+        for _ in range(20):
+            cpu_wind.step(dt=0.01, substeps=3, iters=3)
+        gpu_wind.step(20, dt=0.01, substeps=3, iters=3, sync=True)
+        st_w = gpu_wind.get_state()
+        wind_err = float(np.max(np.abs(st_w["pos"][0] - cpu_wind.pos)))
+        assert wind_err < 2e-4, f"Cloth ISA wind GPU vs CPU drift too large: {wind_err:.3e} m"
+    finally:
+        gpu_wind.close()
+
+    # GPU self-collision check
+    sheet = make_cloth_grid(width=0.3, height=0.3, nx=4, ny=4, origin=(-0.15, -0.15, 0.2), plane="xy", material=cmat)
+    init_p = sheet.rest_pos.copy()
+    init_p[15:, 0] = init_p[:10, 0]
+    init_p[15:, 1] = init_p[:10, 1]
+    init_p[15:, 2] = init_p[:10, 2] + 0.002
+    gpu_sc = ChronoClothGPU(sheet, B=2, backend=backend, gravity=(0.0, 0.0, 0.0), floor_z=None, enable_self_collision=True)
+    try:
+        gpu_sc.reset(pos=init_p)
+        gpu_sc.step(10, dt=0.005, substeps=2, iters=6, sync=True)
+        pos_sc = gpu_sc.get_state()["pos"][0]
+        assert np.all(np.isfinite(pos_sc))
+        # Verify minimum non-adjacent clearance increased to ~thickness
+        ref_chk = ClothReferenceSolver(sheet, enable_self_collision=True)
+        ref_chk.pos = pos_sc.astype(np.float64)
+        gpu_clear = ref_chk.min_nonadjacent_clearance()
+        assert gpu_clear >= 0.85 * cmat.thickness, f"GPU cloth self-collision clearance too small: {gpu_clear:.4f} < {cmat.thickness:.4f}"
+    finally:
+        gpu_sc.close()
+
+    print(
+        f"[PASS] Live GPU ({dev_str}) V3 parity: soft_drop={pos_err*1e3:.4f}mm, "
+        f"2way(|dp|={dp_err:.2e}, spin={ball_spin:.3f}rad/s), "
+        f"cloth_drape={drape_err*1e3:.4f}mm, cloth_wind={wind_err*1e3:.4f}mm, "
+        f"gpu_self_col={gpu_clear*1e3:.2f}mm"
+    )
+
+
 def main() -> None:
-    test_soft_body_mesh_and_coloring_invariants()
-    test_snh_exact_zero_rest_drift()
-    test_soft_body_drop_and_heavy_compression()
-    test_two_way_linear_and_angular_momentum_conservation()
-    test_cloth_drape_isa_wind_and_self_collision()
-    test_physx_and_newton_soft_body_importers()
-    print("\nALL CHRONO V3 PHASE 3A SOFT-BODY & CLOTH TESTS PASSED!")
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Chrono V3 Soft-Body & Cloth Verification Suite")
+    ap.add_argument("--gpu", action="store_true", help="Run live GPU vs CPU parity & momentum tests (tiny safe B<=4)")
+    ap.add_argument("--gpu-only", action="store_true", help="Run only live GPU tests")
+    ap.add_argument("--backend", default="auto", choices=["auto", "cuda", "rocm", "metal"])
+    args = ap.parse_args()
+
+    if not args.gpu_only:
+        test_soft_body_mesh_and_coloring_invariants()
+        test_snh_exact_zero_rest_drift()
+        test_soft_body_drop_and_heavy_compression()
+        test_two_way_linear_and_angular_momentum_conservation()
+        test_cloth_drape_isa_wind_and_self_collision()
+        test_physx_and_newton_soft_body_importers()
+    if args.gpu or args.gpu_only:
+        test_gpu_soft_body_and_cloth_parity(backend=args.backend)
+    print("\nALL CHRONO V3 SOFT-BODY & CLOTH TESTS PASSED!")
 
 
 if __name__ == "__main__":

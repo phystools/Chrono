@@ -6,3 +6,4 @@
 #include "gpu_physics.metal"
 #include "chrono_rng_utils.metal"
 #include "ppo_kernels.metal"
+#include "gpu_soft_cloth.metal"

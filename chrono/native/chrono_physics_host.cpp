@@ -1101,3 +1101,857 @@ HS_EXPORT int hsim_get_state(
     if (ncon_out && !ctx->gpu->memcpy_d2h(ncon_out, ctx->S.ncon, B * sizeof(int32_t))) return -1;
     return 0;
 }
+
+// ============================================================================
+// Chrono V3 Matrix-Free Batched GPU Soft-Body & Cloth C-ABI
+// ============================================================================
+namespace {
+
+constexpr uint32_t CSOFT_RB_STRIDE_H = 24u;
+
+struct ChronoSoftCtx {
+    std::unique_ptr<gpu_sim::GpuBackend> gpu;
+    std::string backend_name;
+    std::string device_name;
+    void* stream = nullptr;
+    void* mod = nullptr;
+
+    void* k_predict = nullptr;
+    void* k_snh = nullptr;
+    void* k_contact = nullptr;
+    void* k_update_vel = nullptr;
+
+    uint32_t B = 0, V = 0, T = 0, n_colors = 0;
+    uint32_t R = 0, cap_R = 0;
+
+    // Static model device buffers
+    float*   d_rest_pos = nullptr;
+    float*   d_inv_mass = nullptr;
+    int32_t* d_tets = nullptr;
+    float*   d_dm_inv = nullptr;
+    float*   d_rest_vol = nullptr;
+    int32_t* d_color_tet_ids = nullptr;
+    std::vector<int32_t> h_color_offsets;
+
+    // Dynamic per-env state buffers
+    float* d_pos = nullptr;
+    float* d_x_prev = nullptr;
+    float* d_vel = nullptr;
+    float* d_lam_d = nullptr;
+    float* d_lam_h = nullptr;
+
+    // Dynamic rigid primitive buffers (resized on demand)
+    float* d_rb_data = nullptr;
+    float* d_rb_pos_prev = nullptr;
+    float* d_rb_pos_pred = nullptr;
+    float* d_rb_imp_sub = nullptr;
+    float* d_rb_imp_step = nullptr;
+
+    // Static 1-step CUDA/HIP Graph cache
+    void*    step_graph_exec = nullptr;
+    uint32_t g_R = 0;
+    int32_t  g_sub = -1, g_it = -1, g_hf = -1, g_upd = -1;
+    float    g_dt = 0.0f, g_mu = 0.0f, g_lam = 0.0f, g_asnh = 0.0f, g_beta = 0.0f;
+    float    g_gx = 0.0f, g_gy = 0.0f, g_gz = 0.0f, g_fz = 0.0f, g_ipck = 0.0f, g_ipcd = 0.0f;
+    float    g_muk = 0.0f, g_mus = 0.0f, g_vs = 0.0f;
+    bool     graph_failed = false;
+
+    std::vector<void*> dev_allocs;
+};
+
+struct ChronoClothCtx {
+    std::unique_ptr<gpu_sim::GpuBackend> gpu;
+    std::string backend_name;
+    std::string device_name;
+    void* stream = nullptr;
+    void* mod = nullptr;
+
+    void* k_aero = nullptr;
+    void* k_predict = nullptr;
+    void* k_stretch = nullptr;
+    void* k_bend = nullptr;
+    void* k_self = nullptr;
+    void* k_contact = nullptr;
+    void* k_update_vel = nullptr;
+
+    uint32_t B = 0, V = 0, Tr = 0, E = 0, Nb = 0, n_ec = 0, n_bc = 0, adj_nnz = 0;
+    uint32_t R = 0, cap_R = 0;
+
+    // Static model buffers
+    float*   d_rest_pos = nullptr;
+    float*   d_inv_mass = nullptr;
+    int32_t* d_tris = nullptr;
+    int32_t* d_edges = nullptr;
+    float*   d_edge_rest_len = nullptr;
+    int32_t* d_edge_color_ids = nullptr;
+    int32_t* d_bends = nullptr;
+    float*   d_bend_rest_angle = nullptr;
+    int32_t* d_bend_color_ids = nullptr;
+    int32_t* d_adj_off = nullptr;
+    int32_t* d_adj_ids = nullptr;
+    std::vector<int32_t> h_ec_offsets;
+    std::vector<int32_t> h_bc_offsets;
+
+    // Dynamic per-env state buffers
+    float* d_pos = nullptr;
+    float* d_x_prev = nullptr;
+    float* d_vel = nullptr;
+    float* d_f_ext = nullptr;
+    float* d_lam_e = nullptr;
+    float* d_lam_b = nullptr;
+
+    // Rigid primitive buffers
+    float* d_rb_data = nullptr;
+    float* d_rb_pos_prev = nullptr;
+    float* d_rb_pos_pred = nullptr;
+    float* d_rb_imp_sub = nullptr;
+    float* d_rb_imp_step = nullptr;
+
+    // Static 1-step CUDA/HIP Graph cache
+    void*    step_graph_exec = nullptr;
+    uint32_t g_R = 0;
+    int32_t  g_sub = -1, g_it = -1, g_hf = -1, g_sc = -1, g_upd = -1;
+    float    g_dt = 0.0f, g_cs = 0.0f, g_cb = 0.0f, g_rd = 0.0f, g_th = 0.0f;
+    float    g_rho = 0.0f, g_cd = 0.0f, g_cl = 0.0f, g_wx = 0.0f, g_wy = 0.0f, g_wz = 0.0f;
+    float    g_gx = 0.0f, g_gy = 0.0f, g_gz = 0.0f, g_fz = 0.0f, g_muk = 0.0f, g_mus = 0.0f, g_vs = 0.0f;
+    bool     graph_failed = false;
+
+    std::vector<void*> dev_allocs;
+};
+
+template <typename Ctx, typename T>
+bool v3_alloc_dev(Ctx* ctx, T*& ptr, size_t count, bool zero = true) {
+    if (count == 0) { ptr = nullptr; return true; }
+    void* p = nullptr;
+    if (!ctx->gpu->malloc_dev(p, count * sizeof(T))) return false;
+    if (zero) ctx->gpu->memset_async(p, 0, count * sizeof(T), ctx->stream);
+    ptr = static_cast<T*>(p);
+    ctx->dev_allocs.push_back(p);
+    return true;
+}
+
+template <typename Ctx>
+void v3_invalidate_graph(Ctx* ctx) {
+    if (ctx && ctx->step_graph_exec) {
+        ctx->gpu->sync_stream(ctx->stream);
+        ctx->gpu->graph_exec_destroy(ctx->step_graph_exec);
+        ctx->step_graph_exec = nullptr;
+    }
+}
+
+template <typename Ctx>
+bool v3_ensure_rigids(Ctx* ctx, uint32_t R) {
+    if (R <= ctx->cap_R) {
+        if (ctx->R != R) v3_invalidate_graph(ctx);
+        ctx->R = R;
+        return true;
+    }
+    v3_invalidate_graph(ctx);
+    ctx->gpu->sync_stream(ctx->stream);
+    auto free_old = [&](float*& ptr) {
+        if (!ptr) return;
+        for (auto it = ctx->dev_allocs.begin(); it != ctx->dev_allocs.end(); ++it) {
+            if (*it == static_cast<void*>(ptr)) { ctx->dev_allocs.erase(it); break; }
+        }
+        ctx->gpu->free_dev(ptr);
+        ptr = nullptr;
+    };
+    free_old(ctx->d_rb_data);
+    free_old(ctx->d_rb_pos_prev);
+    free_old(ctx->d_rb_pos_pred);
+    free_old(ctx->d_rb_imp_sub);
+    free_old(ctx->d_rb_imp_step);
+
+    const size_t BR = static_cast<size_t>(ctx->B) * R;
+    if (!v3_alloc_dev(ctx, ctx->d_rb_data, BR * CSOFT_RB_STRIDE_H) ||
+        !v3_alloc_dev(ctx, ctx->d_rb_pos_prev, BR * 3u) ||
+        !v3_alloc_dev(ctx, ctx->d_rb_pos_pred, BR * 3u) ||
+        !v3_alloc_dev(ctx, ctx->d_rb_imp_sub, BR * 6u) ||
+        !v3_alloc_dev(ctx, ctx->d_rb_imp_step, BR * 6u)) {
+        ctx->cap_R = 0;
+        ctx->R = 0;
+        return false;
+    }
+    ctx->cap_R = R;
+    ctx->R = R;
+    return true;
+}
+
+} // namespace
+
+// --- Soft-Body C-ABI ---
+HS_EXPORT void* csoft_create(
+    const char* module_path,
+    const char* backend_pref,
+    int req_device_id,
+    uint32_t B,
+    uint32_t V,
+    uint32_t T,
+    uint32_t n_colors,
+    uint32_t max_rigids)
+{
+    if (!module_path || B == 0u || V == 0u || T == 0u || n_colors == 0u) return nullptr;
+    std::string dev_name, err;
+    auto gpu = gpu_sim::create_gpu_backend(backend_pref ? backend_pref : "auto", req_device_id, dev_name, err);
+    if (!gpu) return nullptr;
+
+    auto* ctx = new ChronoSoftCtx();
+    ctx->backend_name = gpu->backend_name();
+    ctx->device_name = dev_name;
+    ctx->gpu = std::move(gpu);
+    ctx->B = B; ctx->V = V; ctx->T = T; ctx->n_colors = n_colors;
+
+    if (!ctx->gpu->create_stream(ctx->stream) || !ctx->gpu->load_module(module_path, ctx->mod)) {
+        if (ctx->stream) ctx->gpu->destroy_stream(ctx->stream);
+        delete ctx;
+        return nullptr;
+    }
+    if (!ctx->gpu->get_function(ctx->mod, "chrono_soft_predict_f32", ctx->k_predict) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_soft_snh_color_f32", ctx->k_snh) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_soft_contact_f32", ctx->k_contact) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_soft_update_vel_f32", ctx->k_update_vel)) {
+        ctx->gpu->unload_module(ctx->mod);
+        ctx->gpu->destroy_stream(ctx->stream);
+        delete ctx;
+        return nullptr;
+    }
+
+    const size_t BV = static_cast<size_t>(B) * V;
+    const size_t BT = static_cast<size_t>(B) * T;
+    bool ok =
+        v3_alloc_dev(ctx, ctx->d_rest_pos, static_cast<size_t>(V) * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_inv_mass, static_cast<size_t>(V)) &&
+        v3_alloc_dev(ctx, ctx->d_tets, static_cast<size_t>(T) * 4u) &&
+        v3_alloc_dev(ctx, ctx->d_dm_inv, static_cast<size_t>(T) * 9u) &&
+        v3_alloc_dev(ctx, ctx->d_rest_vol, static_cast<size_t>(T)) &&
+        v3_alloc_dev(ctx, ctx->d_color_tet_ids, static_cast<size_t>(T)) &&
+        v3_alloc_dev(ctx, ctx->d_pos, BV * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_x_prev, BV * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_vel, BV * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_lam_d, BT) &&
+        v3_alloc_dev(ctx, ctx->d_lam_h, BT);
+    if (ok && max_rigids > 0u) {
+        ok = v3_ensure_rigids(ctx, max_rigids);
+        ctx->R = 0u;
+    }
+    if (!ok) {
+        for (void* p : ctx->dev_allocs) ctx->gpu->free_dev(p);
+        ctx->gpu->unload_module(ctx->mod);
+        ctx->gpu->destroy_stream(ctx->stream);
+        delete ctx;
+        return nullptr;
+    }
+    ctx->gpu->sync_stream(ctx->stream);
+    return ctx;
+}
+
+HS_EXPORT void csoft_destroy(void* handle) {
+    auto* ctx = static_cast<ChronoSoftCtx*>(handle);
+    if (!ctx) return;
+    v3_invalidate_graph(ctx);
+    ctx->gpu->sync_stream(ctx->stream);
+    for (void* p : ctx->dev_allocs) ctx->gpu->free_dev(p);
+    if (ctx->mod) ctx->gpu->unload_module(ctx->mod);
+    if (ctx->stream) ctx->gpu->destroy_stream(ctx->stream);
+    delete ctx;
+}
+
+HS_EXPORT void csoft_get_info(void* handle, char* backend_buf, int b_cap, char* device_buf, int d_cap) {
+    auto* ctx = static_cast<ChronoSoftCtx*>(handle);
+    if (!ctx) return;
+    if (backend_buf && b_cap > 0) std::snprintf(backend_buf, static_cast<size_t>(b_cap), "%s", ctx->backend_name.c_str());
+    if (device_buf && d_cap > 0) std::snprintf(device_buf, static_cast<size_t>(d_cap), "%s", ctx->device_name.c_str());
+}
+
+HS_EXPORT int csoft_upload_model(
+    void* handle,
+    const float* rest_pos,
+    const float* inv_mass,
+    const int32_t* tets,
+    const float* dm_inv,
+    const float* rest_vol,
+    const int32_t* color_offsets,
+    const int32_t* color_tet_ids)
+{
+    auto* ctx = static_cast<ChronoSoftCtx*>(handle);
+    if (!ctx || !rest_pos || !inv_mass || !tets || !dm_inv || !rest_vol || !color_offsets || !color_tet_ids) return -1;
+    v3_invalidate_graph(ctx);
+
+    ctx->h_color_offsets.assign(color_offsets, color_offsets + ctx->n_colors + 1u);
+    if (!ctx->gpu->memcpy_h2d(ctx->d_rest_pos, rest_pos, static_cast<size_t>(ctx->V) * 3u * sizeof(float)) ||
+        !ctx->gpu->memcpy_h2d(ctx->d_inv_mass, inv_mass, static_cast<size_t>(ctx->V) * sizeof(float)) ||
+        !ctx->gpu->memcpy_h2d(ctx->d_tets, tets, static_cast<size_t>(ctx->T) * 4u * sizeof(int32_t)) ||
+        !ctx->gpu->memcpy_h2d(ctx->d_dm_inv, dm_inv, static_cast<size_t>(ctx->T) * 9u * sizeof(float)) ||
+        !ctx->gpu->memcpy_h2d(ctx->d_rest_vol, rest_vol, static_cast<size_t>(ctx->T) * sizeof(float)) ||
+        !ctx->gpu->memcpy_h2d(ctx->d_color_tet_ids, color_tet_ids, static_cast<size_t>(ctx->T) * sizeof(int32_t))) {
+        return -1;
+    }
+
+    // Initialize pos for all B envs to rest_pos and zero vel
+    const size_t v3 = static_cast<size_t>(ctx->V) * 3u;
+    std::vector<float> init_pos(static_cast<size_t>(ctx->B) * v3);
+    for (uint32_t b = 0u; b < ctx->B; ++b) {
+        std::memcpy(init_pos.data() + static_cast<size_t>(b) * v3, rest_pos, v3 * sizeof(float));
+    }
+    if (!ctx->gpu->memcpy_h2d(ctx->d_pos, init_pos.data(), init_pos.size() * sizeof(float))) return -1;
+    if (!ctx->gpu->memset_async(ctx->d_vel, 0, init_pos.size() * sizeof(float), ctx->stream)) return -1;
+    ctx->gpu->sync_stream(ctx->stream);
+    return 0;
+}
+
+HS_EXPORT int csoft_set_state(void* handle, const float* pos_bv3, const float* vel_bv3) {
+    auto* ctx = static_cast<ChronoSoftCtx*>(handle);
+    if (!ctx) return -1;
+    const size_t bytes = static_cast<size_t>(ctx->B) * ctx->V * 3u * sizeof(float);
+    if (pos_bv3 && !ctx->gpu->memcpy_h2d(ctx->d_pos, pos_bv3, bytes)) return -1;
+    if (vel_bv3 && !ctx->gpu->memcpy_h2d(ctx->d_vel, vel_bv3, bytes)) return -1;
+    return 0;
+}
+
+HS_EXPORT int csoft_set_rigids(void* handle, uint32_t R, const float* rb_data_br24) {
+    auto* ctx = static_cast<ChronoSoftCtx*>(handle);
+    if (!ctx) return -1;
+    if (!v3_ensure_rigids(ctx, R)) return -1;
+    if (R > 0u && rb_data_br24) {
+        const size_t bytes = static_cast<size_t>(ctx->B) * R * CSOFT_RB_STRIDE_H * sizeof(float);
+        if (!ctx->gpu->memcpy_h2d(ctx->d_rb_data, rb_data_br24, bytes)) return -1;
+    }
+    return 0;
+}
+
+HS_EXPORT int csoft_step(
+    void* handle,
+    int32_t num_steps,
+    float dt,
+    int32_t substeps,
+    int32_t iters,
+    float mu,
+    float lam,
+    float alpha_snh,
+    float beta,
+    float gx,
+    float gy,
+    float gz,
+    int32_t has_floor,
+    float floor_z,
+    float ipc_k,
+    float ipc_d_hat,
+    float mu_k,
+    float mu_s,
+    float stribeck_vs,
+    int32_t update_dyn_rb,
+    int32_t sync_after)
+{
+    auto* ctx = static_cast<ChronoSoftCtx*>(handle);
+    if (!ctx || num_steps <= 0 || substeps <= 0 || iters <= 0) return -1;
+
+    const float dt_sub = dt / static_cast<float>(substeps);
+    const uint32_t blk = 128u;
+    const uint32_t grd_v = (ctx->B * ctx->V + blk - 1u) / blk;
+    uint32_t flags = (has_floor ? 1u : 0u) | (update_dyn_rb ? 2u : 0u);
+    uint32_t hf_u = has_floor ? 1u : 0u;
+    uint32_t upd_u = update_dyn_rb ? 1u : 0u;
+    float half_thick = 0.0f;
+    float* null_dx = nullptr;
+
+    auto emit_one_step = [&]() -> bool {
+        if (ctx->R > 0u) {
+            const size_t imp_bytes = static_cast<size_t>(ctx->B) * ctx->R * 6u * sizeof(float);
+            if (!ctx->gpu->memset_async(ctx->d_rb_imp_step, 0, imp_bytes, ctx->stream)) return false;
+        }
+        for (int32_t sub = 0; sub < substeps; ++sub) {
+            void* p_args[] = {
+                &ctx->d_pos, &ctx->d_x_prev, &ctx->d_vel, &ctx->d_inv_mass,
+                &ctx->d_lam_d, &ctx->d_lam_h, &ctx->d_rb_data, &ctx->d_rb_pos_prev,
+                &ctx->d_rb_pos_pred, &ctx->d_rb_imp_sub,
+                &ctx->B, &ctx->V, &ctx->T, &ctx->R,
+                const_cast<float*>(&dt_sub), &gx, &gy, &gz, &floor_z, &ipc_k, &ipc_d_hat, &flags
+            };
+            if (!ctx->gpu->launch(ctx->k_predict, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, p_args)) return false;
+
+            for (int32_t it = 0; it < iters; ++it) {
+                for (uint32_t c = 0u; c < ctx->n_colors; ++c) {
+                    uint32_t c_off = static_cast<uint32_t>(ctx->h_color_offsets[c]);
+                    uint32_t c_cnt = static_cast<uint32_t>(ctx->h_color_offsets[c + 1u] - ctx->h_color_offsets[c]);
+                    if (c_cnt == 0u) continue;
+                    uint32_t grd_c = (ctx->B * c_cnt + blk - 1u) / blk;
+                    void* s_args[] = {
+                        &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &ctx->d_tets,
+                        &ctx->d_dm_inv, &ctx->d_rest_vol, &ctx->d_color_tet_ids,
+                        &ctx->d_lam_d, &ctx->d_lam_h,
+                        &ctx->B, &ctx->V, &ctx->T, &c_off, &c_cnt,
+                        const_cast<float*>(&dt_sub), &mu, &lam, &alpha_snh, &beta
+                    };
+                    if (!ctx->gpu->launch(ctx->k_snh, grd_c, 1, 1, blk, 1, 1, 0, ctx->stream, s_args)) return false;
+                }
+            }
+
+            void* c_args[] = {
+                &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &null_dx,
+                &ctx->d_rb_data, &ctx->d_rb_pos_prev, &ctx->d_rb_pos_pred,
+                &ctx->d_rb_imp_sub, &ctx->d_rb_imp_step,
+                &ctx->B, &ctx->V, &ctx->R,
+                const_cast<float*>(&dt_sub), &floor_z, &half_thick, &mu_k, &mu_s, &stribeck_vs, &hf_u
+            };
+            if (!ctx->gpu->launch(ctx->k_contact, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, c_args)) return false;
+
+            void* u_args[] = {
+                &ctx->d_pos, &ctx->d_x_prev, &ctx->d_vel, &ctx->d_inv_mass,
+                &ctx->d_rb_data, &ctx->d_rb_pos_prev, &ctx->d_rb_imp_sub,
+                &ctx->B, &ctx->V, &ctx->R, const_cast<float*>(&dt_sub), &upd_u
+            };
+            if (!ctx->gpu->launch(ctx->k_update_vel, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, u_args)) return false;
+        }
+        return true;
+    };
+
+    const bool use_graph = ctx->gpu->has_graphs() && !ctx->graph_failed && !chrono_env_disabled("CHRONO_USE_GRAPH") && (num_steps >= 2 || ctx->step_graph_exec != nullptr);
+    if (use_graph) {
+        const bool match = (ctx->step_graph_exec != nullptr) &&
+            ctx->g_R == ctx->R && ctx->g_sub == substeps && ctx->g_it == iters &&
+            ctx->g_hf == has_floor && ctx->g_upd == update_dyn_rb &&
+            ctx->g_dt == dt && ctx->g_mu == mu && ctx->g_lam == lam &&
+            ctx->g_asnh == alpha_snh && ctx->g_beta == beta &&
+            ctx->g_gx == gx && ctx->g_gy == gy && ctx->g_gz == gz &&
+            ctx->g_fz == floor_z && ctx->g_ipck == ipc_k && ctx->g_ipcd == ipc_d_hat &&
+            ctx->g_muk == mu_k && ctx->g_mus == mu_s && ctx->g_vs == stribeck_vs;
+        if (!match) {
+            v3_invalidate_graph(ctx);
+            if (ctx->gpu->stream_begin_capture(ctx->stream)) {
+                bool body_ok = emit_one_step();
+                void* graph = nullptr;
+                bool end_ok = ctx->gpu->stream_end_capture(ctx->stream, graph);
+                if (body_ok && end_ok && graph) {
+                    void* gexec = nullptr;
+                    if (ctx->gpu->graph_instantiate(gexec, graph) && gexec) {
+                        ctx->step_graph_exec = gexec;
+                        ctx->g_R = ctx->R; ctx->g_sub = substeps; ctx->g_it = iters;
+                        ctx->g_hf = has_floor; ctx->g_upd = update_dyn_rb;
+                        ctx->g_dt = dt; ctx->g_mu = mu; ctx->g_lam = lam;
+                        ctx->g_asnh = alpha_snh; ctx->g_beta = beta;
+                        ctx->g_gx = gx; ctx->g_gy = gy; ctx->g_gz = gz;
+                        ctx->g_fz = floor_z; ctx->g_ipck = ipc_k; ctx->g_ipcd = ipc_d_hat;
+                        ctx->g_muk = mu_k; ctx->g_mus = mu_s; ctx->g_vs = stribeck_vs;
+                    } else {
+                        ctx->graph_failed = true;
+                    }
+                    ctx->gpu->graph_destroy(graph);
+                } else {
+                    if (graph) ctx->gpu->graph_destroy(graph);
+                    ctx->graph_failed = true;
+                }
+            } else {
+                ctx->graph_failed = true;
+            }
+        }
+    }
+
+    if (use_graph && ctx->step_graph_exec) {
+        for (int32_t st = 0; st < num_steps; ++st) {
+            if (!ctx->gpu->graph_launch(ctx->step_graph_exec, ctx->stream)) return -1;
+        }
+    } else {
+        for (int32_t st = 0; st < num_steps; ++st) {
+            if (!emit_one_step()) return -1;
+        }
+    }
+    if (sync_after) {
+        if (!ctx->gpu->sync_stream(ctx->stream)) return -1;
+    }
+    return 0;
+}
+
+HS_EXPORT int csoft_get_state(
+    void* handle,
+    float* pos_out,
+    float* vel_out,
+    float* rb_data_out,
+    float* rb_imp_step_out)
+{
+    auto* ctx = static_cast<ChronoSoftCtx*>(handle);
+    if (!ctx) return -1;
+    ctx->gpu->sync_stream(ctx->stream);
+    const size_t v_bytes = static_cast<size_t>(ctx->B) * ctx->V * 3u * sizeof(float);
+    if (pos_out && !ctx->gpu->memcpy_d2h(pos_out, ctx->d_pos, v_bytes)) return -1;
+    if (vel_out && !ctx->gpu->memcpy_d2h(vel_out, ctx->d_vel, v_bytes)) return -1;
+    if (ctx->R > 0u) {
+        const size_t rb_bytes = static_cast<size_t>(ctx->B) * ctx->R * CSOFT_RB_STRIDE_H * sizeof(float);
+        const size_t imp_bytes = static_cast<size_t>(ctx->B) * ctx->R * 6u * sizeof(float);
+        if (rb_data_out && !ctx->gpu->memcpy_d2h(rb_data_out, ctx->d_rb_data, rb_bytes)) return -1;
+        if (rb_imp_step_out && !ctx->gpu->memcpy_d2h(rb_imp_step_out, ctx->d_rb_imp_step, imp_bytes)) return -1;
+    }
+    return 0;
+}
+
+// --- Cloth C-ABI ---
+HS_EXPORT void* ccloth_create(
+    const char* module_path,
+    const char* backend_pref,
+    int req_device_id,
+    uint32_t B,
+    uint32_t V,
+    uint32_t Tr,
+    uint32_t E,
+    uint32_t Nb,
+    uint32_t n_ec,
+    uint32_t n_bc,
+    uint32_t adj_nnz,
+    uint32_t max_rigids)
+{
+    if (!module_path || B == 0u || V == 0u) return nullptr;
+    std::string dev_name, err;
+    auto gpu = gpu_sim::create_gpu_backend(backend_pref ? backend_pref : "auto", req_device_id, dev_name, err);
+    if (!gpu) return nullptr;
+
+    auto* ctx = new ChronoClothCtx();
+    ctx->backend_name = gpu->backend_name();
+    ctx->device_name = dev_name;
+    ctx->gpu = std::move(gpu);
+    ctx->B = B; ctx->V = V; ctx->Tr = Tr; ctx->E = E; ctx->Nb = Nb;
+    ctx->n_ec = n_ec; ctx->n_bc = n_bc; ctx->adj_nnz = adj_nnz;
+
+    if (!ctx->gpu->create_stream(ctx->stream) || !ctx->gpu->load_module(module_path, ctx->mod)) {
+        if (ctx->stream) ctx->gpu->destroy_stream(ctx->stream);
+        delete ctx;
+        return nullptr;
+    }
+    if (!ctx->gpu->get_function(ctx->mod, "chrono_cloth_aero_f32", ctx->k_aero) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_cloth_predict_f32", ctx->k_predict) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_cloth_stretch_color_f32", ctx->k_stretch) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_cloth_bend_color_f32", ctx->k_bend) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_cloth_self_contact_f32", ctx->k_self) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_soft_contact_f32", ctx->k_contact) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_soft_update_vel_f32", ctx->k_update_vel)) {
+        ctx->gpu->unload_module(ctx->mod);
+        ctx->gpu->destroy_stream(ctx->stream);
+        delete ctx;
+        return nullptr;
+    }
+
+    const size_t BV = static_cast<size_t>(B) * V;
+    bool ok =
+        v3_alloc_dev(ctx, ctx->d_rest_pos, static_cast<size_t>(V) * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_inv_mass, static_cast<size_t>(V)) &&
+        v3_alloc_dev(ctx, ctx->d_tris, static_cast<size_t>(Tr) * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_edges, static_cast<size_t>(E) * 2u) &&
+        v3_alloc_dev(ctx, ctx->d_edge_rest_len, static_cast<size_t>(E)) &&
+        v3_alloc_dev(ctx, ctx->d_edge_color_ids, static_cast<size_t>(E)) &&
+        v3_alloc_dev(ctx, ctx->d_bends, static_cast<size_t>(Nb) * 4u) &&
+        v3_alloc_dev(ctx, ctx->d_bend_rest_angle, static_cast<size_t>(Nb)) &&
+        v3_alloc_dev(ctx, ctx->d_bend_color_ids, static_cast<size_t>(Nb)) &&
+        v3_alloc_dev(ctx, ctx->d_adj_off, static_cast<size_t>(V) + 1u) &&
+        v3_alloc_dev(ctx, ctx->d_adj_ids, static_cast<size_t>(adj_nnz)) &&
+        v3_alloc_dev(ctx, ctx->d_pos, BV * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_x_prev, BV * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_vel, BV * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_f_ext, BV * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_lam_e, static_cast<size_t>(B) * E) &&
+        v3_alloc_dev(ctx, ctx->d_lam_b, static_cast<size_t>(B) * Nb);
+    if (ok && max_rigids > 0u) {
+        ok = v3_ensure_rigids(ctx, max_rigids);
+        ctx->R = 0u;
+    }
+    if (!ok) {
+        for (void* p : ctx->dev_allocs) ctx->gpu->free_dev(p);
+        ctx->gpu->unload_module(ctx->mod);
+        ctx->gpu->destroy_stream(ctx->stream);
+        delete ctx;
+        return nullptr;
+    }
+    ctx->gpu->sync_stream(ctx->stream);
+    return ctx;
+}
+
+HS_EXPORT void ccloth_destroy(void* handle) {
+    auto* ctx = static_cast<ChronoClothCtx*>(handle);
+    if (!ctx) return;
+    v3_invalidate_graph(ctx);
+    ctx->gpu->sync_stream(ctx->stream);
+    for (void* p : ctx->dev_allocs) ctx->gpu->free_dev(p);
+    if (ctx->mod) ctx->gpu->unload_module(ctx->mod);
+    if (ctx->stream) ctx->gpu->destroy_stream(ctx->stream);
+    delete ctx;
+}
+
+HS_EXPORT void ccloth_get_info(void* handle, char* backend_buf, int b_cap, char* device_buf, int d_cap) {
+    auto* ctx = static_cast<ChronoClothCtx*>(handle);
+    if (!ctx) return;
+    if (backend_buf && b_cap > 0) std::snprintf(backend_buf, static_cast<size_t>(b_cap), "%s", ctx->backend_name.c_str());
+    if (device_buf && d_cap > 0) std::snprintf(device_buf, static_cast<size_t>(d_cap), "%s", ctx->device_name.c_str());
+}
+
+HS_EXPORT int ccloth_upload_model(
+    void* handle,
+    const float* rest_pos,
+    const float* inv_mass,
+    const int32_t* tris,
+    const int32_t* edges,
+    const float* edge_rest_len,
+    const int32_t* edge_color_offsets,
+    const int32_t* edge_color_ids,
+    const int32_t* bends,
+    const float* bend_rest_angle,
+    const int32_t* bend_color_offsets,
+    const int32_t* bend_color_ids,
+    const int32_t* adj_off,
+    const int32_t* adj_ids)
+{
+    auto* ctx = static_cast<ChronoClothCtx*>(handle);
+    if (!ctx || !rest_pos || !inv_mass || !adj_off) return -1;
+    v3_invalidate_graph(ctx);
+
+    ctx->h_ec_offsets.assign(edge_color_offsets, edge_color_offsets + ctx->n_ec + 1u);
+    ctx->h_bc_offsets.assign(bend_color_offsets, bend_color_offsets + ctx->n_bc + 1u);
+
+    if (!ctx->gpu->memcpy_h2d(ctx->d_rest_pos, rest_pos, static_cast<size_t>(ctx->V) * 3u * sizeof(float)) ||
+        !ctx->gpu->memcpy_h2d(ctx->d_inv_mass, inv_mass, static_cast<size_t>(ctx->V) * sizeof(float)) ||
+        !ctx->gpu->memcpy_h2d(ctx->d_adj_off, adj_off, (static_cast<size_t>(ctx->V) + 1u) * sizeof(int32_t))) {
+        return -1;
+    }
+    if (ctx->Tr > 0u && tris && !ctx->gpu->memcpy_h2d(ctx->d_tris, tris, static_cast<size_t>(ctx->Tr) * 3u * sizeof(int32_t))) return -1;
+    if (ctx->E > 0u && edges && edge_rest_len && edge_color_ids) {
+        if (!ctx->gpu->memcpy_h2d(ctx->d_edges, edges, static_cast<size_t>(ctx->E) * 2u * sizeof(int32_t)) ||
+            !ctx->gpu->memcpy_h2d(ctx->d_edge_rest_len, edge_rest_len, static_cast<size_t>(ctx->E) * sizeof(float)) ||
+            !ctx->gpu->memcpy_h2d(ctx->d_edge_color_ids, edge_color_ids, static_cast<size_t>(ctx->E) * sizeof(int32_t))) {
+            return -1;
+        }
+    }
+    if (ctx->Nb > 0u && bends && bend_rest_angle && bend_color_ids) {
+        if (!ctx->gpu->memcpy_h2d(ctx->d_bends, bends, static_cast<size_t>(ctx->Nb) * 4u * sizeof(int32_t)) ||
+            !ctx->gpu->memcpy_h2d(ctx->d_bend_rest_angle, bend_rest_angle, static_cast<size_t>(ctx->Nb) * sizeof(float)) ||
+            !ctx->gpu->memcpy_h2d(ctx->d_bend_color_ids, bend_color_ids, static_cast<size_t>(ctx->Nb) * sizeof(int32_t))) {
+            return -1;
+        }
+    }
+    if (ctx->adj_nnz > 0u && adj_ids && !ctx->gpu->memcpy_h2d(ctx->d_adj_ids, adj_ids, static_cast<size_t>(ctx->adj_nnz) * sizeof(int32_t))) return -1;
+
+    const size_t v3 = static_cast<size_t>(ctx->V) * 3u;
+    std::vector<float> init_pos(static_cast<size_t>(ctx->B) * v3);
+    for (uint32_t b = 0u; b < ctx->B; ++b) {
+        std::memcpy(init_pos.data() + static_cast<size_t>(b) * v3, rest_pos, v3 * sizeof(float));
+    }
+    if (!ctx->gpu->memcpy_h2d(ctx->d_pos, init_pos.data(), init_pos.size() * sizeof(float))) return -1;
+    if (!ctx->gpu->memset_async(ctx->d_vel, 0, init_pos.size() * sizeof(float), ctx->stream)) return -1;
+    if (!ctx->gpu->memset_async(ctx->d_f_ext, 0, init_pos.size() * sizeof(float), ctx->stream)) return -1;
+    ctx->gpu->sync_stream(ctx->stream);
+    return 0;
+}
+
+HS_EXPORT int ccloth_set_state(void* handle, const float* pos_bv3, const float* vel_bv3) {
+    auto* ctx = static_cast<ChronoClothCtx*>(handle);
+    if (!ctx) return -1;
+    const size_t bytes = static_cast<size_t>(ctx->B) * ctx->V * 3u * sizeof(float);
+    if (pos_bv3 && !ctx->gpu->memcpy_h2d(ctx->d_pos, pos_bv3, bytes)) return -1;
+    if (vel_bv3 && !ctx->gpu->memcpy_h2d(ctx->d_vel, vel_bv3, bytes)) return -1;
+    return 0;
+}
+
+HS_EXPORT int ccloth_set_rigids(void* handle, uint32_t R, const float* rb_data_br24) {
+    auto* ctx = static_cast<ChronoClothCtx*>(handle);
+    if (!ctx) return -1;
+    if (!v3_ensure_rigids(ctx, R)) return -1;
+    if (R > 0u && rb_data_br24) {
+        const size_t bytes = static_cast<size_t>(ctx->B) * R * CSOFT_RB_STRIDE_H * sizeof(float);
+        if (!ctx->gpu->memcpy_h2d(ctx->d_rb_data, rb_data_br24, bytes)) return -1;
+    }
+    return 0;
+}
+
+HS_EXPORT int ccloth_step(
+    void* handle,
+    int32_t num_steps,
+    float dt,
+    int32_t substeps,
+    int32_t iters,
+    float comp_stretch,
+    float comp_bend,
+    float rayleigh_damp,
+    float thickness,
+    float rho_air,
+    float cd,
+    float cl,
+    float wx,
+    float wy,
+    float wz,
+    float gx,
+    float gy,
+    float gz,
+    int32_t has_floor,
+    float floor_z,
+    float mu_k,
+    float mu_s,
+    float stribeck_vs,
+    int32_t enable_self_col,
+    int32_t update_dyn_rb,
+    int32_t sync_after)
+{
+    auto* ctx = static_cast<ChronoClothCtx*>(handle);
+    if (!ctx || num_steps <= 0 || substeps <= 0 || iters <= 0) return -1;
+
+    const float dt_sub = dt / static_cast<float>(substeps);
+    float alpha_e = comp_stretch / (dt_sub * dt_sub);
+    float alpha_b = comp_bend / (dt_sub * dt_sub);
+    float gamma = rayleigh_damp / dt_sub;
+    float half_thick = 0.5f * thickness;
+    const uint32_t blk = 128u;
+    const uint32_t grd_v = (ctx->B * ctx->V + blk - 1u) / blk;
+    const uint32_t grd_tr = (ctx->Tr > 0u) ? ((ctx->B * ctx->Tr + blk - 1u) / blk) : 0u;
+    uint32_t hf_u = has_floor ? 1u : 0u;
+    uint32_t upd_u = update_dyn_rb ? 1u : 0u;
+    float* dx_ptr = (enable_self_col && thickness > 1e-9f) ? ctx->d_f_ext : nullptr;
+
+    auto emit_one_step = [&]() -> bool {
+        if (ctx->R > 0u) {
+            const size_t imp_bytes = static_cast<size_t>(ctx->B) * ctx->R * 6u * sizeof(float);
+            if (!ctx->gpu->memset_async(ctx->d_rb_imp_step, 0, imp_bytes, ctx->stream)) return false;
+        }
+        for (int32_t sub = 0; sub < substeps; ++sub) {
+            if (rho_air > 0.0f && grd_tr > 0u) {
+                void* a_args[] = {
+                    &ctx->d_pos, &ctx->d_vel, &ctx->d_tris, &ctx->d_f_ext,
+                    &ctx->B, &ctx->V, &ctx->Tr, &rho_air, &cd, &cl, &wx, &wy, &wz
+                };
+                if (!ctx->gpu->launch(ctx->k_aero, grd_tr, 1, 1, blk, 1, 1, 0, ctx->stream, a_args)) return false;
+            }
+            void* p_args[] = {
+                &ctx->d_pos, &ctx->d_x_prev, &ctx->d_vel, &ctx->d_inv_mass, &ctx->d_f_ext,
+                &ctx->d_lam_e, &ctx->d_lam_b,
+                &ctx->d_rb_data, &ctx->d_rb_pos_prev, &ctx->d_rb_pos_pred, &ctx->d_rb_imp_sub,
+                &ctx->B, &ctx->V, &ctx->E, &ctx->Nb, &ctx->R,
+                const_cast<float*>(&dt_sub), &gx, &gy, &gz, &upd_u
+            };
+            if (!ctx->gpu->launch(ctx->k_predict, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, p_args)) return false;
+
+            for (int32_t it = 0; it < iters; ++it) {
+                for (uint32_t c = 0u; c < ctx->n_ec; ++c) {
+                    uint32_t c_off = static_cast<uint32_t>(ctx->h_ec_offsets[c]);
+                    uint32_t c_cnt = static_cast<uint32_t>(ctx->h_ec_offsets[c + 1u] - ctx->h_ec_offsets[c]);
+                    if (c_cnt == 0u) continue;
+                    uint32_t grd_c = (ctx->B * c_cnt + blk - 1u) / blk;
+                    void* e_args[] = {
+                        &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &ctx->d_edges,
+                        &ctx->d_edge_rest_len, &ctx->d_edge_color_ids, &ctx->d_lam_e,
+                        &ctx->B, &ctx->V, &ctx->E, &c_off, &c_cnt, &alpha_e, &gamma
+                    };
+                    if (!ctx->gpu->launch(ctx->k_stretch, grd_c, 1, 1, blk, 1, 1, 0, ctx->stream, e_args)) return false;
+                }
+                for (uint32_t c = 0u; c < ctx->n_bc; ++c) {
+                    uint32_t c_off = static_cast<uint32_t>(ctx->h_bc_offsets[c]);
+                    uint32_t c_cnt = static_cast<uint32_t>(ctx->h_bc_offsets[c + 1u] - ctx->h_bc_offsets[c]);
+                    if (c_cnt == 0u) continue;
+                    uint32_t grd_c = (ctx->B * c_cnt + blk - 1u) / blk;
+                    void* b_args[] = {
+                        &ctx->d_pos, &ctx->d_inv_mass, &ctx->d_bends,
+                        &ctx->d_bend_rest_angle, &ctx->d_bend_color_ids, &ctx->d_lam_b,
+                        &ctx->B, &ctx->V, &ctx->Nb, &c_off, &c_cnt, &alpha_b
+                    };
+                    if (!ctx->gpu->launch(ctx->k_bend, grd_c, 1, 1, blk, 1, 1, 0, ctx->stream, b_args)) return false;
+                }
+            }
+
+            if (dx_ptr != nullptr) {
+                void* sc_args[] = {
+                    &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &ctx->d_adj_off, &ctx->d_adj_ids, &dx_ptr,
+                    &ctx->B, &ctx->V, &thickness, &mu_k
+                };
+                if (!ctx->gpu->launch(ctx->k_self, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, sc_args)) return false;
+            }
+
+            void* c_args[] = {
+                &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &dx_ptr,
+                &ctx->d_rb_data, &ctx->d_rb_pos_prev, &ctx->d_rb_pos_pred,
+                &ctx->d_rb_imp_sub, &ctx->d_rb_imp_step,
+                &ctx->B, &ctx->V, &ctx->R,
+                const_cast<float*>(&dt_sub), &floor_z, &half_thick, &mu_k, &mu_s, &stribeck_vs, &hf_u
+            };
+            if (!ctx->gpu->launch(ctx->k_contact, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, c_args)) return false;
+
+            void* u_args[] = {
+                &ctx->d_pos, &ctx->d_x_prev, &ctx->d_vel, &ctx->d_inv_mass,
+                &ctx->d_rb_data, &ctx->d_rb_pos_prev, &ctx->d_rb_imp_sub,
+                &ctx->B, &ctx->V, &ctx->R, const_cast<float*>(&dt_sub), &upd_u
+            };
+            if (!ctx->gpu->launch(ctx->k_update_vel, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, u_args)) return false;
+        }
+        return true;
+    };
+
+    const bool use_graph = ctx->gpu->has_graphs() && !ctx->graph_failed && !chrono_env_disabled("CHRONO_USE_GRAPH") && (num_steps >= 2 || ctx->step_graph_exec != nullptr);
+    if (use_graph) {
+        const bool match = (ctx->step_graph_exec != nullptr) &&
+            ctx->g_R == ctx->R && ctx->g_sub == substeps && ctx->g_it == iters &&
+            ctx->g_hf == has_floor && ctx->g_sc == enable_self_col && ctx->g_upd == update_dyn_rb &&
+            ctx->g_dt == dt && ctx->g_cs == comp_stretch && ctx->g_cb == comp_bend &&
+            ctx->g_rd == rayleigh_damp && ctx->g_th == thickness &&
+            ctx->g_rho == rho_air && ctx->g_cd == cd && ctx->g_cl == cl &&
+            ctx->g_wx == wx && ctx->g_wy == wy && ctx->g_wz == wz &&
+            ctx->g_gx == gx && ctx->g_gy == gy && ctx->g_gz == gz &&
+            ctx->g_fz == floor_z && ctx->g_muk == mu_k && ctx->g_mus == mu_s && ctx->g_vs == stribeck_vs;
+        if (!match) {
+            v3_invalidate_graph(ctx);
+            if (ctx->gpu->stream_begin_capture(ctx->stream)) {
+                bool body_ok = emit_one_step();
+                void* graph = nullptr;
+                bool end_ok = ctx->gpu->stream_end_capture(ctx->stream, graph);
+                if (body_ok && end_ok && graph) {
+                    void* gexec = nullptr;
+                    if (ctx->gpu->graph_instantiate(gexec, graph) && gexec) {
+                        ctx->step_graph_exec = gexec;
+                        ctx->g_R = ctx->R; ctx->g_sub = substeps; ctx->g_it = iters;
+                        ctx->g_hf = has_floor; ctx->g_sc = enable_self_col; ctx->g_upd = update_dyn_rb;
+                        ctx->g_dt = dt; ctx->g_cs = comp_stretch; ctx->g_cb = comp_bend;
+                        ctx->g_rd = rayleigh_damp; ctx->g_th = thickness;
+                        ctx->g_rho = rho_air; ctx->g_cd = cd; ctx->g_cl = cl;
+                        ctx->g_wx = wx; ctx->g_wy = wy; ctx->g_wz = wz;
+                        ctx->g_gx = gx; ctx->g_gy = gy; ctx->g_gz = gz;
+                        ctx->g_fz = floor_z; ctx->g_muk = mu_k; ctx->g_mus = mu_s; ctx->g_vs = stribeck_vs;
+                    } else {
+                        ctx->graph_failed = true;
+                    }
+                    ctx->gpu->graph_destroy(graph);
+                } else {
+                    if (graph) ctx->gpu->graph_destroy(graph);
+                    ctx->graph_failed = true;
+                }
+            } else {
+                ctx->graph_failed = true;
+            }
+        }
+    }
+
+    if (use_graph && ctx->step_graph_exec) {
+        for (int32_t st = 0; st < num_steps; ++st) {
+            if (!ctx->gpu->graph_launch(ctx->step_graph_exec, ctx->stream)) return -1;
+        }
+    } else {
+        for (int32_t st = 0; st < num_steps; ++st) {
+            if (!emit_one_step()) return -1;
+        }
+    }
+    if (sync_after) {
+        if (!ctx->gpu->sync_stream(ctx->stream)) return -1;
+    }
+    return 0;
+}
+
+HS_EXPORT int ccloth_get_state(
+    void* handle,
+    float* pos_out,
+    float* vel_out,
+    float* rb_data_out,
+    float* rb_imp_step_out)
+{
+    auto* ctx = static_cast<ChronoClothCtx*>(handle);
+    if (!ctx) return -1;
+    ctx->gpu->sync_stream(ctx->stream);
+    const size_t v_bytes = static_cast<size_t>(ctx->B) * ctx->V * 3u * sizeof(float);
+    if (pos_out && !ctx->gpu->memcpy_d2h(pos_out, ctx->d_pos, v_bytes)) return -1;
+    if (vel_out && !ctx->gpu->memcpy_d2h(vel_out, ctx->d_vel, v_bytes)) return -1;
+    if (ctx->R > 0u) {
+        const size_t rb_bytes = static_cast<size_t>(ctx->B) * ctx->R * CSOFT_RB_STRIDE_H * sizeof(float);
+        const size_t imp_bytes = static_cast<size_t>(ctx->B) * ctx->R * 6u * sizeof(float);
+        if (rb_data_out && !ctx->gpu->memcpy_d2h(rb_data_out, ctx->d_rb_data, rb_bytes)) return -1;
+        if (rb_imp_step_out && !ctx->gpu->memcpy_d2h(rb_imp_step_out, ctx->d_rb_imp_step, imp_bytes)) return -1;
+    }
+    return 0;
+}

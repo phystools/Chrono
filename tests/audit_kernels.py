@@ -22,7 +22,7 @@ METAL_DIR = NATIVE_DIR / "metal"
 
 def extract_gpu_kernels() -> set[str]:
     names: set[str] = set()
-    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu"):
+    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu"):
         txt = (NATIVE_DIR / fname).read_text(encoding="utf-8")
         for m in re.finditer(r"GPU_GLOBAL(?:\s+[A-Z0-9_]+(?:\([^)]*\))?)?\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
             names.add(m.group(1))
@@ -31,7 +31,7 @@ def extract_gpu_kernels() -> set[str]:
 
 def extract_metal_kernels() -> set[str]:
     names: set[str] = set()
-    for fname in ("gpu_physics.metal", "chrono_rng_utils.metal", "ppo_kernels.metal"):
+    for fname in ("gpu_physics.metal", "chrono_rng_utils.metal", "ppo_kernels.metal", "gpu_soft_cloth.metal"):
         txt = (METAL_DIR / fname).read_text(encoding="utf-8")
         for m in re.finditer(r"\bkernel\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
             names.add(m.group(1))

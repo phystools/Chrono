@@ -159,6 +159,16 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"ppo_step_state_f32",           "PPUUUU"},
         {"hypersim_gen_perm_dev_f32",    "PPU"},
         {"fp8_gather_u8_dual_t_f32",     "PPPPPUUUU"},
+        // Chrono V3 Matrix-Free Batched Soft-Body & Cloth XPBD (9)
+        {"chrono_soft_predict_f32",        "PPPPPPPPPPUUUUUUUUUUUU"},
+        {"chrono_soft_snh_color_f32",      "PPPPPPPPPUUUUUUUUUU"},
+        {"chrono_soft_contact_f32",        "PPPPPPPPPUUUUUUUUUU"},
+        {"chrono_soft_update_vel_f32",     "PPPPPPPUUUUU"},
+        {"chrono_cloth_aero_f32",          "PPPPUUUUUUUUU"},
+        {"chrono_cloth_predict_f32",       "PPPPPPPPPPPUUUUUUUUUU"},
+        {"chrono_cloth_stretch_color_f32", "PPPPPPPUUUUUUU"},
+        {"chrono_cloth_bend_color_f32",    "PPPPPPUUUUUU"},
+        {"chrono_cloth_self_contact_f32",  "PPPPPPUUUU"},
     };
     auto it = kSpecs.find(name);
     return (it != kSpecs.end()) ? it->second : nullptr;

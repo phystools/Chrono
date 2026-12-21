@@ -68,8 +68,14 @@ from .soft_body import (
     make_tet_box,
     make_tet_sphere,
 )
+from .soft_gpu import (
+    ChronoClothGPU,
+    ChronoSoftBodyGPU,
+    pack_rigid_primitives,
+    unpack_rigid_primitives,
+)
 
-__version__ = "2.1.0"
+__version__ = "3.0.0-alpha.1"
 
 __all__ = [
     "__version__",
@@ -78,10 +84,12 @@ __all__ = [
     "CONTACT_MATERIAL_PRESETS",
     "ActuatorCharacterization",
     "AtmosphereConfig",
+    "ChronoClothGPU",
     "ChronoDR",
     "ChronoModelData",
     "ChronoPhysics",
     "ChronoPPO",
+    "ChronoSoftBodyGPU",
     "ChronoVecEnv",
     "ClothMaterial",
     "ClothModelData",
@@ -125,11 +133,13 @@ __all__ = [
     "make_tet_box",
     "make_tet_sphere",
     "newton_to_mjcf_xml",
+    "pack_rigid_primitives",
     "physics_config_from_args",
     "physx_usd_to_mjcf_xml",
     "resolve_gpu_module",
     "sdf_to_mjcf_xml",
     "shared_lib_path",
+    "unpack_rigid_primitives",
     "urdf_to_mjcf_xml",
     "usda_to_mjcf_xml",
 ]
