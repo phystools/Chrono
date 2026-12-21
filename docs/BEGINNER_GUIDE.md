@@ -106,12 +106,13 @@ Follow these four short steps to go from zero setup to training a real quadruped
 
 ### Step 1 — Try in 1 Click (Google Colab) or Build Locally in 1 Command
 
-**Option A — Zero Local Setup (1-Click Google Colab Speedrun + Live MuJoCo Video):**
-Click the badge below to launch [`examples/chrono_v2_quickstart.ipynb`](../examples/chrono_v2_quickstart.ipynb) directly on a free Google Colab T4 or L4 GPU — then click the single **▶ Run** button (or press `Ctrl+F9`):
+**Option A — Zero Local Setup (1-Click Google Colab Demos — press `▶` or `Ctrl+F9`):**
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)
-
-In one click, the notebook compiles Chrono's CUDA backend in parallel (`chrono-build --backend cuda --fast`), verifies sub-millimeter MuJoCo 4.1 parity, benchmarks `--light` vs. `--accurate` at millions of env-steps/s, trains ~1M steps of quadruped locomotion with `--accurate` + `ChronoDR`, and **autoplays a side-by-side Before vs. After video rendered zero-shot inside CPU MuJoCo 4.1**.
+| 1-Click Colab Notebook | What It Runs Automatically | Launch |
+|---|---|---|
+| **RL Locomotion Speedrun + MuJoCo 4.1 Video** | Parallel CUDA build → sub-mm parity → `--light`/`--accurate` roofline → ~1M steps in seconds → Before/After MuJoCo video | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb) |
+| **V4.1 Non-PPO Fast Training & Render2Sim2Real** | Parallel CUDA build → headless ACES PBR FPS → 1-Step Consistency Flow CUDA Graph → trains a visuomotor Flow-Matching policy from GPU RGB-D in seconds + video | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb) |
+| **V4.1 Soft Bodies, Cloth & Photorealistic VLM Eval** | Parallel CUDA build → V3 GPU soft-body & cloth benchmark → Mitsuba 3 Poly Haven HDRI render → live `Qwen2.5-VL` evaluation + video | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb) |
 
 **Option B — Local Machine (NVIDIA CUDA, AMD ROCm, Apple Silicon Metal, or Laptop iGPU):**
 ```bash
@@ -165,7 +166,7 @@ python examples/01_quadruped_parity.py --backend auto --steps 50
 
 You should see sub-millimeter position agreement (`|dz| ≈ 0.33 mm` at step 25) and matching contact counts (`ncon = 4`).
 
-When you are ready to bring **your own robot or scene**, Chrono converts assets in **1 line** from **NVIDIA PhysX / Isaac Sim / Isaac Lab OpenUSD (`.usda`/`.usd`/`.usdc`)**, **Newton / NVIDIA Warp (`newton.Model`, `ModelBuilder`, `warp.sim`, `.json`)**, **MuJoCo-Warp / MJX**, **Brax**, **PyBullet URDF (`.urdf`)**, **Gazebo SDF (`.sdf`)**, and **MuJoCo MJCF (`.xml`)** — with zero hard dependency on Omniverse/Warp/Brax — and automatically maps joint limits (deg → rad), `DriveAPI` PD gains, `PhysicsMaterialAPI` Stribeck friction, and `--accurate` configs (backed by **189 zero-`sorry` Lean 4 proofs** in [`proofs/lean4/`](../proofs/lean4/)):
+When you are ready to bring **your own robot or scene**, Chrono converts assets in **1 line** from **NVIDIA PhysX / Isaac Sim / Isaac Lab OpenUSD (`.usda`/`.usd`/`.usdc`)**, **Newton / NVIDIA Warp (`newton.Model`, `ModelBuilder`, `warp.sim`, `.json`)**, **MuJoCo-Warp / MJX**, **Brax**, **PyBullet URDF (`.urdf`)**, **Gazebo SDF (`.sdf`)**, and **MuJoCo MJCF (`.xml`)** — with zero hard dependency on Omniverse/Warp/Brax — and automatically maps joint limits (deg → rad), `DriveAPI` PD gains, `PhysicsMaterialAPI` Stribeck friction, and `--accurate` configs (backed by **213 zero-`sorry` Lean 4 proofs** in [`proofs/lean4/`](../proofs/lean4/)):
 
 ```python
 from chrono import ChronoDR, ChronoPhysics, DRConfig, convert_from, from_newton, from_physx_usd

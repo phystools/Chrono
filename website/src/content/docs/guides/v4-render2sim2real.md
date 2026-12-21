@@ -5,9 +5,14 @@ description: Headless batched GPU PBR Render2Sim2Real (2.32M FPS Blackwell), zer
 
 **Chrono V4 & V4.1** (`v4.1.0-alpha.1`) expand Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a full **Render2Sim2Real** visual simulator and **zero-copy GPU-accelerated embodied-AI** platform for **ACT**, **1-Step/2-Step Shortcut Consistency Flow & DDIM Diffusion**, **Vision-Language-Action (VLA)** models, **Latent World Models + GPU-Batched MPPI**, **FastTD3/SAC**, **Flash-SDPA Decision Transformers**, **live open-weights VLMs (`Qwen2.5-VL-7B-Instruct`)**, and **LeRobot** dataset export.
 
+:::tip[Run V4.1 in 1 Click on Google Colab]
+- **[V4.1 Non-PPO Fast Training & Render2Sim2Real ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb)** — Compile CUDA, benchmark headless ACES PBR & 1-Step Consistency Flow, and train a visuomotor policy from GPU RGB-D in seconds.
+- **[V4.1 Soft Bodies, Cloth & Photorealistic VLM Eval ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb)** — Benchmark V3 GPU soft bodies & cloth, render with Mitsuba 3 + Poly Haven HDRI, and query live `Qwen2.5-VL`.
+:::
+
 ## 1. Key Capabilities (V4 → V4.1)
 
-1. **V4.1 Fast-Path Headless GPU PBR Render2Sim2Real (`ChronoRenderGPU`, `gpu_render.gpu`, `metal/gpu_render.metal`):**
+1. **V4.1 Fast-Path Headless GPU PBR Render2Sim2Real (`ChronoRendererGPU`, `gpu_render.gpu`, `metal/gpu_render.metal`):**
    - **4 zero-spill kernels** (`chrono_render_mesh_aabb_f32`, `chrono_render_rigid_f32`, `chrono_render_mesh_f32`, `chrono_render_post_f32`), bringing Chrono to **`87/87` 3-way CUDA/ROCm/Metal ABI parity** with **`0 bytes` register spills** across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` (`nvcc 13.0.88`) and `gfx1032`.
    - Cooperative **`chrono_render_mesh_aabb_f32`** (`1` block/env) eliminates `128×` redundant per-block AABB reduction and drops `chrono_render_mesh_f32` shared memory from **`3,072 B → 0 B`** (`35 → 27` VGPRs on `gfx1032`).
    - **`5,120 B` SMEM geom cache** (`n_geoms <= 64`, `0.0000/255` exact parity vs. global fallback), **2D `(16, 8)` pixel tiles**, **Cook-Torrance GGX PBR + 4 procedural materials** (`wood`, `marble`, `brushed_metal`, `fabric` alongside V4.0 `smooth`), **ACES Filmic (`enable_post=2`)** alongside Lean-verified Reinhard (`enable_post=1`), cached **CUDA/HIP Graph capture** with async 4-byte `d_frame_seed`, and non-blocking GPU-event V3 deformable mesh sync.
@@ -26,18 +31,18 @@ description: Headless batched GPU PBR Render2Sim2Real (2.32M FPS Blackwell), zer
 
 ```python
 from chrono import (
-    CameraSpec, ChronoRenderGPU, CompiledPolicyAccelerator,
+    CameraSpec, ChronoRendererGPU, CompiledPolicyAccelerator,
     ConsistencyFlowPolicyAdapter, ShortcutConsistencyFlowNet,
-    gpu_preprocess_rgbd, sample_visual_dr,
+    VisualDRConfig, gpu_preprocess_rgbd,
 )
 
 # 1. Headless Batched GPU PBR Rendering (Cook-Torrance GGX + ACES Filmic, CUDA-Graphed)
-cams = [CameraSpec.look_at(pos=(1.1, -0.9, 0.75), target=(0.0, 0.0, 0.15), fov_y_deg=55.0)]
-ren = ChronoRenderGPU(B=256, n_cams=1, width=128, height=128, max_geoms=16, backend="cuda")
-ren.set_cameras(cams)
-ren.set_visual_dr(sample_visual_dr(B=256, seed=42, randomize=True))
-ren.set_rigid_geoms(geoms)                           # material_mode: "smooth"|"wood"|"marble"|"brushed_metal"|"fabric"
-ren.render(frame_seed=0, aces_tonemap=True)
+cam = CameraSpec.look_at(eye=(1.1, -0.9, 0.75), target=(0.0, 0.0, 0.15), fov_y_deg=55.0, width=128, height=128)
+ren = ChronoRendererGPU(B=256, n_cams=1, width=128, height=128, max_geoms=16, backend="cuda")
+ren.set_cameras(cam)
+ren.set_visual_dr(VisualDRConfig.sim2real_default().sample_batch(256))
+ren.set_geoms(geoms)                                 # material_mode: "smooth"|"wood"|"marble"|"brushed_metal"|"fabric"
+ren.render(frame_seed=0, enable_post=2)              # enable_post=2 -> ACES Filmic PBR
 
 # 2. Zero-Copy CUDA Views + Fused GPU RGB-D (0 CPU Copies!) + 1-Step Consistency Flow
 views = ren.torch_views()                            # rgb_u8, depth_f32, seg_i32, rgb_f32 directly in VRAM

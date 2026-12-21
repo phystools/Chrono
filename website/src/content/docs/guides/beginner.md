@@ -109,8 +109,10 @@ Follow these four short steps to go from zero setup to training a real quadruped
 
 ### Step 1 — Try in 1 Click (Google Colab) or Build Locally in 1 Command
 
-:::tip[No Local GPU Needed — 1-Click Google Colab Speedrun + Live MuJoCo Video]
-Launch our 1-click notebook directly on a free Google Colab T4 or L4 GPU: **[Open Chrono v2.0.0 1-Click Speedrun in Google Colab ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)**. Press **▶ Run** (or `Ctrl+F9`) to compile CUDA in parallel (`--fast`), verify sub-mm MuJoCo 4.1 parity, benchmark `--light` vs. `--accurate`, train ~1M quadruped steps in seconds, and **autoplay a side-by-side Before vs. After MuJoCo 4.1 zero-shot video**.
+:::tip[No Local GPU Needed — Three 1-Click Google Colab Notebooks (Press ▶ or Ctrl+F9)]
+1. **[RL Locomotion Speedrun + MuJoCo 4.1 Video ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)** — Parallel CUDA build, sub-mm parity, roofline bench, ~1M steps in seconds, Before/After MuJoCo video.
+2. **[V4.1 Non-PPO Fast Training & Render2Sim2Real ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb)** — Headless ACES PBR FPS, 1-Step Consistency Flow CUDA Graph, live visuomotor Flow-Matching training from GPU RGB-D in seconds + video.
+3. **[V4.1 Soft Bodies, Cloth & Photorealistic VLM Eval ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb)** — V3 GPU soft-body/cloth throughput, Mitsuba 3 Poly Haven HDRI render, and live `Qwen2.5-VL` evaluation + video.
 :::
 
 Or install and compile locally in one command (auto-detects **NVIDIA CUDA**, **AMD ROCm**, or **Apple Silicon Metal**):

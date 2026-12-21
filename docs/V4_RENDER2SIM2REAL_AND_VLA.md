@@ -2,6 +2,10 @@
 
 **Chrono V4 & V4.1** (`v4.1.0-alpha.1`) extend Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a complete **Render2Sim2Real** visual simulation and **zero-copy GPU-accelerated embodied-AI** platform supporting **ACT**, **1-Step/2-Step Shortcut Consistency Flow & DDIM Diffusion**, **Vision-Language-Action (VLA)** models, **Latent World Models + GPU-Batched MPPI**, **FastTD3/SAC**, **Flash-SDPA Decision Transformers**, **live open-weights VLMs (`Qwen2.5-VL-7B-Instruct`)**, and **LeRobot** dataset export — backed by **`213` machine-checked Lean 4 theorems (`0 sorry`, `0 admit`)** and **`87/87` zero-spill GPU kernels** across all 6 NVIDIA generations and AMD RDNA2.
 
+> **Try V4.1 in 1 Click on Google Colab:**
+> - [![Open In Colab: Non-PPO Fast Training](https://img.shields.io/badge/Colab-V4.1%20Non--PPO%20Fast%20Training-f9ab00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb) — Build CUDA, benchmark Render2Sim2Real & 1-Step Consistency Flow, and train a visuomotor policy in seconds.
+> - [![Open In Colab: Soft Bodies & Photorealistic VLM Eval](https://img.shields.io/badge/Colab-V4.1%20Soft%20Body%20%26%20VLM%20Eval-f9ab00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb) — V3 GPU soft bodies & cloth, Mitsuba 3 Poly Haven HDRI rendering, and live `Qwen2.5-VL` evaluation.
+
 ---
 
 ## 1. Architecture Overview (Zero-Copy GPU Physics → Render2Sim2Real → 6-Family Non-PPO Zoo)
@@ -79,18 +83,18 @@ Chrono V4.1 preserves **zero hard `torch` import at module top** (`import chrono
 
 ```python
 from chrono import (
-    CameraSpec, ChronoRenderGPU, CompiledPolicyAccelerator,
+    CameraSpec, ChronoRendererGPU, CompiledPolicyAccelerator,
     ConsistencyFlowPolicyAdapter, ShortcutConsistencyFlowNet,
-    gpu_preprocess_rgbd, sample_visual_dr,
+    VisualDRConfig, gpu_preprocess_rgbd,
 )
 
 # 1. Headless Batched GPU PBR Render2Sim2Real (ACES Filmic + Procedural Materials)
-cams = [CameraSpec.look_at(pos=(1.1, -0.9, 0.75), target=(0.0, 0.0, 0.15), fov_y_deg=55.0)]
-ren = ChronoRenderGPU(B=256, n_cams=1, width=128, height=128, max_geoms=16, backend="cuda")
-ren.set_cameras(cams)
-ren.set_visual_dr(sample_visual_dr(B=256, seed=42, randomize=True))
-ren.set_rigid_geoms(geoms)                           # material_mode: "smooth"|"wood"|"marble"|"brushed_metal"|"fabric"
-ren.render(frame_seed=0, aces_tonemap=True)          # enable_post=2: Cook-Torrance GGX + ACES Filmic (CUDA-Graphed)
+cam = CameraSpec.look_at(eye=(1.1, -0.9, 0.75), target=(0.0, 0.0, 0.15), fov_y_deg=55.0, width=128, height=128)
+ren = ChronoRendererGPU(B=256, n_cams=1, width=128, height=128, max_geoms=16, backend="cuda")
+ren.set_cameras(cam)
+ren.set_visual_dr(VisualDRConfig.sim2real_default().sample_batch(256))
+ren.set_geoms(geoms)                                 # material_mode: "smooth"|"wood"|"marble"|"brushed_metal"|"fabric"
+ren.render(frame_seed=0, enable_post=2)              # enable_post=2: Cook-Torrance GGX + ACES Filmic (CUDA-Graphed)
 
 # 2. Zero-Copy CUDA Tensor Views + Fused GPU RGB-D Preprocessing (0 CPU Copies!)
 views = ren.torch_views()                            # {"rgb_u8", "depth_f32", "seg_i32", "rgb_f32"} on CUDA
