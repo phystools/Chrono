@@ -15,10 +15,11 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
     Drop-in MuJoCo 4.1 MJCF compatibility across <strong>NVIDIA CUDA</strong>, <strong>AMD ROCm</strong>, <strong>Apple Silicon Metal 3/4</strong>, and <strong>256&nbsp;MiB CPU iGPUs</strong> — built for human engineers and AI coding agents.
   </p>
   <div class="chrono-cta-row">
-    <a class="chrono-btn chrono-btn--primary" href="/Chrono/guides/beginner/">Get Started &rarr;</a>
+    <a class="chrono-btn chrono-btn--primary" href="/Chrono/guides/beginner/">Beginner Tutorial &rarr;</a>
+    <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb">Try in Colab &#8599;</a>
     <a class="chrono-btn" href="/Chrono/guides/v2-physics-and-verification/">v2.0 Accurate Physics &amp; Proofs</a>
     <a class="chrono-btn" href="/Chrono/benchmarks/">Benchmarks</a>
-    <a class="chrono-btn" href="/Chrono/guides/studio/">Chrono Studio</a>
+    <a class="chrono-btn" href="/Chrono/leaderboard/">Leaderboard</a>
   </div>
 </div>
 
@@ -68,7 +69,10 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 git clone https://github.com/phystools/Chrono.git
 cd Chrono
 pip install -e .
+chrono-build --backend auto   # Auto-detects CUDA / ROCm / Apple Metal
 ```
+
+Or run directly in your browser with zero local setup via the **[1-Click Google Colab Quickstart Notebook](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)**!
 
 <Tabs>
   <TabItem label="Linux CUDA">

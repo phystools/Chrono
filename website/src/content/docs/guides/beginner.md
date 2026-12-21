@@ -1,6 +1,6 @@
 ---
-title: "Beginner's Guide"
-description: "Plain-English guide to Chrono GPU physics, RL training, compression, and Sim2Sim transfer."
+title: "Beginner's Guide & Tutorial"
+description: "Plain-English guide to Chrono GPU physics plus a hands-on 5-minute Zero-to-Sim2Sim tutorial (1-click Colab, make_env, --accurate, ChronoDR, and Leaderboard)."
 ---
 
 Welcome to **Chrono**! This guide explains everything you need to understand and use Chrono — even if you have never built a robotics simulator, trained a reinforcement learning policy, or programmed a GPU before. Nothing is hand-waved: every concept is explained in plain English while preserving real engineering depth.
@@ -45,7 +45,7 @@ Every tiny slice of simulated time (called a **substep**, typically `dt = 0.004 
 3. **Contact Constraint Solver (Delassus SPG):**
    - Without contact forces, the robot's feet would pass right through the floor.
    - Chrono builds the **Delassus matrix** — a small matrix describing how pushing at contact $i$ moves contact $j$ through the robot's connected joints — and runs a **Projected Gauss-Seidel (SPG)** solver to find exact non-penetrating normal forces and Coulomb friction cone forces (`|f_tangent| <= mu * f_normal`).
-   - Chrono automatically sorts environments into 3 warp-coherent tiers (`1–10`, `11–21`, `22–32` contacts) so every GPU thread group solves its entire contact matrix inside ultra-fast **on-chip registers** with zero slow memory spills.
+   - Chrono automatically sorts environments into **4 warp-coherent tiers** (`1–5`, `6–10`, `11–21`, `22–32` contacts) and eliminates independent kinematic tree branches in parallel so every GPU thread group solves its entire contact matrix inside ultra-fast **on-chip registers** with **zero register spills**.
 
 4. **Integration (Epilogue):**
    - Apply the solved contact impulses to the joint velocities (`qvel`) and advance the joint positions (`qpos`) forward by `dt`.
@@ -75,7 +75,7 @@ Modern GPUs are astonishingly fast at arithmetic — a modern GPU can do **tens 
 - Main VRAM (GDDR6 / HBM3 / system DDR5 on an integrated GPU) is a narrow hallway to the pantry.
 - **Registers** and **L1 / L2 Cache** are the cutting boards right in front of each chef — 10× to 100× faster than walking down the hallway!
 
-If your simulator constantly walks back to VRAM for uncompressed data, 90% of your chefs sit idle waiting for ingredients. **Chrono v1.0 attacks this bottleneck with lossless compression and hardware-aware tiling:**
+If your simulator constantly walks back to VRAM for uncompressed data, 90% of your chefs sit idle waiting for ingredients. **Chrono v2.0.0 attacks this bottleneck with lossless compression and hardware-aware tiling:**
 
 | Technique | Plain-English Explanation | Real Impact |
 |---|---|---|
@@ -88,7 +88,7 @@ If your simulator constantly walks back to VRAM for uncompressed data, 90% of yo
 | **Static GPU Graphs** | Captures the entire rollout and multi-epoch PPO loop into reusable GPU command graphs so the CPU launches hundreds of kernels in 1 single call. | Eliminates CPU launch stalls completely. |
 
 #### Can Chrono Really Train on a CPU's Integrated GPU (iGPU)?
-**Yes!** Normally, CPU integrated GPUs (like AMD Radeon 680M/780M/890M or Apple M1–M4 base chips) choke on RL training because system DDR5 RAM has only ~50–100 GB/s of bandwidth (6×–30× slower than a discrete GPU). Because Chrono v1.0 compresses the physics working set by ~13×, removes FP32 hidden buffers, and tiles both physics (`512–1024` envs) and PPO (`micro_mb = 1024`) to fit inside the iGPU's on-chip L2/System Level Cache, **you can train real continuous-control RL policies directly on a laptop's built-in CPU graphics** with `CHRONO_IGPU_MODE=1`!
+**Yes!** Normally, CPU integrated GPUs (like AMD Radeon 680M/780M/890M or Apple M1–M4 base chips) choke on RL training because system DDR5 RAM has only ~50–100 GB/s of bandwidth (6×–30× slower than a discrete GPU). Because Chrono compresses the physics working set by ~13×–19.5×, removes FP32 hidden buffers, and tiles both physics (`512–1024` envs) and PPO (`micro_mb = 1024`) to fit inside the iGPU's on-chip L2/System Level Cache, **you can train real continuous-control RL policies directly on a laptop's built-in CPU graphics** with `CHRONO_IGPU_MODE=1`!
 
 ---
 
@@ -103,88 +103,94 @@ Chrono makes Sim2Sim effortless because:
 
 ---
 
-## 3. Quickstart: Two Ways to Start in 5 Minutes
+## 3. Hands-On Tutorial: Zero to Sim2Sim in 5 Minutes
 
-### Option A — No-Code Visual Way: **Chrono Studio GUI**
+Follow these four short steps to go from zero setup to training a real quadruped policy on a GPU, checking its accuracy against MuJoCo 4.1, and benchmarking your own hardware.
 
-Launch the built-in local web studio (requires only standard Python 3 — zero extra web packages!):
+### Step 1 — Try in 1 Click (Google Colab) or Build Locally in 1 Command
+
+:::tip[No Local GPU Needed — Try in Google Colab]
+Launch our 60-second notebook directly on a free Google Colab T4 or L4 GPU: **[Open Chrono v2.0.0 Quickstart in Google Colab ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)**. It compiles CUDA automatically, verifies sub-millimeter MuJoCo parity, benchmarks `--light` vs. `--accurate`, and trains 2,048 quadrupeds with a live reward curve.
+:::
+
+Or install and compile locally in one command (auto-detects **NVIDIA CUDA**, **AMD ROCm**, or **Apple Silicon Metal**):
 
 ```bash
-chrono-studio
+git clone https://github.com/phystools/Chrono.git
+cd Chrono
+pip install -e ".[mujoco]"
+chrono-build --backend auto
 ```
 
-Your browser opens `http://127.0.0.1:8765` with three guided tabs:
-1. **MJCF Inspector:** Drop in any MuJoCo `.xml` robot file to inspect its bodies, joints, actuators, compatibility, and estimated VRAM & speed across every GPU (including CPU iGPUs).
-2. **Pipeline Translator:** Pick your source framework (`rsl_rl`, `mjlab`, Isaac Lab, Gymnasium/SB3) and your GPU hardware — Chrono Studio generates a ready-to-run, hardware-tuned Chrono training script with exact environment variables.
-3. **Sim2Sim Transfer Staging:** Convert checkpoints (`Chrono ↔ PyTorch/rsl_rl ↔ ONNX`) and run automated one-click physics parity verification between Chrono and MuJoCo 4.1.0.
+*(Prefer a visual no-code workflow? Run `chrono-studio` to open `http://127.0.0.1:8765`, inspect any MJCF/URDF/SDF/USDA robot, fit real motor CSV data, and generate hardware-tuned training scripts.)*
 
-### Option B — 15 Lines of Python (Any MuJoCo Robot)
+---
 
-First, compile the native runtime once for your platform:
-- **Linux NVIDIA CUDA:** `bash chrono/native/build_cuda.sh`
-- **Windows AMD ROCm:** `powershell -ExecutionPolicy Bypass -File chrono/native/build_rocm.ps1`
-- **macOS Apple Silicon Metal:** `bash chrono/native/build_metal.sh`
+### Step 2 — Run a 3-Line GPU RL Environment (`make_env` + `--accurate` + `ChronoDR`)
 
-Then step any MuJoCo MJCF model on your GPU and train with standalone `ChronoPPO`:
+Chrono ships with built-in starter robots (`"quadruped"`, `"fixed_arm"`) and a Gymnasium-compatible vectorized wrapper (`make_env`) so you can run thousands of parallel worlds in three lines:
 
 ```python
-import mujoco
 import numpy as np
-from chrono import extract_mujoco_model
-from chrono import ChronoPhysics
-from chrono import ChronoPPO
+from chrono import ChronoPPO, make_env
 
-# 1. Load any MuJoCo MJCF robot (humanoid, quadruped, robotic arm, etc.)
-mj_model = mujoco.MjModel.from_xml_path("path/to/your_robot.xml")
-hs_model = extract_mujoco_model(mj_model)
+# 1. Spin up 2,048 parallel quadrupeds with --accurate physics & GPU Domain Randomization
+env = make_env("quadruped", num_envs=2048, mode="accurate", dr=True, dr_strength=0.5)
+ppo = ChronoPPO(obs_dim=env.obs_dim, act_dim=env.act_dim, num_envs=2048, steps_per_env=16)
 
-# 2. Create 2,048 parallel GPU physics worlds (auto-detects CUDA / ROCm / Metal / iGPU!)
-B = 2048
-sim = ChronoPhysics(hs_model, B=B, backend="auto")
-ppo = ChronoPPO(obs_dim=hs_model.nq + hs_model.nv, act_dim=hs_model.nu, num_envs=B, steps_per_env=24)
+# 2. Reset all 2,048 worlds on GPU and take one 50 Hz control step (5 x 4 ms substeps)
+obs, info = env.reset(seed=42)
+out = ppo.act(obs)
+next_obs, reward, terminated, truncated, step_info = env.step(out["actions"])
 
-# 3. Reset all worlds and step 50 Hz control (5 x 4ms physics substeps)
-qpos = np.broadcast_to(mj_model.qpos0.astype(np.float32), (B, hs_model.nq)).copy()
-qvel = np.zeros((B, hs_model.nv), dtype=np.float32)
-ctrl = np.zeros((B, hs_model.nu), dtype=np.float32)
-sim.set_state(qpos, qvel, ctrl)
-sim.step(num_steps=1, decimation=5, pg_iters=16)
-
-state = sim.get_state()
-print("Backend:", sim.backend_name, "| Device:", sim.device_name, "| Mean contacts:", state["ncon"].mean())
-sim.close()
+print(f"Device: {info['device']} ({info['backend']}) | Mean reward: {reward.mean():+.3f} | Contacts: {step_info['ncon'].mean():.1f}")
+env.close()
 ppo.close()
 ```
 
-### Running on a Laptop CPU Integrated GPU (iGPU)
-
-Just set one environment variable before running your script:
+Run the full ready-made training demo (15 PPO iterations in seconds):
 
 ```bash
-# Linux / macOS
-CHRONO_IGPU_MODE=1 python your_train_script.py
-
-# Windows PowerShell
-$env:CHRONO_IGPU_MODE = "1"; python your_train_script.py
+python examples/05_gymnasium_quadruped.py --accurate --dr --backend auto
 ```
 
-Chrono automatically shrinks tile sizes (`512–1024` envs), caps PPO micro-batches to `1024`, drops FP32 hidden buffers, and keeps the working set inside your iGPU's on-chip L2 cache.
+---
 
-### Choosing `--light` vs. `--accurate` Physics Modes
+### Step 3 — Verify Sim2Sim Parity & Bring Your Own Robot
 
-Chrono includes two built-in physics fidelity modes:
+Before trusting any simulator for real hardware, always verify that its physics matches reference MuJoCo 4.1.0:
 
-- **`--light` (default):** Maximum roofline throughput for fast early exploration and large-batch training.
-- **`--accurate`:** Adds real-world **Stribeck stick-slip friction**, **non-adhesive Hunt–Crossley viscoelastic compliance**, **3D torsional spin & rolling contact resistance**, **electromechanical motor envelopes** (back-EMF, thermal derating, backlash, dry friction), and **ground-level ISA aerodynamics** (defaults to `0 m` elevation, `1.225 kg/m³` air density, zero wind — customizable with `--elevation` and `--wind`). Every law is formally verified in **Lean 4** (`proofs/lean4/`, `29` zero-`sorry` theorems).
+```bash
+python examples/01_quadruped_parity.py --backend auto --steps 50
+```
+
+You should see sub-millimeter position agreement (`|dz| ≈ 0.33 mm` at step 25) and matching contact counts (`ncon = 4`).
+
+When you are ready to load **your own robot**, Chrono accepts **MuJoCo MJCF (`.xml`)**, **URDF (`.urdf`)**, **Gazebo SDF (`.sdf`)**, and **OpenUSD (`.usda`)** directly — and you can toggle between `--light` (maximum speed) and `--accurate` (Stribeck stick-slip friction, Hunt–Crossley non-adhesive compliance, 3D torsional/rolling resistance, electromechanical motor curves, and sea-level ISA aerodynamics at `0 m`, `1.225 kg/m³`, zero wind, backed by **35 headline / 129 total zero-`sorry` Lean 4 proofs** in [Accurate Physics, DR & Proofs](/Chrono/guides/v2-physics-and-verification/)):
 
 ```python
 from chrono import ChronoDR, ChronoPhysics, DRConfig, load_robot_model
 
 # Load MJCF (.xml), URDF (.urdf), Gazebo SDF (.sdf), or OpenUSD (.usda)
-md, _ = load_robot_model("your_robot.urdf")
-sim = ChronoPhysics(md, B=2048, mode="accurate")
+md, accurate_cfg = load_robot_model("your_robot.urdf")
+sim = ChronoPhysics(md, B=2048, mode="accurate", physics_config=accurate_cfg)
 sim.apply_domain_randomization(ChronoDR(DRConfig.sim2real_default(), B=2048, nu=md.nu), strength=0.5)
 ```
+
+*(Training on a laptop CPU integrated GPU? Prefix any command with `CHRONO_IGPU_MODE=1` on Linux/macOS or `$env:CHRONO_IGPU_MODE = "1"` in Windows PowerShell to automatically keep memory around ~256–407 MiB inside your iGPU's on-chip L2 cache.)*
+
+---
+
+### Step 4 — Benchmark Your GPU & Join the Community Leaderboard
+
+Measure how fast **your** NVIDIA, AMD, or Apple Silicon GPU runs Chrono in both `--light` and `--accurate` modes:
+
+```bash
+CHRONO_USE_GRAPH=1 chrono-bench --light --batch-sizes 1024,4096,8192,16384 --out my_gpu_light.json
+CHRONO_USE_GRAPH=1 chrono-bench --accurate --batch-sizes 1024,4096,8192,16384 --out my_gpu_accurate.json
+```
+
+Compare your numbers against NVIDIA L4 (`14.29M env/s`), AMD RX 6800S (`3.65M env/s`), and Tesla T4 (`2.60M env/s`) — and open a 1-line PR to add your GPU to the **[Community GPU Leaderboard](/Chrono/leaderboard/)**!
 
 ---
 

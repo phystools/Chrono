@@ -10,6 +10,7 @@ AMD ROCm, Apple Silicon Metal 3/4, and CPU iGPUs.
 """
 
 from .autotune import GpuProfile, detect_gpu_profile, resolve_gpu_module, shared_lib_path
+from .build_cli import build_native, detect_build_backend
 from .characterization import (
     ACTUATOR_PRESETS,
     CONTACT_MATERIAL_PRESETS,
@@ -24,6 +25,7 @@ from .characterization import (
 )
 from .ddp import chan_merge_normalizers, fedavg_state_dicts
 from .domain_randomization import ChronoDR, DRConfig, DRSample
+from .gym_env import BUILTIN_ROBOTS, ChronoVecEnv, make_env
 from .model_extractor import ChronoModelData, extract_mujoco_model
 from .physics import ChronoPhysics
 from .physics_config import (
@@ -42,6 +44,7 @@ __version__ = "2.0.0"
 __all__ = [
     "__version__",
     "ACTUATOR_PRESETS",
+    "BUILTIN_ROBOTS",
     "CONTACT_MATERIAL_PRESETS",
     "ActuatorCharacterization",
     "AtmosphereConfig",
@@ -49,6 +52,7 @@ __all__ = [
     "ChronoModelData",
     "ChronoPhysics",
     "ChronoPPO",
+    "ChronoVecEnv",
     "ContactConfig",
     "ContactMaterialPair",
     "DRConfig",
@@ -58,13 +62,16 @@ __all__ = [
     "PhysicsConfig",
     "RobotCharacterization",
     "add_physics_mode_args",
+    "build_native",
     "chan_merge_normalizers",
     "compute_isa_air_density",
+    "detect_build_backend",
     "detect_gpu_profile",
     "extract_mujoco_model",
     "fedavg_state_dicts",
     "fit_motor_characterization_from_csv",
     "load_robot_model",
+    "make_env",
     "physics_config_from_args",
     "resolve_gpu_module",
     "sdf_to_mjcf_xml",

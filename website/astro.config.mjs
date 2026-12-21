@@ -48,7 +48,7 @@ export default defineConfig({
         { tag: 'meta', attrs: { property: 'og:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
         { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
-        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Chrono v1.0 — 100M humanoid RL steps in 9.1 seconds' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Chrono v2.0.0 — 14.29M quadruped steps/s on L4 & 100M humanoid RL steps in 9.1 s' } },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
         {
@@ -62,7 +62,7 @@ export default defineConfig({
           collapsed: false,
           items: [
             { label: 'Overview & Quickstart', link: '/' },
-            { label: "Beginner's Guide", link: '/guides/beginner/' },
+            { label: "Beginner's Guide & Tutorial", link: '/guides/beginner/' },
           ],
         },
         {
@@ -79,6 +79,7 @@ export default defineConfig({
           collapsed: false,
           items: [
             { label: 'Benchmarks & Roofline', link: '/benchmarks/' },
+            { label: 'Community Leaderboard', link: '/leaderboard/' },
             { label: 'AI Agents & API', link: '/reference/agent-guide/' },
             { label: 'License (MITNC-1.0)', link: '/license/' },
           ],

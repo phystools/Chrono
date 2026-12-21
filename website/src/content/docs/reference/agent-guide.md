@@ -31,6 +31,8 @@ Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migra
 | `chrono/ppo.py` | `ChronoPPO(obs_dim, act_dim, critic_dim=..., hidden_dims=(h0,h1,h2), ...)` | Accepts NumPy arrays OR zero-copy PyTorch CUDA/HIP tensors (`.data_ptr()`) |
 | `chrono/ddp.py` | `fedavg_state_dicts` + `chan_merge_normalizers` (exact float64 incremental Chan merge) | Prevents exponential count drift across multi-GPU DDP workers |
 | `chrono/autotune.py` | `detect_gpu_profile()`, `resolve_gpu_module()`, `shared_lib_path()` | Auto-selects best native binary per backend/arch |
+| `chrono/build_cli.py` | `chrono-build` (`build_native()`, `detect_build_backend()`) | One-command native CUDA / ROCm / Apple Metal builder |
+| `chrono/gym_env.py` | `ChronoVecEnv`, `make_env()`, `BUILTIN_ROBOTS` (`quadruped`, `fixed_arm`) | Gymnasium-compatible vectorized GPU env with `--light`/`--accurate` & `ChronoDR` |
 | `chrono/studio.py` | Zero-dep local web GUI & CLI (`chrono-studio`) for MJCF inspection, pipeline translation, checkpoint conversion, and sim2sim staging | Stdlib `http.server` only; binds `127.0.0.1` |
 
 ---

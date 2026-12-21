@@ -153,7 +153,16 @@ def test_cpu_only() -> None:
         tr = generate_translated_pipeline({"source_framework": "rsl_rl", "target_hardware": "nvidia_h100", "xml_path": str(xml_p)})
         assert "from chrono import ChronoPhysics, ChronoPPO, extract_mujoco_model" in tr["script"]
 
-    print(f"[PASS] CPU-only SDK checks passed (chrono v{chrono.__version__}, DDP Chan merge, Studio inspector/translator).")
+    # 4. Built-in starter robots, chrono-build backend detection & Colab notebook JSON validity
+    import json
+    from chrono import BUILTIN_ROBOTS, detect_build_backend
+    assert "quadruped" in BUILTIN_ROBOTS and "fixed_arm" in BUILTIN_ROBOTS
+    assert detect_build_backend() in ("cuda", "rocm", "metal")
+    nb_path = REPO_ROOT / "examples" / "chrono_v2_quickstart.ipynb"
+    nb_data = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert nb_data.get("nbformat") == 4 and len(nb_data.get("cells", [])) >= 4
+
+    print(f"[PASS] CPU-only SDK checks passed (chrono v{chrono.__version__}, DDP Chan merge, Studio inspector/translator, Gym starters & Colab nb).")
 
 
 def test_gpu_live(backend: str) -> None:
@@ -181,6 +190,18 @@ def test_gpu_live(backend: str) -> None:
         assert dz_mm < 5.0, f"Quadruped parity exceeded 5mm: {dz_mm:.3f}mm"
     finally:
         sim_q.close()
+
+    # 1b. Gymnasium-compatible make_env smoke test (--accurate + ChronoDR)
+    from chrono import make_env
+    genv = make_env("quadruped", num_envs=4, backend=backend, mode="accurate", dr=True, dr_strength=0.5)
+    try:
+        gobs, ginfo = genv.reset(seed=7)
+        assert gobs.shape == (4, genv.obs_dim) and ginfo["mode"] == "accurate"
+        gobs2, grew, gterm, gtrunc, _ = genv.step(np.zeros((4, genv.act_dim), dtype=np.float32))
+        assert gobs2.shape == gobs.shape and grew.shape == (4,) and gterm.shape == (4,) and gtrunc.shape == (4,)
+        print(f"[GPU] ChronoVecEnv make_env('quadruped', --accurate, DR) verified: obs={gobs2.shape}, rew={float(grew.mean()):+.3f}")
+    finally:
+        genv.close()
 
     # 2. Fixed-base 2-DoF arm parity vs MuJoCo
     m_a = mujoco.MjModel.from_xml_string(FIXED_ARM_XML)

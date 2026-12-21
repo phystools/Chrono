@@ -18,13 +18,24 @@ dependencies = [
 
 [project.optional-dependencies]
 mujoco = ["mujoco>=3.2"]
+gym = ["gymnasium>=0.29", "mujoco>=3.2"]
 rl = ["torch>=2.1", "mujoco>=3.2"]
 onnx = ["torch>=2.1", "onnx>=1.15"]
 benchmark = ["mujoco>=4.1.0", "mujoco-warp>=4.1.0", "torch>=2.1"]
 
+[project.urls]
+Homepage = "https://phystools.github.io/Chrono/"
+Repository = "https://github.com/phystools/Chrono"
+Documentation = "https://phystools.github.io/Chrono/"
+Issues = "https://github.com/phystools/Chrono/issues"
+
 [project.scripts]
+chrono-build = "chrono.build_cli:main"
 chrono-studio = "chrono.studio:main"
 chrono-bench = "benchmarks.run_roofline_suite:main"
 
 [tool.setuptools.packages.find]
 include = ["chrono*", "benchmarks*"]
+
+[tool.setuptools.package-data]
+"chrono" = ["native/*", "native/metal/*"]

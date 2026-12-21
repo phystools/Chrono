@@ -15,6 +15,7 @@
 
 **Hardware-Roofline Multi-Vendor GPU Articulated Physics Simulator & Standalone RL SDK**
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)
 [![Docs: Starlight](https://img.shields.io/badge/Docs-phystools.github.io%2FChrono-4f46e5.svg)](https://phystools.github.io/Chrono/)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 [![Backends: CUDA | ROCm | Metal](https://img.shields.io/badge/Backends-CUDA%20%7C%20ROCm%20%7C%20Apple%20Metal-10b981.svg)](#multi-vendor-hardware-matrix)
@@ -112,14 +113,17 @@ cd Chrono
 pip install -e .
 ```
 
-Build the native GPU backend for your hardware (zero compile-time CUDA/HIP SDK lock-in — dynamic driver loading at runtime):
+Build the native GPU backend automatically with `chrono-build --backend auto`, or run your platform's build script directly (zero compile-time CUDA/HIP SDK lock-in — dynamic driver loading at runtime):
 
 | Platform / Silicon | Build Command |
 |---|---|
+| **Auto-Detect (Any Platform)** | `chrono-build --backend auto` |
 | **Linux NVIDIA CUDA** (`sm_75..sm_120`) | `bash chrono/native/build_cuda.sh` |
 | **Linux AMD ROCm** (`RDNA2/3/4`, `CDNA`, APUs) | `bash chrono/native/build_rocm.sh` |
 | **Windows AMD ROCm** (`RX 6000/7000`, Ryzen iGPUs) | `powershell -ExecutionPolicy Bypass -File chrono/native/build_rocm.ps1` |
 | **macOS Apple Silicon** (`M1–M5+`, Metal 3/4) | `bash chrono/native/build_metal.sh` |
+
+Or try Chrono in 60 seconds with **zero local install** using the **[1-Click Google Colab Quickstart Notebook](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)**!
 
 ### 2. Drop-In MuJoCo GPU Physics (5 Lines)
 
@@ -164,8 +168,11 @@ python examples/01_quadruped_parity.py --backend auto                   # 50-ste
 python examples/02_standalone_ppo.py --backend auto                     # Standalone GPU PPO convergence demo
 python examples/03_igpu_turbo_demo.py --backend auto                    # Low-memory iGPU Turbo Mode demo
 python examples/04_v2_accurate_dr_and_characterization.py --accurate    # v2.0 URDF + Motor Sys-ID + --accurate + ChronoDR demo
+python examples/05_gymnasium_quadruped.py --accurate --dr               # 3-line Gymnasium-compatible GPU env + ChronoPPO
 python benchmarks/run_roofline_suite.py --accurate --backend auto       # Reproducible roofline benchmark (--light or --accurate)
 ```
+
+> Benchmark your own GPU and submit a 1-line PR to the **[Community GPU Roofline Leaderboard](docs/LEADERBOARD.md)**!
 
 ---
 
@@ -175,7 +182,8 @@ Full searchable documentation (Astro Starlight): **[https://phystools.github.io/
 
 Chrono ships with tailored documentation for three audiences:
 
-- **[Beginner's Guide (`docs/BEGINNER_GUIDE.md`)](docs/BEGINNER_GUIDE.md)** — Plain-English explanation of GPU physics, RL training, and Chrono Studio for newcomers with no GPU programming background.
+- **[Beginner's Guide & Tutorial (`docs/BEGINNER_GUIDE.md`)](docs/BEGINNER_GUIDE.md)** — Plain-English concepts plus a step-by-step zero-to-sim2sim tutorial (1-click Colab, `make_env`, `--accurate`, `ChronoDR`, and Leaderboard submission).
+- **[Community GPU Leaderboard (`docs/LEADERBOARD.md`)](docs/LEADERBOARD.md)** — Multi-vendor silicon throughput table and 3-command PR submission instructions.
 - **[Advanced Engineering & Porting Guide (`docs/ADVANCED_GUIDE.md`)](docs/ADVANCED_GUIDE.md)** — Compression layouts, per-GPU microarchitecture matrix, environment variables, and step-by-step migration from MuJoCo, `rsl_rl`, `mjlab`, and Isaac Lab.
 - **[AI Agent Reference (`docs/AGENT_GUIDE.md`)](docs/AGENT_GUIDE.md)** & **[`AGENTS.md`](AGENTS.md)** — Concise C-ABI, Python SDK signatures, and mandatory cross-backend lockstep invariants for AI coding assistants.
 
