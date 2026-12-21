@@ -101,9 +101,9 @@ views = ren.torch_views()                            # {"rgb_u8", "depth_f32", "
 rgbd_bf16 = gpu_preprocess_rgbd(views["rgb_u8"], views["depth_f32"], out_hw=(64, 64))
 
 # 3. 1-Step Shortcut Consistency Flow Wrapped with BF16 AMP + CUDA Graph
-net = ShortcutConsistencyFlowNet(obs_dim=64, act_dim=7, horizon=8).cuda().eval()
+net = ShortcutConsistencyFlowNet(cond_dim=64, action_dim=7, chunk_horizon=8).cuda().eval()
 fast_net = CompiledPolicyAccelerator(net, amp=True, use_cuda_graph=True)
-policy = ConsistencyFlowPolicyAdapter(model_fn=fast_net, act_dim=7, horizon=8, num_steps=1)
+policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n_steps=1)
 ```
 
 ---

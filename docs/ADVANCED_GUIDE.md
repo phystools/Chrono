@@ -220,13 +220,13 @@ rgbd = gpu_preprocess_rgbd(ren_views["rgb_u8"], ren_views["depth_f32"], out_hw=(
 # 2. Wrap ANY PyTorch policy (ACT, 1-Step Consistency Flow, VLA, WorldModel+MPPI, FastTD3/SAC, DecisionTransformer)
 #    with BF16 AMP + CUDA Graph capture (6/6 families capture cleanly on Blackwell & A100!)
 fast_flow = CompiledPolicyAccelerator(
-    ShortcutConsistencyFlowNet(obs_dim=128, act_dim=7, horizon=8).cuda().eval(),
-    use_amp=True, use_cuda_graph=True,
+    ShortcutConsistencyFlowNet(cond_dim=128, action_dim=7, chunk_horizon=8).cuda().eval(),
+    amp=True, use_cuda_graph=True,
 )
-policy = ConsistencyFlowPolicyAdapter(model_fn=fast_flow, act_dim=7, horizon=8, num_steps=1)
+policy = ConsistencyFlowPolicyAdapter(fast_flow, action_dim=7, chunk_horizon=8, n_steps=1)
 
 # 3. 100% GPU-VRAM resident multimodal replay buffer for off-policy SAC/TD3, World Models, or Offline VLA
-buf = ChronoGPUReplayBuffer(capacity=100_000, num_envs=64, rgb_shape=(64, 64, 3), proprio_dim=24, act_dim=7)
+buf = ChronoGPUReplayBuffer(capacity=100_000, proprio_dim=24, action_dim=7, num_envs=64, rgb_shape=(64, 64, 3))
 ```
 
 For full benchmarks (`321.9×` GPU RGB-D, `97.8×–152.8×` VLA, `88.5×–136.6×` ACT, `1.55M/s` 1-Step Consistency Flow, `3.40M/s` FastTD3/SAC, `630K/s` Flash-SDPA Decision Transformer) and live **`Qwen/Qwen2.5-VL-7B-Instruct`** photorealistic evaluation recipes, see **[V4 & V4.1 Render2Sim2Real & Model Zoo](V4_RENDER2SIM2REAL_AND_VLA.md)** and **[9-Silicon Architecture Audit](ARCHITECTURE_AUDIT_AND_OPTIMIZATION.md)**.

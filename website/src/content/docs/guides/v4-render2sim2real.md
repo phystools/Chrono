@@ -48,11 +48,11 @@ ren.render(frame_seed=0, enable_post=2)              # enable_post=2 -> ACES Fil
 views = ren.torch_views()                            # rgb_u8, depth_f32, seg_i32, rgb_f32 directly in VRAM
 rgbd_bf16 = gpu_preprocess_rgbd(views["rgb_u8"], views["depth_f32"], out_hw=(64, 64))
 fast_net = CompiledPolicyAccelerator(
-    ShortcutConsistencyFlowNet(obs_dim=64, act_dim=7, horizon=8).cuda().eval(),
+    ShortcutConsistencyFlowNet(cond_dim=64, action_dim=7, chunk_horizon=8).cuda().eval(),
     amp=True,
     use_cuda_graph=True,
 )
-policy = ConsistencyFlowPolicyAdapter(model_fn=fast_net, act_dim=7, horizon=8, num_steps=1)
+policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n_steps=1)
 ```
 
 ## 3. Verified Render2Sim2Real & 6-Family Model Acceleration Benchmarks
