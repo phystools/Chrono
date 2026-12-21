@@ -14,10 +14,10 @@ Traditionally, robotics training splits into two separate pieces:
 
 Every step, traditional pipelines shuttle data back and forth between the CPU, Python, PyTorch, and the simulator. Even on GPU-accelerated simulators, copying buffers, launching thousands of tiny Python-triggered operations, and moving uncompressed 32-bit arrays to and from video memory (VRAM) wastes 70–95% of the graphics card's capability.
 
-**Chrono fuses the physics engine, environment logic, and PPO neural-network trainer into a single, 100%-GPU-resident runtime** with:
-- **Exact MuJoCo 4.1.0 physics compatibility** (reads standard MuJoCo `.xml` / MJCF robot files directly).
-- **Cross-vendor GPU support** out of the box: **NVIDIA CUDA**, **AMD ROCm/HIP**, **Apple Silicon Metal**, and even **CPU Integrated GPUs (iGPUs)**.
-- **Standard checkpoint compatibility**: policies trained in Chrono export directly to `rsl_rl` PyTorch `.pt` and `.onnx` formats so you can evaluate them in standard MuJoCo or deploy them to a real robot with zero code changes.
+**Chrono (`v4.1`) fuses rigid-body physics, deformable soft bodies & cloth, headless GPU Render2Sim2Real raycasting, PPO/DDP RL, and a zero-copy 6-family Non-PPO embodied-AI runtime into one 100%-GPU-resident stack** with:
+- **Exact MuJoCo 4.1.0 physics compatibility** plus **1-line importers** for **PhysX / Isaac Lab USD**, **Newton / Warp**, **MuJoCo-Warp / MJX**, **Brax**, **URDF**, and **SDF**.
+- **Cross-vendor GPU support** out of the box: **NVIDIA CUDA (`sm_75..sm_120`)**, **AMD ROCm/HIP**, **Apple Silicon Metal 3/4 (`M1–M5+`)**, and even **256 MiB CPU Integrated GPUs (iGPUs)** (`87/87` zero-spill kernels, `213` Lean 4 proofs).
+- **Model-agnostic policy training & standard export:** Train standalone GPU PPO/DDP (`rsl_rl` `.pt` / `.onnx` compatible) **or** zero-copy PyTorch **ACT**, **1-Step Consistency Flow / Diffusion**, **VLA**, **World Models + GPU-MPPI**, **FastTD3/SAC**, **Decision Transformers**, and live **open-weights VLMs (`Qwen2.5-VL`)**.
 
 ---
 
@@ -72,7 +72,7 @@ Modern GPUs are astonishingly fast at arithmetic — a modern GPU can do **tens 
 - Main VRAM (GDDR6 / HBM3 / system DDR5 on an integrated GPU) is a narrow hallway to the pantry.
 - **Registers** and **L1 / L2 Cache** are the cutting boards right in front of each chef — 10× to 100× faster than walking down the hallway!
 
-If your simulator constantly walks back to VRAM for uncompressed data, 90% of your chefs sit idle waiting for ingredients. **Chrono v2.0.0 attacks this bottleneck with lossless compression and hardware-aware tiling:**
+If your simulator constantly walks back to VRAM for uncompressed data, 90% of your chefs sit idle waiting for ingredients. **Chrono v4.1 attacks this bottleneck with lossless compression, zero-copy GPU bridges, and hardware-aware tiling:**
 
 | Technique | Plain-English Explanation | Real Impact |
 |---|---|---|
@@ -98,9 +98,23 @@ Chrono makes Sim2Sim effortless because:
 2. Its physics matches MuJoCo 4.1.0 to **sub-millimeter accuracy** (`≤ 0.5 mm` single-step, `~6 mm` over 50 contact-rich steps on a 78-body humanoid).
 3. Its checkpoints use the exact `rsl_rl` PyTorch `.pt` dictionary schema (plus one-click ONNX export in Chrono Studio).
 
+### 2.5 Beyond PPO: Render2Sim2Real, VLAs, Diffusion & Non-PPO Models (Chrono V4.1)
+
+Modern robotics doesn't stop at blind-state PPO locomotion. **Chrono V4.1** adds:
+- **Headless GPU Render2Sim2Real (`ChronoRendererGPU`):** Generates batched RGB, metric depth, and semantic segmentation directly on the GPU (**up to `2.32M FPS` on RTX PRO 6000 Blackwell** — zero OpenGL/EGL/display server needed) with Cook-Torrance GGX materials, ACES Filmic tone-mapping, visual domain randomization (`VisualDRConfig`), and live deformable V3 soft-body/cloth rendering.
+- **Zero-Copy GPU Bridge (`chrono/torch_bridge.py`):** Exposes Chrono's rendered camera tensors and physics buffers directly to PyTorch via `__cuda_array_interface__` (`0` CPU copies, up to **`322×`** faster RGB-D preprocessing) plus a 100% VRAM-resident `ChronoGPUReplayBuffer` and `CompiledPolicyAccelerator` (BF16 AMP + CUDA Graphs).
+- **6 Accelerated Non-PPO Model Families (`chrono/model_zoo.py` & `chrono/policies.py`):**
+  1. **ACT** (Action Chunking with Transformers — CVAE + Transformer)
+  2. **1-Step & 2-Step Consistency / Shortcut Flow & DDIM Diffusion** (`1.55M` action-chunks/s)
+  3. **VLA** (Vision-Language-Action — OpenVLA / Octo / $\pi_0$ style, `220K/s`)
+  4. **Latent World Models + GPU-Batched MPPI** (DreamerV3 / TD-MPC2 planning)
+  5. **Off-Policy FastTD3 / SAC** (`3.40M/s` directly on GPU replay)
+  6. **Causal Flash-SDPA Decision Transformer** (`630K/s`)
+  - Plus **Photorealistic Open-Weights VLM Evaluation** (`OpenWeightsVLMClient`, `PhotorealisticVLMEvaluator` with live `Qwen2.5-VL` grounding, deformable-physics QA, and closed-loop RGB-D planning).
+
 ---
 
-## 3. Hands-On Tutorial: Zero to Sim2Sim in 5 Minutes
+## 3. Hands-On Tutorial: Zero to Sim2Sim & Non-PPO in 5 Minutes
 
 Follow these four short steps to go from zero setup to training a real quadruped policy on a GPU, checking its accuracy against MuJoCo 4.1, and benchmarking your own hardware.
 
@@ -218,7 +232,47 @@ See the full **[Chrono V3 Soft Bodies & Cloth Guide](V3_SOFT_BODY_AND_CLOTH.md)*
 
 ---
 
-### Step 5 — Benchmark Your GPU & Join the Community Leaderboard
+### Step 5 — Render2Sim2Real & Non-PPO Policies (Diffusion, VLA, ACT, World Models, SAC & VLM — Chrono V4.1)
+
+Render batched RGB-D + segmentation directly on GPU, read zero-copy PyTorch views without touching CPU RAM, and wrap any non-PPO model with BF16 + CUDA Graphs:
+
+```python
+from chrono import (
+    CameraSpec, ChronoRendererGPU, CompiledPolicyAccelerator,
+    ConsistencyFlowPolicyAdapter, GeomVisualSpec, ShortcutConsistencyFlowNet,
+    VisualDRConfig, gpu_preprocess_rgbd, pack_geoms_for_render,
+)
+
+# 1. Headless Batched GPU PBR Render2Sim2Real (Cook-Torrance GGX + ACES Filmic, CUDA-Graphed)
+cam = CameraSpec.look_at(eye=(0.0, -1.4, 1.1), target=(0.0, 0.0, 0.08), fov_y_deg=48.0, width=128, height=128)
+ren = ChronoRendererGPU(B=64, n_cams=1, width=128, height=128, max_geoms=8, backend="auto")
+ren.set_cameras(cam)
+ren.set_visual_dr(VisualDRConfig.sim2real_default().sample_batch(64))
+geoms = [GeomVisualSpec(kind="sphere", pos=(0.0, 0.0, 0.10), size=(0.10, 0.0, 0.0),
+                        albedo=(0.72, 0.36, 0.30), roughness=0.35, material_mode="smooth", seg_id=1)]
+ren.set_geoms(pack_geoms_for_render(geoms, B=64))
+ren.render(frame_seed=0, enable_post=2)              # enable_post=2 -> ACES Filmic PBR
+
+# 2. Zero-Copy CUDA Tensor Views -> 1-Step Consistency Flow Policy (BF16 + CUDA Graph)
+views = ren.torch_views()                            # rgb_u8, depth_f32, seg_i32 directly in VRAM
+rgbd_bf16 = gpu_preprocess_rgbd(views["rgb_u8"], views["depth_f32"], out_hw=(64, 64))
+fast_net = CompiledPolicyAccelerator(
+    ShortcutConsistencyFlowNet(obs_dim=64, act_dim=7, horizon=8).cuda().eval(),
+    use_amp=True, use_cuda_graph=True,
+)
+policy = ConsistencyFlowPolicyAdapter(model_fn=fast_net, act_dim=7, horizon=8, num_steps=1)
+ren.close()
+```
+
+Or try it immediately in **1 click on Google Colab**:
+- [V4.1 Non-PPO Fast Training & Render2Sim2Real Notebook](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb)
+- [V4.1 Soft Bodies, Cloth & Photorealistic VLM Eval Notebook](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb)
+
+See the full **[Chrono V4 & V4.1 Render2Sim2Real, Model Zoo & VLM Guide](V4_RENDER2SIM2REAL_AND_VLA.md)** for ACT, VLA, World Model + GPU-MPPI, FastTD3/SAC, Decision Transformer, LeRobot export, and photorealistic `Qwen2.5-VL-7B` benchmarks.
+
+---
+
+### Step 6 — Benchmark Your GPU & Join the Community Leaderboard
 
 Measure how fast **your** NVIDIA, AMD, or Apple Silicon GPU runs Chrono in both `--light` and `--accurate` modes:
 
@@ -242,6 +296,9 @@ Compare your numbers against **NVIDIA RTX PRO 6000 Blackwell (`46.48M env/s`)**,
 - **L2 Cache / Infinity Cache / SLC:** Ultra-fast memory built directly onto the GPU chip (2 MB – 128 MB) that bridges compute cores and slower main VRAM.
 - **CUDA / HIP Graph:** A pre-recorded blueprint of hundreds of GPU kernels replayed in a single CPU call, eliminating host launch latency.
 - **Sim2Sim Transfer:** Moving a robot policy between two simulators (e.g., Chrono ↔ MuJoCo 4.1.0) to validate accuracy or combine fast GPU training with reference CPU/GPU evaluation.
+- **Render2Sim2Real:** Generating batched domain-randomized visual observations (RGB, metric depth, semantic segmentation) directly on GPU so visuomotor policies (Diffusion, ACT, VLA, VLM) transfer cleanly to real cameras.
+- **Action Chunking & Temporal Ensembling:** Predicting a short horizon of future actions `[H, A]` at once and blending overlapping predictions with convex weights (formally proven bound-preserving in Chrono's Lean 4 proofs).
+- **Zero-Copy CUDA View (`__cuda_array_interface__`):** Sharing raw GPU memory pointers directly between Chrono's C++/CUDA kernels and PyTorch tensors so images and physics states never copy across PCIe to CPU RAM.
 
 ---
 

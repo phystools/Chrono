@@ -1,21 +1,22 @@
 # Chrono — Advanced Engineering & Porting Guide
 
-This guide is for robotics engineers, RL researchers, and GPU performance engineers porting existing **MuJoCo**, **NVIDIA PhysX / Isaac Sim / Isaac Lab**, **Newton / NVIDIA Warp**, **`rsl_rl`**, **`mjlab` / `mujoco-warp`**, **Brax**, or **PyBullet / Gazebo** environments and training pipelines into **Chrono (`v2.0.0`)**.
+This guide is for robotics engineers, embodied-AI researchers, and GPU performance engineers porting existing **MuJoCo**, **NVIDIA PhysX / Isaac Sim / Isaac Lab**, **Newton / NVIDIA Warp**, **`rsl_rl`**, **`mjlab` / `mujoco-warp`**, **Brax**, **LeRobot / OpenVLA / Diffusion Policy**, or **PyBullet / Gazebo** environments and training pipelines into **Chrono (`v4.1`)**.
 
 ---
 
 ## 1. Execution Model & Zero-Spill Compression Architecture
 
-Chrono eliminates the Python/PyTorch/simulator boundary by running physics, environment logic, and PPO on **one GPU stream** and **one contiguous VRAM pool** across **CUDA (`sm_75..sm_120`)**, **ROCm (`gfx1032..gfx1200`, CDNA)**, and **Apple Metal 3/4 (`Apple7..Apple10+`)**.
+Chrono eliminates the Python/PyTorch/simulator boundary by running rigid physics, V3 soft bodies & cloth, V4.1 headless PBR rendering, PPO/DDP, and zero-copy PyTorch non-PPO policies on **one GPU stream** and **one contiguous VRAM pool** across **CUDA (`sm_75..sm_120`)**, **ROCm (`gfx1032..gfx1200`, CDNA)**, and **Apple Metal 3/4 (`Apple7..Apple10+`)** — with **`87/87` 3-way CUDA/ROCm/Metal ABI parity** and **`0 bytes` register spills** across all 6 NVIDIA architectures and AMD `gfx1032`.
 
-### 1.1 Lossless Physics Compression (`gpu_physics.gpu` / `metal/gpu_physics.metal`)
-| Buffer | Traditional SoA | Chrono v2.0.0 Layout | Savings / Impact |
+### 1.1 Lossless Physics Compression & V4.1 P0 Optimizations (`gpu_physics.gpu` / `metal/gpu_physics.metal`)
+| Buffer / Stage | Traditional SoA | Chrono v4.1 Layout & Shipped P0 Optimizations | Savings / Impact |
 |---|---|---|---|
-| `S.IA` (6×6 sym inertia) | `NB × 21 × B` (`53.7 MB` @ 78b, B=8192) | **Branch-Slot Compressed** `N_BR × 21 × B_pad` (`N_BR = 4` for a 78-body dexterous humanoid) | **~19.5× smaller** active working set (`2.75 MB`), 100% lossless! |
-| `S.pA` & `S.acc` | `NB × 6 × B` | **Branch-Slot Compressed** `N_BR × 6 × B_pad` (single-parent chain bodies stay in registers!) | **~13× lower** pass-2/pass-3 DRAM traffic |
-| `S.vel`, `S.xpos`/`S.xquat`, `S.U_aba[15]` | Plain SoA (`32 KB` channel stride) | **Wave32 AoSoA32** `[w32][b][...][lane32]` + 4-arg `GPU_NOINLINE` pose loader | 100% coalesced 128B warp loads, L2-hot per tile (`~368 GB/s` = `123%` L4 DRAM peak) |
+| `S.IA` & `S.acc` (Deferred Branch-Slot Alloc) | `NB × (21+6) × B` (`53.7 MB` @ 78b, B=8192) | **Deferred Branch-Slot Allocation** (`hsim_upload_model` sizes to `max(1, M.n_br_slots)`, `N_BR = 4` for 78b humanoid) | **-34.4% total humanoid physics VRAM** (`65–524 MB` reclaimed) + **~19.5× smaller** active working set, 100% lossless! |
+| `S.vel`, `S.xpos`/`S.xquat`, `S.U_aba[15]` | Plain SoA (`32 KB` channel stride) | **Wave32 AoSoA32** `[w32][b][...][lane32]` + 4-arg `GPU_NOINLINE` pose loader + **CUDA L2 Persistence Window** (`L2 >= 16 MB`) | 100% coalesced 128B warp loads, L2-hot per tile (`~368 GB/s` = `123%` L4 DRAM peak) |
 | `S.con_f` + `S.con_i` + `ws` | `16` floats + `3` ints (`76 B`/contact) | **Coalesced AoSoA32 12-float `float4`** `S.con_f` (`48 B`/contact), `S.con_i = nullptr` (`pack_ci(b:10, g:10, etag+4:12)`) | **-37% contact VRAM**, **-44% narrowphase time**, `0B` spill all 6 CUDA archs |
-| Contact Solver | Dense global PGS / Newton | **4-Tier Level-Synchronous Register-Resident Delassus SPG** (`reg5_pack2` / `reg10_blk32` / `reg10` / `reg21` / `reg32`) | 2 envs/warp Tier-0 (`80` regs), `__match_any_sync` concurrent-branch elimination (`4×` fewer barriers), register-shuffle cone projection, multi-stream DAG |
+| Contact Solver & D5 Masked Partial Reset | Dense global PGS / full-batch `ws` wipe | **4-Tier Level-Synchronous Register-Resident Delassus SPG** (`reg5_pack2`..`reg32`) + **`hypersim_reset_ws_mask_f32`** (`hsim_set_state_ex(..., clear_ws=0)` + `hsim_reset_ws_masked`) | **`46.48M` env-steps/s** on RTX PRO 6000 Blackwell; partial env resets preserve warm-starts across all `B-1` active envs! |
+| V3 Soft Bodies & Cloth (`gpu_soft_cloth.gpu`) | Global per-vert unreduced atomics | **Coupled 2×2 SNH XPBD + Interleaved Per-Iter Contact + V4.1 Warp-Reduced Rigid Atomics** (`__shfl_xor_sync` / `simd_shuffle_xor`) | **`21.82M` tet-steps/s**, **`25.90M` tri-steps/s**, `0/8,640` inverted tets, `0.0057 mm` GPU-vs-FP64 parity |
+| V4.1 Headless PBR Render2Sim2Real (`gpu_render.gpu`) | OpenGL/EGL rasterizer + per-block AABB | **`chrono_render_mesh_aabb_f32`** (`mesh_f32` SMEM `3,072→0 B`, VGPR `35→27`) + **`5,120 B` SMEM geom cache** + **2D `(16,8)` tiles** + **Cook-Torrance GGX & ACES (`enable_post=2`)** + **CUDA/HIP Graph** | **`2,322,559 FPS` (`9.51 GPix/s`)** rigid & **`1,350,315 FPS`** `+512`-tri mesh on Blackwell (`+22.0%` same-silicon A100 soft-mesh) |
 
 ### 1.2 PPO Memory Compression & Graph Capture (`ppo_kernels.gpu` / `chrono_ppo_host.cpp`)
 - **Direct 2-Byte FP16/BF16 Hidden Pyramid:** `need_f32_hidden = !use_tc`. Forward writes `Y_tc` directly from cuBLAS/MPS (`2 B/elem`); backward keeps FP16 `dX` `1024×`-scaled (`alpha_dx = 1.0f`) so gradients stay dead-center in FP16's normal range while `elu_bwd_mul_tc_f32` unscales `prev_db_out` by `1/1024` once per block. Saves **~235 MB VRAM** and **~40% hidden-layer DRAM traffic** on FP16 GPUs & iGPUs.
@@ -41,7 +42,7 @@ Chrono eliminates the Python/PyTorch/simulator boundary by running physics, envi
 | **NVIDIA T4** | `sm_75` | 4 MB L2 | `16384` (unsplit) | Full MB (`0`) | `bf16` (auto FP16 TC) | Unsplit `B=8192` (≥3.2 blks/SM) + full-MB FP16 TC (**14.0 TFLOPS**, 1.40 GB VRAM) |
 | **AMD RX 6800S** | `gfx1032` | 32 MB Infinity Cache | `4096` | `8192` | Native FP16 `v_dot2c` | Wave32 DPP + `delspg_grid_mult=2` + 32 MB IC residency |
 | **AMD Radeon 680M / 780M / 890M (iGPU)** | `gfx1035` / `gfx1103` / `gfx115x` | 2–4 MB L2 (DDR5 UMA) | `1024–2048` | `1024` | Native FP16 `v_dot2c` | Auto-enabled `iGPU Turbo Mode` (`CHRONO_IGPU_MODE=1`, **256 MB VRAM** @ B=1024!) |
-| **Apple Silicon M1–M5** | `Apple7–Apple10+` | 16–96 MB SLC (UMA) | `1024–8192` | `2048–4096` | MPS FP16 + `simdgroup_half8x8` | Zero-copy shared buffers + `MTLBinaryArchive` disk cache |
+| **Apple Silicon M1–M5** | `Apple7–Apple10+` | 16–96 MB SLC (UMA) | `1024–8192` | `2048–4096` | MPS FP16/BF16 + `simdgroup_half8x8` | Zero-copy shared buffers + **V4.1 D4 family-tagged `.metallib`** (`CHRONO_APPLE_FAMILY=9/10` unlocks BF16 & Metal 4; IEEE-safe V3/V4 dispatch) |
 
 Override any knob at runtime without recompiling:
 ```bash
@@ -197,8 +198,41 @@ sim = ChronoPhysics(md, B=8192, backend="auto", physics_config=pcfg)
 | **PyBullet / ROS** | `.urdf` | `convert_from("robot.urdf")` | `chrono-convert robot.urdf --from urdf` |
 | **Gazebo** | `.sdf` | `convert_from("robot.sdf")` | `chrono-convert robot.sdf --from sdf` |
 
-### 4.6 Maximum Performance: 100%-VRAM-Resident Fused Env Kernels
-For the absolute hardware ceiling (zero Python loop between physics steps), keep your observation/reward buffers on GPU (zero-copy PyTorch CUDA/HIP tensors passed via `.data_ptr()` to `ChronoPPO.act()` and `ChronoPPO.update()`) or fuse your task's `prestep`, `poststep_rew`, `reset_envs`, and `build_obs` directly as custom CUDA/HIP/Metal kernels alongside `gpu_physics.gpu`.
+### 4.6 Zero-Copy GPU Bridge & 6-Family Non-PPO Pipelines (`chrono/torch_bridge.py` & `chrono/model_zoo.py`)
+Beyond PPO, Chrono V4.1 exposes direct zero-copy device pointers from **both** rigid physics (`hsim_get_device_ptrs()` → `[qpos, qvel, xpos, xquat, ctrl, act_force]`, `hsim_get_state_layout()`) and the headless PBR renderer (`crender_get_device_ptrs()` → `[rgb_u8, depth_f32, seg_i32, rgb_f32]`) as `__cuda_array_interface__` PyTorch CUDA tensor views — eliminating PCIe staging completely:
+
+```python
+import torch
+from chrono import (
+    ACTPolicyAdapter, ACTPolicyNet, ChronoGPUReplayBuffer,
+    ChronoPhysics, ChronoRendererGPU, CompiledPolicyAccelerator,
+    ConsistencyFlowPolicyAdapter, DecisionTransformerAdapter, DecisionTransformerNet,
+    FastTD3SACAgent, LatentRSSMWorldModel, OffPolicySACAdapter,
+    ShortcutConsistencyFlowNet, WorldModelMPPIAdapter,
+    gpu_preprocess_rgbd, physics_to_torch_views, renderer_to_torch_views,
+)
+
+# 1. Zero-copy GPU views directly over Chrono physics & renderer VRAM (0 D2H/H2D copies)
+phys_views = physics_to_torch_views(sim)              # qpos, qvel, xpos, xquat, ctrl on CUDA
+ren_views = renderer_to_torch_views(ren)              # rgb_u8, depth_f32, seg_i32, rgb_f32 on CUDA
+rgbd = gpu_preprocess_rgbd(ren_views["rgb_u8"], ren_views["depth_f32"], out_hw=(64, 64))
+
+# 2. Wrap ANY PyTorch policy (ACT, 1-Step Consistency Flow, VLA, WorldModel+MPPI, FastTD3/SAC, DecisionTransformer)
+#    with BF16 AMP + CUDA Graph capture (6/6 families capture cleanly on Blackwell & A100!)
+fast_flow = CompiledPolicyAccelerator(
+    ShortcutConsistencyFlowNet(obs_dim=128, act_dim=7, horizon=8).cuda().eval(),
+    use_amp=True, use_cuda_graph=True,
+)
+policy = ConsistencyFlowPolicyAdapter(model_fn=fast_flow, act_dim=7, horizon=8, num_steps=1)
+
+# 3. 100% GPU-VRAM resident multimodal replay buffer for off-policy SAC/TD3, World Models, or Offline VLA
+buf = ChronoGPUReplayBuffer(capacity=100_000, num_envs=64, rgb_shape=(64, 64, 3), proprio_dim=24, act_dim=7)
+```
+
+For full benchmarks (`321.9×` GPU RGB-D, `97.8×–152.8×` VLA, `88.5×–136.6×` ACT, `1.55M/s` 1-Step Consistency Flow, `3.40M/s` FastTD3/SAC, `630K/s` Flash-SDPA Decision Transformer) and live **`Qwen/Qwen2.5-VL-7B-Instruct`** photorealistic evaluation recipes, see **[V4 & V4.1 Render2Sim2Real & Model Zoo](V4_RENDER2SIM2REAL_AND_VLA.md)** and **[9-Silicon Architecture Audit](ARCHITECTURE_AUDIT_AND_OPTIMIZATION.md)**.
+
+### 4.7 Maximum Performance: 100%-VRAM-Resident Fused Env Kernels
+For the absolute hardware ceiling (zero Python loop between physics steps), keep your observation/reward buffers on GPU (zero-copy PyTorch CUDA/HIP tensors passed via `.data_ptr()` to `ChronoPPO.act()` / `ChronoPPO.update()` or `physics_to_torch_views(sim)`) or fuse your task's `prestep`, `poststep_rew`, `reset_envs`, and `build_obs` directly as custom CUDA/HIP/Metal kernels alongside `gpu_physics.gpu`.
 
 ---
 
@@ -207,17 +241,21 @@ For the absolute hardware ceiling (zero Python loop between physics steps), keep
 1. **Direct PyTorch (`rsl_rl`) Deployment:** Any `.pt` saved by `ChronoPPO.save_checkpoint()` loads directly into standard `rsl_rl` pipelines on MuJoCo 4.1.0 with zero conversion.
 2. **ONNX Export (For C++ / Real-Robot Deployment):** Use **Chrono Studio → Sim2Sim Transfer** tab (or `chrono-studio --convert-ckpt model.pt --to onnx --out out.onnx`) to fuse the running observation normalizer (`(x - mean) / (std + 1e-2)`) and the 4-layer Actor MLP into a single self-contained ONNX / TorchScript graph!
 3. **Multi-GPU Scaling (DDP):** Combine `chrono/ddp.py` (`fedavg_state_dicts` + `chan_merge_normalizers`) across ranks for exact synchronous parameter & `ObsNorm` averaging with zero sample-count drift.
-4. **Dual-Fidelity `--light` / `--accurate`, GPU-Native `ChronoDR` & Real Motor Sys-ID:** Toggle `ChronoPhysics(..., mode="accurate")` (or `--accurate --elevation 0 --wind 0 0 0`) for Stribeck stick-slip friction, Hunt–Crossley non-adhesive viscoelastic damping, 3D torsional/rolling contact couples, back-EMF/thermal/backlash motor envelopes, and sea-level ISA aerodynamics. Fit real motor bench logs via `chrono-studio --fit-motor-data bench.csv --out char.json` and load URDF/SDF/USDA/MJCF robots directly via `load_robot_model(...)`. All contact, viscoelastic, atmospheric, motor, bit-packing, and level-synchronous tree-elimination laws are formally verified in Lean 4 (`proofs/lean4/`, `35` headline / `129` total zero-`sorry` theorems).
+4. **Dual-Fidelity `--light` / `--accurate`, GPU-Native `ChronoDR`, Soft Bodies, Render2Sim2Real & 213 Lean 4 Proofs:** Toggle `ChronoPhysics(..., mode="accurate")` (or `--accurate --elevation 0 --wind 0 0 0`) for Stribeck stick-slip friction, Hunt–Crossley non-adhesive viscoelastic damping, 3D torsional/rolling contact couples, back-EMF/thermal/backlash motor envelopes, and sea-level ISA aerodynamics. Fit real motor bench logs via `chrono-studio --fit-motor-data bench.csv --out char.json`, import rigid & deformable assets via `load_robot_model(...)` / `from_physx_deformable_usd(...)` / `from_newton_soft_body(...)`, and export multimodal trajectories via `LeRobotEpisodeWriter`. All rigid contact, viscoelastic, atmospheric, motor, bit-packing, level-synchronous tree-elimination, V3 Stable Neo-Hookean hyperelasticity/XPBD/deformable-contact, and V4 pinhole optics/Reinhard/convex action-chunking laws are formally verified in Lean 4 (`proofs/lean4/`, **`213` zero-`sorry` theorems** across 9 modules).
 
 ---
 
 ## 6. Hardware Roofline Profiling
 
-Run the reproducible roofline benchmark suite on your target GPU:
+Run the reproducible roofline, V3 soft-body/cloth, V4.1 render, and 6-family non-PPO acceleration benchmark suites on your target GPU:
 ```bash
 python benchmarks/run_roofline_suite.py --backend auto --out benchmarks/roofline_out.json
+python benchmarks/v3_soft_cloth_bench.py --backend auto --out benchmarks/v3_out.json
+python benchmarks/v4_render_and_vla_bench.py --backend auto --out benchmarks/v4_render_out.json
+python benchmarks/v41_model_acceleration_bench.py --backend cuda --out benchmarks/v41_accel_out.json
 ```
-Use the bottleneck stage to tune:
-- **`PHYS` high:** Sweep `CHRONO_PHYS_TILE` (`1024..16384`) to fit `S.IA`/`S.vel`/`S.con_f` inside L2; check `pg_iters` (`8..16`).
+Use the bottleneck stage to tune (see the full **[9-Silicon Architecture Audit & Optimization Roadmap](ARCHITECTURE_AUDIT_AND_OPTIMIZATION.md)** for P0/P1/P2 silicon-specific blueprints):
+- **`PHYS` high:** Sweep `CHRONO_PHYS_TILE` (`1024..32768`) to fit `S.IA`/`S.vel`/`S.con_f` inside L2; use `hsim_set_state_ex(..., clear_ws=0)` + `hsim_reset_ws_masked()` on partial resets; check `pg_iters` (`8..16`).
+- **`RENDER` / `VLA` high:** Use `renderer.torch_views()` + `gpu_preprocess_rgbd()`, keep `n_geoms <= 64` for SMEM caching, enable CUDA Graphs via `CompiledPolicyAccelerator(..., use_amp=True, use_cuda_graph=True)`, and prefer 1-step/2-step `ConsistencyFlowPolicyAdapter`.
 - **`PPO` high:** Enable `CHRONO_USE_GRAPH=1`, set `CHRONO_PPO_PRECISION=fp8_l0bf16` on Ada/Hopper/Blackwell, or sweep `CHRONO_PPO_MICRO_MB` (`2048..16384`).
 - **Low VRAM / iGPU:** Set `CHRONO_IGPU_MODE=1` and reduce `B` to `512–2048`.
