@@ -462,9 +462,11 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_soft_contact_f32(
     }
 
     const float inv_dt = 1.0f / dt_sub;
+    const bool do_floor = (has_floor & 1u) != 0u;
+    const bool static_only = (has_floor & 2u) != 0u;
 
     // 1. Floor contact + Lean-verified C1 Stribeck friction cone projection
-    if (has_floor != 0u) {
+    if (do_floor) {
         const float fz = floor_z + half_thick;
         const float pen = fz - p.z;
         if (pen > 0.0f) {
@@ -485,6 +487,8 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_soft_contact_f32(
     for (uint32_t r = 0u; r < R; ++r) {
         const size_t rb_idx = static_cast<size_t>(b) * R + r;
         const float* rd = rb_data + rb_idx * CSOFT_RB_STRIDE;
+        const float w_rb_lin = rd[17];
+        if (static_only && w_rb_lin > 0.0f) continue;
         const int kind = static_cast<int>(rd[0] + 0.5f);
         const CSoftQuat rq = csoft_qnorm({rd[4], rd[5], rd[6], rd[7]});
         const CSoftVec3 rsz = {rd[8], rd[9], rd[10]};
@@ -497,7 +501,6 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_soft_contact_f32(
         if (pen <= 0.0f) continue;
 
         const CSoftVec3 p_prev = csoft_ld3(rb_pos_prev, rb_idx);
-        const float w_rb_lin = rd[17];
         const CSoftVec3 inv_id = {rd[18], rd[19], rd[20]};
         const CSoftVec3 r_arm = csoft_sub(xp, p_prev);
         const CSoftVec3 rxn = csoft_cross(r_arm, n);

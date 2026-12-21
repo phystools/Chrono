@@ -1484,16 +1484,17 @@ HS_EXPORT int csoft_step(
                     };
                     if (!ctx->gpu->launch(ctx->k_snh, grd_c, 1, 1, blk, 1, 1, 0, ctx->stream, s_args)) return false;
                 }
+                // Interleaved XPBD contact projection (static/floor every iter, dynamic rigids on final iter)
+                uint32_t c_flags = hf_u | ((it + 1 < iters) ? 2u : 0u);
+                void* c_args[] = {
+                    &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &null_dx,
+                    &ctx->d_rb_data, &ctx->d_rb_pos_prev, &ctx->d_rb_pos_pred,
+                    &ctx->d_rb_imp_sub, &ctx->d_rb_imp_step,
+                    &ctx->B, &ctx->V, &ctx->R,
+                    const_cast<float*>(&dt_sub), &floor_z, &half_thick, &mu_k, &mu_s, &stribeck_vs, &c_flags
+                };
+                if (!ctx->gpu->launch(ctx->k_contact, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, c_args)) return false;
             }
-
-            void* c_args[] = {
-                &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &null_dx,
-                &ctx->d_rb_data, &ctx->d_rb_pos_prev, &ctx->d_rb_pos_pred,
-                &ctx->d_rb_imp_sub, &ctx->d_rb_imp_step,
-                &ctx->B, &ctx->V, &ctx->R,
-                const_cast<float*>(&dt_sub), &floor_z, &half_thick, &mu_k, &mu_s, &stribeck_vs, &hf_u
-            };
-            if (!ctx->gpu->launch(ctx->k_contact, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, c_args)) return false;
 
             void* u_args[] = {
                 &ctx->d_pos, &ctx->d_x_prev, &ctx->d_vel, &ctx->d_inv_mass,
@@ -1822,6 +1823,7 @@ HS_EXPORT int ccloth_step(
             };
             if (!ctx->gpu->launch(ctx->k_predict, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, p_args)) return false;
 
+            float* null_dx_cl = nullptr;
             for (int32_t it = 0; it < iters; ++it) {
                 for (uint32_t c = 0u; c < ctx->n_ec; ++c) {
                     uint32_t c_off = static_cast<uint32_t>(ctx->h_ec_offsets[c]);
@@ -1847,24 +1849,26 @@ HS_EXPORT int ccloth_step(
                     };
                     if (!ctx->gpu->launch(ctx->k_bend, grd_c, 1, 1, blk, 1, 1, 0, ctx->stream, b_args)) return false;
                 }
-            }
 
-            if (dx_ptr != nullptr) {
-                void* sc_args[] = {
-                    &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &ctx->d_adj_off, &ctx->d_adj_ids, &dx_ptr,
-                    &ctx->B, &ctx->V, &thickness, &mu_k
+                const bool is_last = (it + 1 == iters);
+                if (is_last && dx_ptr != nullptr) {
+                    void* sc_args[] = {
+                        &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &ctx->d_adj_off, &ctx->d_adj_ids, &dx_ptr,
+                        &ctx->B, &ctx->V, &thickness, &mu_k
+                    };
+                    if (!ctx->gpu->launch(ctx->k_self, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, sc_args)) return false;
+                }
+                float* iter_dx = is_last ? dx_ptr : null_dx_cl;
+                uint32_t c_flags = hf_u | (is_last ? 0u : 2u);
+                void* c_args[] = {
+                    &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &iter_dx,
+                    &ctx->d_rb_data, &ctx->d_rb_pos_prev, &ctx->d_rb_pos_pred,
+                    &ctx->d_rb_imp_sub, &ctx->d_rb_imp_step,
+                    &ctx->B, &ctx->V, &ctx->R,
+                    const_cast<float*>(&dt_sub), &floor_z, &half_thick, &mu_k, &mu_s, &stribeck_vs, &c_flags
                 };
-                if (!ctx->gpu->launch(ctx->k_self, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, sc_args)) return false;
+                if (!ctx->gpu->launch(ctx->k_contact, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, c_args)) return false;
             }
-
-            void* c_args[] = {
-                &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &dx_ptr,
-                &ctx->d_rb_data, &ctx->d_rb_pos_prev, &ctx->d_rb_pos_pred,
-                &ctx->d_rb_imp_sub, &ctx->d_rb_imp_step,
-                &ctx->B, &ctx->V, &ctx->R,
-                const_cast<float*>(&dt_sub), &floor_z, &half_thick, &mu_k, &mu_s, &stribeck_vs, &hf_u
-            };
-            if (!ctx->gpu->launch(ctx->k_contact, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, c_args)) return false;
 
             void* u_args[] = {
                 &ctx->d_pos, &ctx->d_x_prev, &ctx->d_vel, &ctx->d_inv_mass,

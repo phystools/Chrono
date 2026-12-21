@@ -422,8 +422,10 @@ kernel void chrono_soft_contact_f32(
     }
 
     const float inv_dt = 1.0f / a.dt_sub;
+    const bool do_floor = (a.has_floor & 1u) != 0u;
+    const bool static_only = (a.has_floor & 2u) != 0u;
 
-    if (a.has_floor != 0u) {
+    if (do_floor) {
         const float fz = a.floor_z + a.half_thick;
         const float pen = fz - p.z;
         if (pen > 0.0f) {
@@ -443,6 +445,8 @@ kernel void chrono_soft_contact_f32(
     for (uint r = 0u; r < a.R; ++r) {
         const ulong rb_idx = static_cast<ulong>(b) * a.R + r;
         const device float* rd = a.rb_data + rb_idx * CSOFT_RB_STRIDE;
+        const float w_rb_lin = rd[17];
+        if (static_only && w_rb_lin > 0.0f) continue;
         const int kind = static_cast<int>(rd[0] + 0.5f);
         const float4s rq = q_norm({rd[4], rd[5], rd[6], rd[7]});
         const float3s rsz = {rd[8], rd[9], rd[10]};
@@ -455,7 +459,6 @@ kernel void chrono_soft_contact_f32(
         if (pen <= 0.0f) continue;
 
         const float3s p_prev = csoft_ld3(a.rb_pos_prev, rb_idx);
-        const float w_rb_lin = rd[17];
         const float3s inv_id = {rd[18], rd[19], rd[20]};
         const float3s r_arm = v3_sub(xp, p_prev);
         const float3s rxn = v3_cross(r_arm, n);

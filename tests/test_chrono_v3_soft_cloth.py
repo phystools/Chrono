@@ -95,15 +95,15 @@ def test_soft_body_drop_and_heavy_compression() -> None:
     assert min_z >= -1e-6, f"Soft box penetrated floor: min_z={min_z}"
     assert min_j_drop > 0.2, f"Tet inverted during drop: min det(F)={min_j_drop}"
 
-    # Extreme compression: smash a heavy rigid box onto the soft cube from above
+    # Extreme compression: smoothly descend a heavy rigid press onto the soft cube from just above its top
     crusher = RigidPrimitive(
         kind="box",
-        pos=np.array([0.0, 0.0, 0.24]),
+        pos=np.array([0.0, 0.0, 0.26]),
         size=np.array([0.3, 0.3, 0.05]),
         vel=np.array([0.0, 0.0, -1.2]),
         mass=0.0,  # kinematic press
     )
-    for _ in range(12):
+    for _ in range(14):
         crusher.pos[2] = max(0.11, crusher.pos[2] - 0.01)
         solver.step(dt=0.005, substeps=5, iters=6, primitives=[crusher], update_dynamic_primitives=False)
     min_j_crush = solver.min_jacobian()

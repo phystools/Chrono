@@ -617,7 +617,9 @@ class ClothReferenceSolver:
             lam_e = np.zeros((self.model.n_edges,), dtype=np.float64)
             lam_b = np.zeros((self.model.n_bends,), dtype=np.float64)
 
-            for _it in range(max(1, iters)):
+            n_iters = max(1, iters)
+            half_t = 0.5 * float(mat.thickness)
+            for it in range(n_iters):
                 # Graph-colored stretch constraints
                 for c in range(self.model.n_edge_colors):
                     s = int(self.model.edge_color_offsets[c])
@@ -644,80 +646,82 @@ class ClothReferenceSolver:
                             alpha_b,
                         )
 
-            # Spatial-hash cloth-cloth thickness self-collision (once per substep)
-            if self.enable_self_collision:
-                self._resolve_self_collision(self.pos, x_prev)
+                is_last = (it + 1 == n_iters)
+                # Spatial-hash cloth-cloth thickness self-collision (final iter of substep)
+                if is_last and self.enable_self_collision:
+                    self._resolve_self_collision(self.pos, x_prev)
 
-            # Floor contact + Stribeck friction
-            if self.floor_z is not None:
-                fz = float(self.floor_z) + 0.5 * float(mat.thickness)
-                for vi in range(n_verts):
-                    if not free_mask[vi]:
+                # Interleaved floor contact + Stribeck friction
+                if self.floor_z is not None:
+                    fz = float(self.floor_z) + half_t
+                    for vi in range(n_verts):
+                        if not free_mask[vi]:
+                            continue
+                        pen = fz - float(self.pos[vi, 2])
+                        if pen > 0.0:
+                            self.pos[vi, 2] = fz
+                            dx_t = self.pos[vi, :2] - x_prev[vi, :2]
+                            dist_t = float(np.linalg.norm(dx_t))
+                            if dist_t > 1e-12:
+                                mu_eff = _stribeck_mu(mat.mu_k, mat.mu_s, mat.stribeck_vs, dist_t / dt_sub)
+                                corr = min(dist_t, mu_eff * pen)
+                                self.pos[vi, :2] -= (corr / dist_t) * dx_t
+
+                # Interleaved rigid-primitive contact (static every iter, dynamic on final iter)
+                for bi, p in enumerate(prims):
+                    w_rb_lin = p.inv_mass
+                    if (not is_last) and w_rb_lin > 0.0:
                         continue
-                    pen = fz - float(self.pos[vi, 2])
-                    if pen > 0.0:
-                        self.pos[vi, 2] = fz
-                        dx_t = self.pos[vi, :2] - x_prev[vi, :2]
-                        dist_t = float(np.linalg.norm(dx_t))
-                        if dist_t > 1e-12:
-                            mu_eff = _stribeck_mu(mat.mu_k, mat.mu_s, mat.stribeck_vs, dist_t / dt_sub)
-                            corr = min(dist_t, mu_eff * pen)
-                            self.pos[vi, :2] -= (corr / dist_t) * dx_t
+                    inv_i_w = p.world_inv_inertia()
+                    p_prev = prim_pos_prev[bi]
+                    p_pred = prim_pos_pred[bi]
+                    mu_k = min(mat.mu_k, p.mu_k)
+                    mu_s = min(mat.mu_s, p.mu_s)
+                    v_s = max(mat.stribeck_vs, p.stribeck_vs)
 
-            # Rigid-primitive contact with two-way momentum conservation
-            half_t = 0.5 * float(mat.thickness)
-            for bi, p in enumerate(prims):
-                w_rb_lin = p.inv_mass
-                inv_i_w = p.world_inv_inertia()
-                p_prev = prim_pos_prev[bi]
-                p_pred = prim_pos_pred[bi]
-                mu_k = min(mat.mu_k, p.mu_k)
-                mu_s = min(mat.mu_s, p.mu_s)
-                v_s = max(mat.stribeck_vs, p.stribeck_vs)
+                    for vi in range(n_verts):
+                        w_v = float(self._inv_mass[vi])
+                        if w_v <= 0.0:
+                            continue
+                        phi, n = p.signed_distance_and_normal(self.pos[vi], pos_override=p_pred)
+                        pen = half_t - phi
+                        if pen <= 0.0:
+                            continue
+                        r_arm = x_prev[vi] - p_prev
+                        rxn = np.cross(r_arm, n)
+                        w_rb_n = w_rb_lin + float(rxn @ (inv_i_w @ rxn))
+                        denom_n = w_v + w_rb_n
+                        if denom_n <= 1e-24:
+                            continue
+                        lam_n = pen / denom_n
+                        j_n = (lam_n / dt_sub) * n
 
-                for vi in range(n_verts):
-                    w_v = float(self._inv_mass[vi])
-                    if w_v <= 0.0:
-                        continue
-                    phi, n = p.signed_distance_and_normal(self.pos[vi], pos_override=p_pred)
-                    pen = half_t - phi
-                    if pen <= 0.0:
-                        continue
-                    r_arm = x_prev[vi] - p_prev
-                    rxn = np.cross(r_arm, n)
-                    w_rb_n = w_rb_lin + float(rxn @ (inv_i_w @ rxn))
-                    denom_n = w_v + w_rb_n
-                    if denom_n <= 1e-24:
-                        continue
-                    lam_n = pen / denom_n
-                    j_n = (lam_n / dt_sub) * n
+                        v_v_curr = (self.pos[vi] - x_prev[vi]) / dt_sub
+                        v_rb_c = p.vel + np.cross(p.angvel, r_arm)
+                        v_rel = v_v_curr - v_rb_c
+                        v_t = v_rel - float(np.dot(v_rel, n)) * n
+                        v_t_norm = float(np.linalg.norm(v_t))
+                        j_t = np.zeros(3, dtype=np.float64)
+                        if v_t_norm > 1e-12:
+                            t_hat = v_t / v_t_norm
+                            rxt = np.cross(r_arm, t_hat)
+                            w_rb_t = w_rb_lin + float(rxt @ (inv_i_w @ rxt))
+                            mu_eff = _stribeck_mu(mu_k, mu_s, v_s, v_t_norm)
+                            lam_t = min((v_t_norm * dt_sub) / max(w_v + w_rb_t, 1e-24), mu_eff * lam_n)
+                            j_t = -(lam_t / dt_sub) * t_hat
 
-                    v_v_curr = (self.pos[vi] - x_prev[vi]) / dt_sub
-                    v_rb_c = p.vel + np.cross(p.angvel, r_arm)
-                    v_rel = v_v_curr - v_rb_c
-                    v_t = v_rel - float(np.dot(v_rel, n)) * n
-                    v_t_norm = float(np.linalg.norm(v_t))
-                    j_t = np.zeros(3, dtype=np.float64)
-                    if v_t_norm > 1e-12:
-                        t_hat = v_t / v_t_norm
-                        rxt = np.cross(r_arm, t_hat)
-                        w_rb_t = w_rb_lin + float(rxt @ (inv_i_w @ rxt))
-                        mu_eff = _stribeck_mu(mu_k, mu_s, v_s, v_t_norm)
-                        lam_t = min((v_t_norm * dt_sub) / max(w_v + w_rb_t, 1e-24), mu_eff * lam_n)
-                        j_t = -(lam_t / dt_sub) * t_hat
+                        j_on_cloth = j_n + j_t
+                        j_on_rigid = -j_on_cloth
+                        tau_on_rigid = np.cross(r_arm, j_on_rigid)
 
-                    j_on_cloth = j_n + j_t
-                    j_on_rigid = -j_on_cloth
-                    tau_on_rigid = np.cross(r_arm, j_on_rigid)
+                        self.pos[vi] += w_v * dt_sub * j_on_cloth
+                        accum_impulse_6d[bi][:3] += j_on_rigid
+                        accum_impulse_6d[bi][3:] += tau_on_rigid
 
-                    self.pos[vi] += w_v * dt_sub * j_on_cloth
-                    accum_impulse_6d[bi][:3] += j_on_rigid
-                    accum_impulse_6d[bi][3:] += tau_on_rigid
-
-                    if update_dynamic_primitives and w_rb_lin > 0.0:
-                        p.vel = p.vel + w_rb_lin * j_on_rigid
-                        p.angvel = p.angvel + inv_i_w @ tau_on_rigid
-                        p_pred = p_prev + dt_sub * p.vel
+                        if update_dynamic_primitives and w_rb_lin > 0.0:
+                            p.vel = p.vel + w_rb_lin * j_on_rigid
+                            p.angvel = p.angvel + inv_i_w @ tau_on_rigid
+                            p_pred = p_prev + dt_sub * p.vel
 
             if np.any(free_mask):
                 self.vel[free_mask] = (self.pos[free_mask] - x_prev[free_mask]) / dt_sub
