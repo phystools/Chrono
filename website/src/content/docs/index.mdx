@@ -132,7 +132,7 @@ flowchart LR
         ABA --> NP["2. O(1) Spatial-Grid Narrowphase"]
         NP --> SPG["3. 4-Tier Level-Sync Delassus SPG + D5 Mask"]
         SPG --> EPI["4. Fused Impulse + Euler Epilogue"]
-        SOFT["ChronoSoftBodyGPU / Cloth (V3/V4.1 Warp-Reduced)"] --> REN["ChronoRenderGPU (V4.1 PBR + Graph)"]
+        SOFT["ChronoSoftBodyGPU / Cloth (V3/V4.1 Warp-Reduced)"] --> REN["ChronoRendererGPU (V4.1 PBR + Graph)"]
         EPI --> REN
         EPI --> PPO["ChronoPPO / DDP (FP8 / BF16)"]
         REN -->|"Zero-Copy torch_views()"| ZOO["6-Family Non-PPO Zoo & Qwen2.5-VL"]

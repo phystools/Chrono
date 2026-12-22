@@ -15,7 +15,7 @@ Chrono V4.1 couples batched rigid-body (`V1/V2.1`) and matrix-free deformable (`
 ```mermaid
 flowchart LR
     P["ChronoPhysics (V1/V2.1/V4.1)\nRigid ABA + Delassus + D5 Masked Reset"] -->|"Zero-Copy Device Ptrs\n(hsim_get_device_ptrs)"| BRIDGE["chrono/torch_bridge.py\ncuda_ptr_to_torch() + gpu_preprocess_rgbd()"]
-    P -->|Rigid Geoms| R["ChronoRenderGPU (V4.1)\n4 Zero-Spill Kernels + CUDA/HIP Graph\n5KB SMEM Cache + Cook-Torrance GGX + ACES"]
+    P -->|Rigid Geoms| R["ChronoRendererGPU (V4.1)\n4 Zero-Spill Kernels + CUDA/HIP Graph\n5KB SMEM Cache + Cook-Torrance GGX + ACES"]
     S["ChronoSoftBodyGPU / Cloth (V3/V4.1)\nWarp-Reduced Atomics + Async Event Sync"] -->|Non-Blocking D2D Vertices| R
     DR["VisualDRConfig\nSun, Sky, Exposure, RGB/Depth Noise"] --> R
     R -->|"Zero-Copy CUDA Views\nrgb_u8 / depth_f32 / seg_i32"| BRIDGE
@@ -184,7 +184,7 @@ To validate real zero-shot Sim2Real transfer beyond synthetic training benchmark
 
 ![Chrono V4 A100 Render2Sim2Real Throughput Scaling & Non-PPO Training Telemetry](figures/v4_render_throughput_and_curves.png)
 
-Two end-to-end **non-PPO** visuomotor policies were trained directly from headless `ChronoRenderGPU` RGB-D + VisualDR rollouts (with live V3 SNH deformable gel cubes synced via `crender_sync_mesh_from_soft`) and evaluated closed-loop on unseen held-out lighting, sky, exposure, and camera poses (`benchmarks/v4_train_non_ppo_visual.py`, `seed=2026`):
+Two end-to-end **non-PPO** visuomotor policies were trained directly from headless `ChronoRendererGPU` RGB-D + VisualDR rollouts (with live V3 SNH deformable gel cubes synced via `crender_sync_mesh_from_soft`) and evaluated closed-loop on unseen held-out lighting, sky, exposure, and camera poses (`benchmarks/v4_train_non_ppo_visual.py`, `seed=2026`):
 
 | Non-PPO Model | Dataset & Training Budget | Loss Progression | Epoch 0 Held-Out SR (Med. Dist) | Mid-Training SR (Med. Dist) | Converged Held-Out SR (Med. Dist) |
 |---|---|---|---:|---:|---:|
