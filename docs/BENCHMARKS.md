@@ -97,13 +97,13 @@ Zero register spills verified across **all 73 kernels** on `sm_75, sm_80, sm_89,
 
 ---
 
-## 4. Chrono v4.2.2 & `ChronoEngine v0.1.2` — Compute, Pure-ISA & Linear-Scaling Benchmarks
+## 4. Chrono v4.2.3 & `ChronoEngine v0.1.3` — Compute, Pure-ISA & Linear-Scaling Benchmarks
 
-Every entry below is primary-source verified on live silicon with **`0 bytes` register spills** across **all `106/106` Chrono kernels** (`17/17` standalone in [`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)) and **100% explicit `GPU_LAUNCH_BOUNDS`**.
+Every entry below is primary-source verified on live silicon with **`0 bytes` register spills** across **all `113/113` Chrono kernels** (`24/24` standalone in [`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)), **all 7 NVIDIA CUDA 12.9 targets (`sm_75..sm_120`)**, and **100% explicit `GPU_LAUNCH_BOUNDS`**.
 
 ### 4.1 `ChronoMLOps` Single-Pass Kernels vs. PyTorch (`1× NVIDIA RTX PRO 6000 Blackwell sm_120`, `bench_ml_ops.py`)
 
-| Single-Pass Zero-Copy Kernel | PyTorch Baseline | **ChronoEngine `v0.1.2`** | **Speedup** | Verified Parity |
+| Single-Pass Zero-Copy Kernel | PyTorch Baseline | **ChronoEngine `v0.1.3`** | **Speedup** | Verified Parity |
 |---|---:|---:|---:|---|
 | `unpack_bitplane_bf16` (IEEE-754 RNE) | `0.0915 ms` | **`0.0066 ms`** | **`13.82×`** | `bf16_torch_equal = True` (`0` bit diffs) |
 | `scale_orient_1pass` | `0.0476 ms` | **`0.0075 ms`** | **`6.35×`** | Exact orientation + scale |
@@ -113,22 +113,30 @@ Every entry below is primary-source verified on live silicon with **`0 bytes` re
 | `residual_layernorm` | `0.0112 ms` | **`0.0073 ms`** | **`1.53×`** | Single-pass centered variance |
 | `kron_fwht64` (register-resident) | `0.0077 ms` | **`0.0055 ms`** | **`1.40×`** | `0.0` exact, `0 B` SMEM |
 
-### 4.2 Live AMD RX 6800S (`gfx1032`) — Fused Kernels, $O(T)$ Linear Scan, `ChronoVM` & Pure-Compute CUDA/ROCm Replacement
+### 4.2 Live AMD RX 6800S (`gfx1032`) & CUDA 12.9 (`sm_75..sm_120`) — Pass 15 Linearized Kernels, `ChronoVM` v2 & Pure-ISA Stack
 
-| Workload / Benchmark | Hardware | Before / Baseline | **Chrono `v4.2.2` / `ChronoEngine v0.1.2`** | **Speedup / Metric** | Verified Parity |
+| Workload / Benchmark | Hardware | Before / Baseline | **Chrono `v4.2.3` / `ChronoEngine v0.1.3`** | **Speedup / Metric** | Verified Parity |
 |---|---|---|---|---|---|
-| **Fused 1-Pass `unpack_bitplane_fwht64_bf16`** (`[2, 1024, 1024]`) | RX 6800S (`gfx1032`) | `0.2118 ms` (2-pass) | **`0.0993 ms`** (`15` VGPR, `0 B` LDS/spill) | **`2.13×` faster** | **`bf16_bit_diff = 0` (`max_abs_err = 0.0`)** |
-| **True Gauss-Seidel Cross-Block HCD** (`[2, 64, 512]`, `4×128`) | RX 6800S (`gfx1032`) | Block-Jacobi | **`0.3095 ms`** (`sparse_trail` `14` VGPR, `0 B` spill) | Exact cross-block GS | **`bit_diff = 0`**, `G_err = 2.09e-7`, **`BH_err = 0.0`** |
-| **Exact $O(T)$ `linear_scan` Forward** (`B=8, D=128`) | RX 6800S (`gfx1032`) | $O(T^2)$ scaling | `T=1,024`: **`0.1117 ms` (`112.7 GB/s`)**; `T=4,096`: **`0.4834 ms` (`104.1 GB/s`)** | **`1.08×` / 1K tok** across `4×` horizon | `max_err <= 3.58e-7`, `18` VGPR, `0 B` LDS |
-| **Exact $O(T)$ `linear_scan` Backward** (128B-aligned) | RX 6800S (`gfx1032`) | `0.2499 ms` (`T=1K`) / `3.2942 ms` (`T=4K`) | **`0.1847 ms` (`113.54 GB/s`)** / **`1.7537 ms` (`47.83 GB/s`)** | **`1.35×`** (`T=1K`) / **`1.88×`** (`T=4K`) | Torch autograd `cos > 0.999999`, `29` VGPR |
-| **8-Op SiLU Chain (`192 × 256`):** Eager vs `cuGraph` vs `ChronoVM` | RX 6800S (`gfx1032`) | Eager `0.2016 ms` wall (`0.1846 ms` GPU) | `cuGraphLaunch` **`0.1238 ms`** / **`ChronoVM` `0.1072 ms` wall (`0.0855 ms` GPU)** | **`1.63×` (`cuGraph`) / `1.88×` wall (`2.16×` GPU, `ChronoVM`)** | Bit-exact, `46` VGPR, `96 B` LDS, `0 B` spill |
-| **Clean-Room $O(N)$ PTX 7/8 → RDNA2 Compiler** (zero `nvcc`/`llvm`) | RX 6800S (`gfx1032`) | External compiler | **`0.53–0.82 ms/kernel`** @ 16 kernels (`0 B` spills) | Strictly $O(N)$ bucketed reg alloc | Live LDS reverse `0.0`, `shfl.up/idx`, RNE `bf16`/`f16` `0` diff, 256-thr `atom.global.add.{u32,f32}` |
+| **Small-`D` (`D=96`) 8-Row Wave32 `dwconv1d_ln`** (`M=552,960`) | RX 6800S (`gfx1032`) | `8.213 ms` (`51.7 GB/s`) | **`2.863 ms` (`148.35 GB/s`)** | **`2.87×` faster** (`0` SMEM barriers) | `max_err = 9.54e-7` |
+| **Small-`D` (`D=96`) 8-Row Wave32 `residual_layernorm`** (`M=552,960`) | RX 6800S (`gfx1032`) | `6.347 ms` (`100.3 GB/s`) | **`3.006 ms` (`211.93 GB/s`)** | **`2.11×` faster** (GDDR6 roofline!) | `max_err = 7.15e-7` |
+| **2-Pass Multi-CTA $O(\log T)$ `linear_scan`** (`B=1, D=64, T=65,536`) | RX 6800S (`gfx1032`) | `1.094 ms` (1-CTA) | **`0.426 ms` (`118.04 GB/s`)** | **`2.57×` faster** (`1.66×` @ 16K, `2.13×` @ 32K) | `diff = 2.38e-7` |
+| **`O(1)` Streaming `linear_scan_stateful`** (`T=1`, `h_init`/`h_final`) | RX 6800S (`gfx1032`) | Full re-scan | **`79.60 us`** (`B=256, D=96`) / **`88.45 us`** (`B=1, D=1920`) | Strictly $O(1)$ per token | `err = 1.19e-7` |
+| **Native GPU $O(N+K)$ `radix_bucket`** (`K=256`, `N=1,048,576`) | RX 6800S (`gfx1032`) | `97.89 ms` (`np.argsort`) | **`0.354 ms` (`2.96 Gelem/s`)** | **`276.29×` faster** (`31.4×` @ 65K, `114.3×` @ 262K) | Bit-exact bucket partition |
+| **Zero-BLAS Coalesced `wave32_gemv`** (`B=1, K=N=2048`, bias+GELU) | RX 6800S (`gfx1032`) | External BLAS dep | **`0.1206 ms` (`139.32 GB/s`)** | Zero cuBLAS/rocBLAS/PyTorch | `err = 1.07e-6` |
+| **`ChronoVM` v2 LDS-Hoisted Persistent Mega-Kernel** (`M=64, D=256`) | RX 6800S (`gfx1032`) | v1 `0.1352 ms` GPU | 8-op **`0.0839 ms` GPU** / 16-op **`0.0984 ms` GPU** | **`1.61×` vs v1** / **`1.63×` wall** (16-op) | `0.0` bit diff, `4 KB` LDS |
+| **Fused 1-Pass `unpack_bitplane_fwht64_bf16`** (`[2, 1024, 1024]`) | RX 6800S (`gfx1032`) | `0.2118 ms` (2-pass) | **`0.0993 ms`** (`15` VGPR, `0 B` LDS/spill) | **`2.13×` faster** | **`bf16_bit_diff = 0`** |
+| **True Gauss-Seidel Cross-Block HCD** (`[2, 64, 512]`, `4×128`) | RX 6800S (`gfx1032`) | Block-Jacobi | **`0.3095 ms`** (`sparse_trail` `14` VGPR, `0 B` spill) | Exact cross-block GS | **`bit_diff = 0`, `BH_err = 0.0`** |
+| **Clean-Room $O(N)$ PTX → RDNA2 Compiler** (`512×512` 2D Tiled GEMM) | RX 6800S (`gfx1032`) | `80` VGPR (`0.3769 ms`) | **`32` VGPR (`-60%`, `0.3367 ms`, `797.25 GFLOPS`)** | **`+11.9%` faster**, `0 B` spills, 2D/3D + loops | Live parity `< 1e-4` |
+| **Lock-Free `ChronoDropInShim`** (`cuLaunchKernel` enqueue) | RX 6800S (`gfx1032`) | Mutex-locked shim | **`4.25 us / launch`** (`276 KB` `.dll`, zero graphics APIs) | Lock-free UAF-safe fast path | `cuGraphLaunch` **`1.63×`** |
+| **CUDA 12.9 SASS/PTX Probing & 5 PTX 8.x Emitters** (`ptxas V12.9.86`) | `sm_75..sm_120` (7 archs) | Generic PTX | **`0 B` spills across 100% of targets** (`9–48` regs) | `ATOMS.POPC.INC.32`, `PRMT+LOP3`, `HMMA.16816`, `IADD.64` | Verified via `cuobjdump` |
 
-### 4.3 Verified Linear-Scaling Algorithmic Complexity Upgrades (`v4.2.2`)
+### 4.3 Verified Linear-Scaling Algorithmic Complexity Upgrades (`v4.2.3`)
 
 | Component | Before → After Complexity | Verified Measurement | Exact Parity |
 |---|---|---|---|
+| **GPU Counting-Radix Bucketing & Blelloch Scan (`gpu_ml_ops.gpu`)** | $O(N \log N) \to O(N + K)$ + $O(\log N)$ | `1M` paired `(k, v)`: **`0.354 ms`** (**`276.3×`** vs `np.argsort`); Blelloch scan `62.8 us` | Exact bucket counts & scatter |
+| **2-Pass Multi-CTA Long-Context Scan (`gpu_ml_ops.gpu`)** | $O(T)$ single-CTA $\to O(\log T)$ span | `B=1, D=64, T=65,536`: **`0.426 ms`** (**`2.57×`** vs 1-CTA, `118.04 GB/s`) | `max_diff = 2.38e-7` |
 | **GPU Cloth Self-Collision (`gpu_soft_cloth.gpu`)** | $O(V^2) \to O(V)$ 27-neighbor spatial hash | Folded cloth `B=4`, `64×64` (`V=4,225`, `213.7×` quadratic pairs): **`1.603 ms/step`** (**`2.56×` wall vs `16×16`**) | Exact integer cell-coordinate equivalence |
 | **CPU `ClothReferenceSolver.min_nonadjacent_clearance()`** | $O(V^2) \to O(V)$ spatial hash + certificate | `32×32` (`V=1,089`): `2,705.0 → 20.82 ms` (**`129.9×` faster**) | **`abs_err = 0.0`** |
 | **Constraint Graph Coloring (`color_constraints_greedy`)** | $O(M \cdot K \cdot \Delta^2) \to O(M \cdot K)$ bitmask | `20,480` tets: `166.71 → 45.74 ms` (**`3.64×` faster**) | **`exact_color_match = True`** |
-| **PTX → RDNA2 Register Recycler (`ptx_to_rdna2.py`)** | $O(N \cdot R) \to O(N)$ bucketed `_expire_at` | `16` kernels compiled in `13.05 ms` (**`0.815 ms/kernel`**) | Identical `0 B`-spill RDNA2 binaries |
+| **PTX → RDNA2 Loop-Interval Register Recycler (`ptx_to_rdna2.py`)** | $O(N \cdot R)$ / global hammer $\to O(N)$ loop-interval | 16×16 tiled GEMM VGPRs **`80 → 32` (`-60%`)**, **`797.25 GFLOPS`** | Identical `0 B`-spill RDNA2 binaries |

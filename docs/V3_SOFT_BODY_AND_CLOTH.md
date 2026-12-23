@@ -1,6 +1,6 @@
 # Chrono V3 — Lean-Verified Matrix-Free GPU Soft Bodies & Cloth
 
-Chrono V3 (upgraded in `v4.2.2`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies**, **ISA-aerodynamic dihedral cloth**, **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **213 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
+Chrono V3 (upgraded in `v4.2.3`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies**, **ISA-aerodynamic dihedral cloth**, **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **213 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
 
 ---
 
@@ -71,10 +71,10 @@ cl.close()
 
 ## Verified Cross-Backend Audit & Parity Results
 
-- **Static ABI & Hygiene Audit (`python tests/audit_kernels.py`):** **`106/106`** exact CUDA/ROCm ↔ Apple Metal kernel parity (`11` V3/V4.2 soft-body/cloth kernels incl. $O(V)$ spatial hash), 100% explicit `GPU_LAUNCH_BOUNDS`, `0` Metal lambdas, `0` `double` types in Metal, pure LF, `MITNC-1.0`.
+- **Static ABI & Hygiene Audit (`python tests/audit_kernels.py`):** **`113/113`** exact CUDA/ROCm ↔ Apple Metal kernel parity (`11` V3/V4.2 soft-body/cloth kernels incl. $O(V)$ spatial hash), 100% explicit `GPU_LAUNCH_BOUNDS`, `0` Metal lambdas, `0` `double` types in Metal, pure LF, `MITNC-1.0`.
 - **Zero Register Spills (`0 bytes spill stores / 0 bytes spill loads`):**
-  - **NVIDIA CUDA:** Verified `0B` spill across **all 106 kernels** on **`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_100`, and `sm_120`** (`nvcc -O3 -Xptxas=-v --cubin chrono/native/chrono_all.gpu`).
-  - **AMD ROCm:** Verified `vspill=0, sspill=0, scratch=0` across **all 106 kernels** on **`gfx1032` (RDNA2)** (`python tests/audit_hsaco_spills.py`).
+  - **NVIDIA CUDA:** Verified `0B` spill across **all 113 kernels** on **`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_100`, and `sm_120`** (`nvcc -O3 -Xptxas=-v --cubin chrono/native/chrono_all.gpu`).
+  - **AMD ROCm:** Verified `vspill=0, sspill=0, scratch=0` across **all 113 kernels** on **`gfx1032`, `gfx1035`, `gfx1103`** (`python tests/audit_hsaco_spills.py`).
 - **Live GPU vs. FP64 CPU Golden-Oracle Parity (`python tests/test_chrono_v3_soft_cloth.py --gpu`):**
   - Soft-body drop + floor $C^1$ Stribeck friction: **`0.0057 mm`** (`5.7 µm`) max vertex error (`B=4`, 15 steps, graph-captured, interleaved XPBD contact).
   - Cloth drape over rigid sphere: **`0.0296 mm`** (`29.6 µm`) max vertex error.
@@ -129,11 +129,11 @@ Verifies the O(1) lazy-rescan `HsConAcc` overflow fast-reject, warp-level warm-s
 
 ---
 
-## V4.2.2 Linear-Scaling Complexity Upgrades (100% Exact Parity)
+## V4.2.3 Linear-Scaling Complexity Upgrades (100% Exact Parity)
 
-In **`v4.2.2`**, every remaining nonlinear bottleneck in deformable mesh setup, GPU cloth self-collision, and CPU reference verification was replaced with exact linear-time algorithms (verified live on AMD RX 6800S & Ryzen 9 6900HS):
+In **`v4.2.2–v4.2.3`**, every remaining nonlinear bottleneck in deformable mesh setup, GPU cloth self-collision, and CPU reference verification was replaced with exact linear-time algorithms (verified live on AMD RX 6800S & Ryzen 9 6900HS):
 
-| Subsystem / Algorithm | Complexity Upgrade | Verified Before → After (`v4.2.2`) | Parity |
+| Subsystem / Algorithm | Complexity Upgrade | Verified Before → After (`v4.2.3`) | Parity |
 |---|---|---|---|
 | **GPU Cloth Self-Collision (`chrono_cloth_shash_build` + `contact`)** | $O(V^2) \to O(V)$ lock-free 27-neighbor spatial hash (`13` / `54` VGPR, `0 B` spill/LDS) | Folded cloth `B=4`: `16×16` (`V=289`) `0.627 ms` → `32×32` (`V=1,089`, `14.2×` pairs) `0.775 ms` → `50×50` (`V=2,601`, `81.0×` pairs) `1.123 ms` → **`64×64` (`V=4,225`, `213.7×` quadratic pairs) `1.603 ms/step`** (**`2.56×` wall!**) | 100% exact cell-coord equivalence to all-pairs |
 | **CPU `ClothReferenceSolver.min_nonadjacent_clearance()`** | $O(V^2) \to O(V)$ adaptive 27-neighbor spatial hash w/ exact `min_d2 <= h^2` certificate | `10×10`: `27.08 → 1.40 ms` (`19.4×`); `20×20`: `414.82 → 10.25 ms` (`40.5×`); **`32×32` (`V=1,089`): `2,705.0 → 20.82 ms` (`129.9×` faster!)** | **`abs_err = 0.0`** (bit-exact) |
@@ -141,8 +141,8 @@ In **`v4.2.2`**, every remaining nonlinear bottleneck in deformable mesh setup, 
 
 ---
 
-## Shipped in V4.1 & V4.2.2: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoEngine v0.1.2`
+## Shipped in V4.1 & V4.2.3: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoEngine v0.1.3`
 
-Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.1 & V4.2.2 stack:
+Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.1 & V4.2.3 stack:
 - **Zero-Copy PBR Mesh Rendering ([V4 & V4.1 Guide](V4_RENDER2SIM2REAL_AND_VLA.md)):** Non-blocking GPU-event D2D vertex sync feeds live V3 soft-body & cloth meshes straight into `ChronoRendererGPU` (`1,350,315 FPS` `+512`-tri deformable mesh on RTX PRO 6000 Blackwell, `0 B` SMEM mesh pass) and live `Qwen2.5-VL-7B` deformable physics QA.
-- **Zero-Copy 6-Family Non-PPO Zoo & `ChronoEngine v0.1.2`:** Train ACT, 1-Step Consistency Flow, VLAs, World Models + GPU-MPPI, FastTD3/SAC, and Decision Transformers directly over GPU state, or use `ChronoEngine`'s standalone `17/17` zero-spill ML/VM/PTX→RDNA2 compute core.
+- **Zero-Copy 6-Family Non-PPO Zoo & `ChronoEngine v0.1.3`:** Train ACT, 1-Step Consistency Flow, VLAs, World Models + GPU-MPPI, FastTD3/SAC, and Decision Transformers directly over GPU state, or use `ChronoEngine`'s standalone `24/24` zero-spill ML/VM/CUDA-SASS/PTX→RDNA2 compute core.

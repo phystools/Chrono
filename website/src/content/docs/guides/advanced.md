@@ -1,15 +1,15 @@
 ---
 title: "Advanced & Porting Guide"
-description: "Chrono v4.2.2 & ChronoEngine v0.1.2 lossless compression layouts, single-pass ML/VM/PTX->RDNA2 compute core, linear-scaling algorithms, zero-copy Non-PPO Model Zoo, per-silicon tuning matrix, and migration from PhysX, Newton, MuJoCo-Warp, Brax, rsl_rl, and Isaac Lab."
+description: "Chrono v4.2.3 & ChronoEngine v0.1.3 lossless compression layouts, single-pass & linearized ML/VM/CUDA-SASS/PTX->RDNA2 compute core, zero-copy Non-PPO Model Zoo, per-silicon tuning matrix, and migration from PhysX, Newton, MuJoCo-Warp, Brax, rsl_rl, and Isaac Lab."
 ---
 
-This guide is for robotics engineers, embodied-AI researchers, and GPU performance engineers porting existing **MuJoCo**, **NVIDIA PhysX / Isaac Sim / Isaac Lab**, **Newton / NVIDIA Warp**, **`rsl_rl`**, **`mjlab` / `mujoco-warp`**, **Brax**, **LeRobot / OpenVLA / Diffusion Policy**, or **PyBullet / Gazebo** environments and training pipelines into **Chrono (`v4.2.2`)** and its standalone compute core **[`ChronoEngine v0.1.2`](https://github.com/phystools/ChronoEngine)**.
+This guide is for robotics engineers, embodied-AI researchers, and GPU performance engineers porting existing **MuJoCo**, **NVIDIA PhysX / Isaac Sim / Isaac Lab**, **Newton / NVIDIA Warp**, **`rsl_rl`**, **`mjlab` / `mujoco-warp`**, **Brax**, **LeRobot / OpenVLA / Diffusion Policy**, or **PyBullet / Gazebo** environments and training pipelines into **Chrono (`v4.2.3`)** and its standalone compute core **[`ChronoEngine v0.1.3`](https://github.com/phystools/ChronoEngine)**.
 
 ---
 
 ## 1. Execution Model & Zero-Spill Compression Architecture
 
-Chrono eliminates the Python/PyTorch/simulator boundary by running rigid physics, V3/V4.2 soft bodies & cloth, V4.1 headless PBR rendering, PPO/DDP, zero-copy PyTorch non-PPO policies, and `ChronoEngine v0.1.2` single-pass ML/VM/ISA compute kernels on **one GPU stream** and **one contiguous VRAM pool** across **CUDA (`sm_75..sm_120`)**, **ROCm (`gfx1032..gfx1200`, CDNA)**, and **Apple Metal 3/4 (`Apple7..Apple10+`)** — with **`106/106` 3-way CUDA/ROCm/Metal ABI parity**, **100% explicit `GPU_LAUNCH_BOUNDS`**, and **`0 bytes` register spills** across all 6 NVIDIA architectures and AMD `gfx1032`.
+Chrono eliminates the Python/PyTorch/simulator boundary by running rigid physics, V3/V4.2 soft bodies & cloth, V4.1 headless PBR rendering, PPO/DDP, zero-copy PyTorch non-PPO policies, and `ChronoEngine v0.1.3` single-pass & linearized ML/VM/ISA compute kernels on **one GPU stream** and **one contiguous VRAM pool** across **CUDA (`sm_75..sm_120`)**, **ROCm (`gfx1032..gfx1200`, CDNA)**, and **Apple Metal 3/4 (`Apple7..Apple10+`)** — with **`113/113` 3-way CUDA/ROCm/Metal ABI parity**, **100% explicit `GPU_LAUNCH_BOUNDS`**, and **`0 bytes` register spills** across all 7 NVIDIA architectures (`sm_75..sm_120`) and AMD `gfx1032..1103`.
 
 ### 1.1 Lossless Physics Compression & V4.1 P0 Optimizations (`gpu_physics.gpu` / `metal/gpu_physics.metal`)
 | Buffer / Stage | Traditional SoA | Chrono v4.1 Layout & Shipped P0 Optimizations | Savings / Impact |
@@ -28,18 +28,15 @@ Chrono eliminates the Python/PyTorch/simulator boundary by running rigid physics
 - **Optional Fused ReLU Epilogue (`CHRONO_PPO_ACTIVATION=relu`):** Uses `CUBLASLT_EPILOGUE_RELU_BIAS` directly inside cuBLASLt GEMMs, eliminating separate activation epilogue launches.
 - **Static Rollout + PPO CUDA/HIP Graphs (`CHRONO_USE_GRAPH=1`):** Device-resident state stepper (`ppo_step_state_f32`) advances coprime permutation RNG, double-precision AdamW bias corrections (`bc1/bc2`), and ObsNorm sample counts on-GPU so all epochs replay in **1 driver launch**.
 
-### 1.3 V4.2.2 Single-Pass ML Compute Core, `ChronoVM` & Pure-Compute CUDA/ROCm Replacement (`ChronoEngine v0.1.2`)
-All general-purpose bare-metal compute primitives ship identically in `chrono/` and standalone in **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)** (`17/17` zero-spill kernels, `0` eager `torch` imports, `hiprtc`/`nvrtc` zero-`clang++` ready):
-- **16 Single-Pass Minimal-R/W ML/AI Kernels (`ChronoMLOps`, `gpu_ml_ops.gpu` / `metal/gpu_ml_ops.metal`):** External PyTorch stream binding (`set_stream`) + zero-copy `.data_ptr()` across ALL 16 kernels, including:
-  - **True Gauss-Seidel Cross-Block HCD (`chrono_ml_sparse_trail_update_f32` + `cml_hcd_full_pass_gs_f32`):** Updates off-diagonal `G_row[:, b0+128:C]` between 128-col tiles using FP16 `H_f16` with instant zero-flip row skip (`14` VGPR, `0 B` spill, `0.3095 ms`, `bit_diff = 0`, `BH_err = 0.0`).
-  - **Single-Pass Fused Unpack + FWHT-64 -> BF16 RNE (`chrono_ml_unpack_bitplane_fwht64_bf16`):** Eliminates intermediate `[R, C]` DRAM traffic (`15` VGPR, `0 B` LDS/spill, **`2.13×` faster** than 2-pass, `0` BF16 bit diffs).
-  - **Exact $O(B \cdot D \cdot T)$ Associative `linear_scan` Forward + 128B-Aligned Backward:** Wave32 `GPU_SHFL_UP32`/`DOWN32` Hillis-Steele scan (`18`/`29` VGPR, `0 B` LDS/spill) hitting **`112.7 GB/s`** fwd and **`113.54 GB/s`** bwd (`1.35×` at `T=1,024`, `1.88×` at `T=4,096`, PyTorch autograd cosine `> 0.999999`).
-  - **Blackwell `sm_120` Speedups vs PyTorch:** `unpack_bitplane_bf16` **`13.82×`**, `scale_orient_1pass` **`6.35×`**, `attention_pool` **`6.18×`**, `residual_rmsnorm` **`5.33×`**, `dwconv1d_ln` **`4.87×`**, `residual_layernorm` **`1.53×`**, `kron_fwht64` **`1.40×`**.
-- **`ChronoVM` Single-Launch Persistent Bytecode Mega-Kernel (`chrono/vm.py`):** Runs chained row-local ops from a 64B/op L2-resident bytecode buffer in **1 launch** (`46` VGPR, `96 B` LDS, `0 B` spills; **`1.88×` wall / `2.16×` GPU** vs 8 eager launches on RX 6800S).
-- **Pure-Compute CUDA/ROCm Replacement (Zero Graphics APIs, Zero External Compilers):**
-  - **Clean-Room $O(N)$ NVIDIA PTX 7.x/8.x → AMD RDNA2 Wave32 Compiler (`chrono/isa/ptx_to_rdna2.py`):** Bucketed `_expire_at` linear-scan register recycling (`0.53–0.82 ms/kernel`, `0 B` spills) lowering `.shared` LDS (`ds_read/write_b32`, `bar.sync`), `shfl.sync.{bfly,idx,up,down}.b32` (`ds_swizzle_xor` / `ds_bpermute_b32`), IEEE-754 RNE `bf16`/`f16` `cvt` + 16-bit loads/stores, `vote.sync.ballot.b32`, and contended `atom.global.add.{u32,f32}` (`global_atomic_cmpswap` CAS) — all verified live on RX 6800S alongside the 6-kernel pure-Python RDNA2 assembler (`rdna2_encoder.py`, `8,304 B`).
-  - **Pure-Compute Drop-In Shim (`chrono_dropin_shim.cpp` / `chrono/dropin.py`) & C++ ELF64 KFD Loader (`chrono_baremetal_linux.hpp`):** Exports `cu*`, `cuda*` (`libcudart`), `hip*`, CUDA Graphs (`cuGraphLaunch`, **`1.63×`** wall on 8-op chains), and `cu_module_load_ptx()` + `O(1)` symbol-indexed ELF64 `.hsaco` KFD loading (`0` external deps).
-- **Runtime & Driver Guardrails:** 2-stage Windows WDDM dGPU `< 6 ms` `_mm_pause()` poll + non-blocking `flush_stream_nonblocking()`, bidirectional DirectML ↔ ROCm `check_wddm_directml_safety()`, 12-CU APU `cu_count` tile gate, `CHRONO_FAST_FP64`, and `audit_kernels.py` enforcing `GPU_LAUNCH_BOUNDS` across all `106/106` kernels.
+### 1.3 V4.2.3 Single-Pass & Linearized ML Compute Core, `ChronoVM` v2 & Pure-Compute CUDA/ROCm Replacement (`ChronoEngine v0.1.3`)
+All general-purpose bare-metal compute primitives ship identically in `chrono/` and standalone in **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)** (`24/24` zero-spill kernels, `0` eager `torch` imports, `hiprtc`/`nvrtc` zero-`clang++` ready):
+- **23 Single-Pass & Linearized ML/AI Kernels (`ChronoMLOps`, `gpu_ml_ops.gpu` / `metal/gpu_ml_ops.metal`):** External PyTorch stream-0 binding (`set_stream`/`reset_stream`) + zero-copy `.data_ptr()` across ALL 23 kernels, including small-`D <= 128` 8-row/CTA zero-barrier Wave32 paths (**`dwconv1d_ln` `2.87×` @ `148.35 GB/s`**, **`residual_layernorm` `2.11×` @ `211.93 GB/s`**, `residual_rmsnorm` `213.32 GB/s`), `O(1)` `linear_scan_stateful` (`79.6 us`) + 2-pass multi-CTA `O(log T)` `linear_scan` (**`2.57×`** @ `T=65,536`, `118.04 GB/s`), native GPU `O(N+K)` `radix_bucket` (**`276.29×`** vs `np.argsort` @ `1M`, `2.96 Gelem/s`) + `O(log N)` Blelloch `prefix_scan_u32` (`62.8 us`), zero-BLAS coalesced `wave32_gemv` (`0.1206 ms`, `139.32 GB/s`), true Gauss-Seidel HCD (`0.3095 ms`, `bit_diff = 0`), fused `unpack_bitplane_fwht64_bf16` (**`2.13×`**), and Blackwell `sm_120` speedups up to **`13.82×` vs PyTorch**.
+- **`ChronoVM` v2 LDS-Hoisted Persistent Bytecode Mega-Kernel (`chrono/vm.py`):** Caches up to `64` ops (`4,096 B` LDS) once per workgroup before the row loop (`0` inter-op barriers, `0 B` spills; **`1.61×` faster than v1** at `0.0839 ms` GPU on 8-op chains, **`1.63×` wall** on 16-op chains).
+- **CUDA 12.9 SASS/PTX Probing & Pure-Compute CUDA/ROCm Replacement (Zero Graphics APIs, Zero External Compilers):**
+  - **NVIDIA CUDA 12.9 SASS/PTX Tuning (`chrono/isa/nvidia_sass_probe.py` + `ptx_emitter.py`):** Verified across all 7 SM targets (`sm_75..sm_120`, `0 B` spills) with 5 silicon-tuned PTX 8.x emitters (`linear_scan`, `radix_hist`, `wave32_gemv`, `unpack_bf16_prmt`, `mma_m16n8k16`).
+  - **Clean-Room $O(N)$ NVIDIA PTX 7.x/8.x → AMD RDNA2 Wave32 Compiler (`chrono/isa/ptx_to_rdna2.py`):** Per-loop-interval VGPR liveness (**`80 → 32` VGPRs, `-60%`, `797.25 GFLOPS`** on 2D tiled GEMM), Wave32 backward conditional loops, lazy `lgkmcnt` (`35 → 18` waits), 2D/3D grids, `sin/cos`, `dot2.f32.f16`, `u8`/`v4`/`ds_b64`, RNE `bf16`/`f16`, and contended CAS atomics (`0 B` spills).
+  - **Lock-Free UAF-Safe Pure-Compute Drop-In Shim (`chrono_dropin_shim.cpp` / `chrono/dropin.py`) & C++ ELF64 KFD Loader:** Exports `cu*`, `cuda*`, `hip*`, CUDA Graphs (`cuGraphLaunch`, **`1.63×`**), async memcpy/events/pinned wrappers, and `cu_module_load_ptx()` at **`4.25 us/launch`**.
+- **Runtime & Driver Guardrails:** 2-stage Windows WDDM dGPU `< 6 ms` `_mm_pause()` poll + `flush_stream_nonblocking()`, per-adapter `check_wddm_directml_safety()`, `check_wddm_vram_budget()` (prevents 16× WDDM PCIe eviction cliffs), `safe_cuda_available()`, 12-CU APU gate, `CHRONO_FAST_FP64`, and `audit_kernels.py` enforcing `GPU_LAUNCH_BOUNDS` across all `113/113` kernels.
 
 ---
 
@@ -263,7 +260,7 @@ For the absolute hardware ceiling (zero Python loop between physics steps), keep
 
 ## 6. Hardware Roofline Profiling
 
-Run the reproducible roofline, V3/V4.2 soft-body/cloth, V4.1 render, 6-family non-PPO, and V4.2.2 ML-ops benchmark suites on your target GPU:
+Run the reproducible roofline, V3/V4.2 soft-body/cloth, V4.1 render, 6-family non-PPO, and V4.2.3 ML-ops benchmark suites on your target GPU:
 ```bash
 python benchmarks/run_roofline_suite.py --backend auto --out benchmarks/roofline_out.json
 python benchmarks/v3_soft_cloth_bench.py --backend auto --out benchmarks/v3_out.json

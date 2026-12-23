@@ -11,15 +11,15 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   <img class="chrono-banner-logo chrono-fig-light" src="/Chrono/assets/chrono-lockup-light.svg" alt="phystools | Chrono" />
   <img class="chrono-banner-logo chrono-fig-dark" src="/Chrono/assets/chrono-lockup-dark.svg" alt="phystools | Chrono" />
   <p>
-    <strong>Hardware-roofline multi-vendor GPU rigid, soft-body, cloth &amp; Render2Sim2Real physics simulator + bare-metal compute core (<code>v4.2.2</code> · powered by <code>ChronoEngine v0.1.2</code>).</strong><br />
-    Drop-in MuJoCo 4.1 MJCF, PhysX USD &amp; Newton compatibility across <strong>NVIDIA CUDA</strong>, <strong>AMD ROCm</strong>, <strong>Apple Silicon Metal 3/4</strong>, and <strong>256&nbsp;MiB CPU iGPUs</strong> — with <strong>106/106 zero-spill kernels</strong>, <strong>16 single-pass ML/AI kernels</strong>, <strong>ChronoVM</strong>, a <strong>clean-room PTX &rarr; RDNA2 binary compiler</strong>, and a <strong>pure-compute CUDA/HIP drop-in shim</strong>.
+    <strong>Hardware-roofline multi-vendor GPU rigid, soft-body, cloth &amp; Render2Sim2Real physics simulator + bare-metal compute core (<code>v4.2.3</code> · powered by <code>ChronoEngine v0.1.3</code>).</strong><br />
+    Drop-in MuJoCo 4.1 MJCF, PhysX USD &amp; Newton compatibility across <strong>NVIDIA CUDA</strong>, <strong>AMD ROCm</strong>, <strong>Apple Silicon Metal 3/4</strong>, and <strong>256&nbsp;MiB CPU iGPUs</strong> — with <strong>113/113 zero-spill kernels</strong>, <strong>23 single-pass &amp; linearized ML/AI kernels</strong>, <strong>ChronoVM v2</strong>, <strong>CUDA 12.9 SASS/PTX tuning</strong>, a <strong>clean-room PTX &rarr; RDNA2 compiler</strong>, and a <strong>lock-free pure-compute CUDA/HIP drop-in shim</strong>.
   </p>
   <div class="chrono-cta-row">
     <a class="chrono-btn chrono-btn--primary" href="/Chrono/guides/beginner/">Beginner Tutorial &rarr;</a>
-    <a class="chrono-btn" href="https://github.com/phystools/ChronoEngine">ChronoEngine v0.1.2 &#8599;</a>
+    <a class="chrono-btn" href="https://github.com/phystools/ChronoEngine">ChronoEngine v0.1.3 &#8599;</a>
+    <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_isaac_lab_benchmark_showcase.ipynb">1-Click Colab: Isaac Lab &#8599;</a>
+    <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_engine_baremetal_ml_showcase.ipynb">1-Click Colab: Bare-Metal ML &#8599;</a>
     <a class="chrono-btn" href="/Chrono/guides/v4-render2sim2real/">V4.1 Render2Sim2Real &amp; Model Zoo</a>
-    <a class="chrono-btn" href="/Chrono/guides/v3-soft-body-and-cloth/">V3/V4.2 Soft Bodies &amp; Cloth</a>
-    <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb">Try in Colab &#8599;</a>
     <a class="chrono-btn" href="/Chrono/benchmarks/">Benchmarks</a>
     <a class="chrono-btn" href="/Chrono/leaderboard/">Leaderboard</a>
   </div>
@@ -31,8 +31,8 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   <Card title="Hardware-Roofline Rigid &amp; Linear-Scaling Deformables" icon="rocket">
     Branch-slot compressed Featherstone ABA (`-34.4%` VRAM), 4-tier register-resident Delassus SPG hitting **`46.48M` env-steps/s (`232.41M` substeps/s)** on RTX PRO 6000 Blackwell &amp; **`14.29M` env-steps/s** on L4, plus V3/V4.2 SNH soft bodies (`21.82M` tet-steps/s) &amp; **exact $O(V)$ 27-neighbor spatial-hash GPU cloth self-collision** (`1.60 ms/step` at `64×64` `V=4,225`, **`129.9×`** faster exact CPU clearance, **`3.64×`** bitmask coloring).
   </Card>
-  <Card title="ChronoEngine v0.1.2 — Pure-Compute ML, VM &amp; PTX &rarr; RDNA2" icon="laptop">
-    Standalone compute core in **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)**: **16 single-pass zero-copy ML/AI kernels** (up to **`13.82×` vs PyTorch** on Blackwell, fused `unpack+fwht64` **`2.13×`**, true Gauss-Seidel HCD, exact $O(T)$ `linear_scan` fwd+bwd at **`113.5 GB/s`**), **`ChronoVM`** (`1.88×` wall / `2.16×` GPU), **clean-room $O(N)$ PTX &rarr; RDNA2 compiler** (LDS, `shfl`, RNE `bf16`/`f16`, atomics), and a **pure-compute `cu*`/`cuda*`/`cuGraph*` drop-in shim** (zero graphics APIs).
+  <Card title="ChronoEngine v0.1.3 — Pure-Compute ML, VM &amp; CUDA/RDNA2 ISA" icon="laptop">
+    Standalone compute core in **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)**: **23 single-pass &amp; linearized ML/AI kernels** (8-row Wave32 `dwconv1d_ln` **`2.87×`** &amp; `residual_layernorm` **`2.11×`** @ `211.9 GB/s`, `O(1)`/`O(log T)` multi-CTA `linear_scan` **`2.57×`**, `O(N+K)` GPU `radix_bucket` **`276.3×`**, zero-BLAS `wave32_gemv` `139.3 GB/s`, up to **`13.82×` vs PyTorch** on Blackwell), **`ChronoVM` v2** (**`1.61×` vs v1**), **CUDA 12.9 `sm_75..sm_120` SASS/PTX probe**, **clean-room $O(N)$ PTX &rarr; RDNA2 compiler** (`-60%` VGPRs, 2D/3D, loops), and a **lock-free pure-compute CUDA/HIP drop-in shim** (`4.25 us/launch`).
   </Card>
   <Card title="V4.1 Headless GPU PBR Render2Sim2Real" icon="sun">
     CUDA/HIP-Graphed SMEM-cached Cook-Torrance GGX + ACES Filmic RGB-D, segmentation &amp; `0 B`-SMEM V3 deformable mesh raycasting hitting **`2,322,559 FPS` (`9.51 GPix/s`)** rigid &amp; **`1,350,315 FPS`** `+512`-tri mesh on RTX PRO 6000 Blackwell (`+22.0%` same-silicon A100 speedup).
@@ -40,8 +40,8 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   <Card title="Zero-Copy 6-Family Non-PPO Model Zoo &amp; VLM Eval" icon="setting">
     Standalone GPU PPO/DDP (`382×` on `4× H100`) plus **6/6 CUDA-Graphed Non-PPO families** (`321.9×` RGB-D, `97.8×–152.8×` VLA, `88.5×–136.6×` ACT, `1.55M/s` 1-Step Consistency Flow, WorldModel+MPPI, FastTD3/SAC, Flash-SDPA Decision Transformer) and live **`Qwen2.5-VL-7B`** photorealistic Mitsuba 3 evaluation (`mIoU 0.843`, `100%` materials, `87.5%` Physics QA, `2/2` closed-loop RGB-D success).
   </Card>
-  <Card title="Single-Source Multi-Vendor Silicon (106/106 Zero-Spill)" icon="approve-check">
-    **`106/106` kernel ABI lockstep (`0 bytes` register spills across `sm_75..sm_120` &amp; `gfx1032`, 100% explicit `GPU_LAUNCH_BOUNDS`)** across **NVIDIA CUDA**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, APUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)**, backed by **213 zero-`sorry` Lean 4 theorems** in `proofs/lean4/`.
+  <Card title="Single-Source Multi-Vendor Silicon (113/113 Zero-Spill)" icon="approve-check">
+    **`113/113` kernel ABI lockstep (`0 bytes` register spills across `sm_75..sm_120` &amp; `gfx1032..1103`, 100% explicit `GPU_LAUNCH_BOUNDS`)** across **NVIDIA CUDA**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, APUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)**, backed by **213 zero-`sorry` Lean 4 theorems** in `proofs/lean4/`.
   </Card>
   <Card title="GPU Domain Randomization &amp; 1-Line Importers" icon="puzzle">
     Built-in `ChronoDR` physics &amp; `VisualDRConfig` visual randomization, 1-line **PhysX USD / Deformable USD, Newton/Warp, MuJoCo-Warp, Brax, MJCF, URDF &amp; SDF** converters, **Chrono Studio** (GUI &amp; CLI), and real-world bench CSV motor Sys-ID.
@@ -62,11 +62,11 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 <img class="chrono-fig-light" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp.png" alt="Chrono vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
 <img class="chrono-fig-dark" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp_dark.png" alt="Chrono vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
 
-:::tip[Headline Verified Speedups (Physics, Render2Sim2Real, Non-PPO Zoo, ChronoEngine v0.1.2 &amp; Linear Scaling)]
+:::tip[Headline Verified Speedups (Physics, Render2Sim2Real, Non-PPO Zoo, ChronoEngine v0.1.3 &amp; Linear Scaling)]
 - **`46.48M` env-steps/s (`232.41M` substeps/s)** on a 13-body / 18-DoF quadruped (`1× NVIDIA RTX PRO 6000 Blackwell`, `B=32,768`; **`43.46M`** in `--accurate` mode = **`93.5%` retention**).
 - **`2,322,559 FPS` (`9.51 GPix/s`)** V4.1 headless GPU PBR Render2Sim2Real (`64×64, C=2, B=512`), **`1,350,315 FPS` (`5.53 GPix/s`, `3.58×` vs V4.0 A100)** `+512`-tri deformable mesh, and **`607,250 FPS` (`9.95 GPix/s`)** at `128×128` on `1× RTX PRO 6000 Blackwell`.
-- **`ChronoEngine v0.1.2` Compute &amp; Pure-ISA Wins:** Up to **`13.82×` vs PyTorch** on Blackwell (`unpack_bitplane_bf16`, `scale_orient` `6.35×`, `attention_pool` `6.18×`, `rmsnorm` `5.33×`, `dwconv1d_ln` `4.87×`); fused `unpack+fwht64` **`2.13×`** (`0` bit diffs); exact $O(T)$ `linear_scan` fwd+bwd **`112.7–113.5 GB/s`** (`1.35×–1.88×` aligned); true Gauss-Seidel HCD **`0.3095 ms`** (`bit_diff = 0`); 8-op chain **`1.63×`** via `cuGraphLaunch` &amp; **`1.88×` wall / `2.16×` GPU** via `ChronoVM`; clean-room $O(N)$ PTX &rarr; RDNA2 compiler running LDS, `shfl`, RNE `bf16`/`f16`, and contended CAS atomics live on AMD RX 6800S (`0 B` spills).
-- **Linear-Scaling Algorithmic Complexity Upgrades (`v4.2.2`):** Exact $O(V)$ 27-neighbor spatial-hash GPU cloth self-collision (`1.603 ms/step` @ `64×64` `V=4,225` `B=4` = `2.56×` wall across `213.7×` quadratic pairs!), exact $O(V)$ CPU clearance (**`129.9×` faster, `0.0` err**), and exact $O(M \cdot K)$ bitmask graph coloring (**`3.64×` faster**).
+- **`ChronoEngine v0.1.3` Compute &amp; Pure-ISA Wins:** Up to **`13.82×` vs PyTorch** on Blackwell (`unpack_bitplane_bf16`, `scale_orient` `6.35×`, `attention_pool` `6.18×`, `rmsnorm` `5.33×`, `dwconv1d_ln` `4.87×`); 8-row Wave32 small-`D` `dwconv1d_ln` **`2.87×`** (`148.4 GB/s`) &amp; `residual_layernorm` **`2.11×`** (`211.9 GB/s`); `O(1)`/`O(log T)` multi-CTA `linear_scan` (**`2.57×`** @ `T=65,536`, `118.0 GB/s`); `O(N+K)` GPU `radix_bucket` (**`276.3×`** vs `np.argsort` @ `1M`); zero-BLAS `wave32_gemv` (`139.3 GB/s`); **`ChronoVM` v2** (**`1.61×` vs v1**); CUDA 12.9 `sm_75..sm_120` SASS/PTX probe (`0 B` spill); clean-room $O(N)$ PTX &rarr; RDNA2 compiler (`-60%` VGPRs, `797.25 GFLOPS`) + lock-free `ChronoDropInShim` (`4.25 us/launch`).
+- **Linear-Scaling Algorithmic Complexity Upgrades (`v4.2.3`):** Exact $O(V)$ 27-neighbor spatial-hash GPU cloth self-collision (`1.603 ms/step` @ `64×64` `V=4,225` `B=4` = `2.56×` wall across `213.7×` quadratic pairs!), exact $O(V)$ CPU clearance (**`129.9×` faster, `0.0` err**), and exact $O(M \cdot K)$ bitmask graph coloring (**`3.64×` faster**).
 - **Up to `321.9×` Zero-Copy RGB-D &amp; `6/6` CUDA-Graphed Non-PPO Model Zoo:** VLA **`97.8×–152.8×`** (`220K/s`), ACT **`88.5×–136.6×`** (`195K/s`), 1-Step Consistency Flow **`21.6×–45.6×`** (`1.55M/s`), WorldModel+MPPI **`4.08×–15.65×`**, Decision Transformer **`2.23×`** (`630K/s`), FastTD3/SAC **`3.40M/s`**, and **`10.94M` E2E RL env-steps/s (`382×`, 9.1 s / 100M steps)** on `4× H100` DDP.
 :::
 
@@ -80,6 +80,8 @@ chrono-build --backend auto   # Auto-detects CUDA / ROCm / Apple Metal
 ```
 
 Or run directly in your browser with zero local setup via our **1-Click Google Colab Notebooks**:
+- **[Isaac Lab & Blackwell Roofline Showcase ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_isaac_lab_benchmark_showcase.ipynb)**
+- **[ChronoEngine Bare-Metal ML, VM & Pure-ISA Showcase ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_engine_baremetal_ml_showcase.ipynb)**
 - **[RL Locomotion Speedrun + MuJoCo 4.1 Video ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)**
 - **[V4.1 Non-PPO Fast Training & Render2Sim2Real ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb)**
 - **[V4.1 Soft Bodies, Cloth & Photorealistic VLM Eval ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb)**
@@ -126,7 +128,7 @@ sim.close()
 flowchart LR
     MJCF["MJCF / PhysX USD / Newton"] --> EXT["extract_mujoco_model() / convert_from()"]
     EXT --> PHYS
-    subgraph GPU["Single-Stream GPU Execution (CUDA / ROCm / Metal / Pure-ISA — 106/106 Zero-Spill)"]
+    subgraph GPU["Single-Stream GPU Execution (CUDA / ROCm / Metal / Pure-ISA — 113/113 Zero-Spill)"]
         direction TB
         PHYS["ChronoPhysics (V1/V2.1/V4.1 Rigid)"] --> ABA["1. Branch-Slot ABA + Deferred IA/acc + L2 Pin"]
         ABA --> NP["2. O(1) Spatial-Grid Narrowphase"]
@@ -136,7 +138,7 @@ flowchart LR
         EPI --> REN
         EPI --> PPO["ChronoPPO / DDP (FP8 / BF16)"]
         REN -->|"Zero-Copy torch_views()"| ZOO["6-Family Non-PPO Zoo & Qwen2.5-VL"]
-        ML["ChronoEngine v0.1.2: 16 ML Kernels · O(T) Scan · ChronoVM · PTX->RDNA2 · Drop-In Shim"] --> ZOO
+        ML["ChronoEngine v0.1.3: 23 ML Kernels · O(1)/O(log T)/O(N+K) · ChronoVM v2 · CUDA/RDNA2 ISA · Lock-Free Shim"] --> ZOO
     end
     PPO & ZOO --> SIM2SIM["MuJoCo 4.1 / Real Robot"]
 ```
