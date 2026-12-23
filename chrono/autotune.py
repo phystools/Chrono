@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import c_char, c_char_p, c_int, c_int32, c_uint32, c_uint64
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Sequence
 
 NATIVE_DIR = Path(__file__).resolve().parent / "native"
 
@@ -334,6 +336,8 @@ def resolve_gpu_module(
                 eff_backend = "rocm"
     elif eff_backend == "hip":
         eff_backend = "rocm"
+    elif eff_backend == "igpu":
+        eff_backend = "igpu"
 
     if module_path is not None:
         return Path(module_path), eff_backend, prof
@@ -363,4 +367,140 @@ def recommend_training_config(profile: GpuProfile | None) -> dict[str, Any]:
         "num_mini_batches": 4 if profile.recommended_num_envs <= 8192 else 8,
         "phys_block_size": profile.phys_block_size,
         "target_split_blocks": profile.target_split_blocks,
+        "has_fast_fp64": has_fast_fp64(profile),
     }
+
+
+# ---------------------------------------------------------------------------
+# Chrono v4.2 Precision Policy, Blackwell PTX Fallback & GEMM Tile Cache
+# ---------------------------------------------------------------------------
+
+def has_fast_fp64(profile: GpuProfile | None) -> bool:
+    """Return True ONLY on true 1/2-rate FP64 datacenter silicon (A100/H100/B100-B300, CDNA).
+
+    Workstation/consumer Blackwell (`sm_120` RTX PRO 6000 / RTX 5090), Ada (`sm_89`),
+    Ampere consumer (`sm_86`), RDNA2/3/4, and Apple Silicon execute FP64 at 1/64-1/16 rate
+    and MUST default inner reductions to full-rate FP32 (`CHRONO_FAST_FP64=0`).
+    """
+    if profile is None:
+        return False
+    if profile.backend == "cuda":
+        cc = profile.cc_major * 10 + profile.cc_minor
+        return cc in (80, 90, 100, 103)
+    if profile.backend == "rocm":
+        a = profile.arch_name.lower()
+        return a.startswith(("gfx908", "gfx90a", "gfx94"))
+    return False
+
+
+def resolve_cuda_ptx_fallback_arch(arch_name: str, supported_archs: Sequence[str]) -> str:
+    """Select native SM target if supported, else safe forward-JIT PTX fallback (`sm_120 -> compute_90`)."""
+    clean = arch_name.strip().lower()
+    if clean.startswith("compute_"):
+        sm = "sm_" + clean[len("compute_"):]
+    elif clean.startswith("sm_"):
+        sm = clean
+    else:
+        sm = f"sm_{clean}"
+    sup = {s.strip().lower() for s in supported_archs}
+    if sm in sup:
+        return sm
+    # Prefer highest supported compute capability below target (e.g., sm_120 -> compute_90 on CUDA 12.6!)
+    try:
+        target_num = int(sm.split("_")[1])
+    except (IndexError, ValueError):
+        target_num = 90
+    best = 80
+    for s in sup:
+        m = re.match(r"^(?:sm|compute)_(\d+)$", s)
+        if m:
+            v = int(m.group(1))
+            if v <= target_num and v > best:
+                best = v
+    return f"compute_{best}"
+
+
+@dataclass(frozen=True)
+class GemmTileConfig:
+    """Per-architecture GEMM tile parameters persisted in `~/.cache/chrono/gemm_autotune.json`."""
+
+    bm: int
+    bn: int
+    bk: int
+    lds_pad: int
+    vec_width: int
+    isa_path: str  # "v_dot2c_f32_f16" | "wmma_f16" | "mma_sync_tc" | "simdgroup_f16" | "fp32"
+    tflops_measured: float = 0.0
+
+
+def gemm_autotune_cache_path() -> Path:
+    base = Path(os.environ.get("CHRONO_CACHE_DIR", Path.home() / ".cache" / "chrono"))
+    return base / "gemm_autotune.json"
+
+
+def load_gemm_autotune_cache(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    p = path or gemm_autotune_cache_path()
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_gemm_autotune_cache(
+    arch_name: str,
+    m: int,
+    n: int,
+    k: int,
+    cfg: GemmTileConfig,
+    path: Path | None = None,
+) -> Path:
+    p = path or gemm_autotune_cache_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    cache = load_gemm_autotune_cache(p)
+    key = f"{arch_name.lower()}|{int(m)}x{int(n)}x{int(k)}"
+    cache[key] = asdict(cfg)
+    tmp = p.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(cache, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, p)
+    return p
+
+
+def get_recommended_gemm_tile(
+    arch_name: str,
+    m: int,
+    n: int,
+    k: int,
+    *,
+    cache_path: Path | None = None,
+) -> GemmTileConfig:
+    """Look up persisted autotuned GEMM tile for `(arch, M, N, K)` or return silicon-tuned default."""
+    a = arch_name.lower()
+    cache = load_gemm_autotune_cache(cache_path)
+    key = f"{a}|{int(m)}x{int(n)}x{int(k)}"
+    if key in cache:
+        c = cache[key]
+        return GemmTileConfig(
+            bm=int(c["bm"]),
+            bn=int(c["bn"]),
+            bk=int(c["bk"]),
+            lds_pad=int(c["lds_pad"]),
+            vec_width=int(c["vec_width"]),
+            isa_path=str(c["isa_path"]),
+            tflops_measured=float(c.get("tflops_measured", 0.0)),
+        )
+    # Architecture-specific analytical defaults (RDNA2 v_dot2c, RDNA3/4 WMMA, CUDA Tensor Core, Apple SIMDGroup)
+    if a.startswith("gfx103"):
+        # RDNA2 (RX 6800S / Radeon 680M): 32KB Infinity-friendly tile + LDS pad=8 avoids bank conflicts
+        return GemmTileConfig(bm=64, bn=64, bk=32, lds_pad=8, vec_width=4, isa_path="v_dot2c_f32_f16")
+    if a.startswith(("gfx11", "gfx12")):
+        return GemmTileConfig(bm=128, bn=64, bk=32, lds_pad=8, vec_width=4, isa_path="wmma_f16")
+    if a.startswith("gfx9"):
+        return GemmTileConfig(bm=128, bn=128, bk=32, lds_pad=8, vec_width=4, isa_path="mfma_f16")
+    if a.startswith("apple"):
+        return GemmTileConfig(bm=64, bn=64, bk=32, lds_pad=4, vec_width=4, isa_path="simdgroup_f16")
+    if a.startswith(("sm_90", "sm_100", "sm_103", "sm_120")):
+        return GemmTileConfig(bm=128, bn=128, bk=64, lds_pad=8, vec_width=4, isa_path="mma_sync_tc")
+    return GemmTileConfig(bm=128, bn=64, bk=32, lds_pad=8, vec_width=4, isa_path="mma_sync_tc")

@@ -2682,3 +2682,9 @@ HS_EXPORT int crender_get_device_ptrs(void* handle, uint64_t* out_ptrs_4) {
     out_ptrs_4[3] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->d_rgb_f32));
     return 0;
 }
+
+// Chrono v4.2 General-Purpose Single-Pass Zero-Copy ML/AI Compute C-ABI (`cml_*`)
+#include "chrono_ml_host.hpp"
+
+// Chrono Tier 2 Single-Launch Persistent Bytecode VM C-ABI (`cvm_*`)
+#include "chrono_vm_host.hpp"

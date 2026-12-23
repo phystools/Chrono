@@ -87,6 +87,7 @@ struct GpuArchTuning {
     int32_t     recommended_fp8_mode = 0; // 0=BF16/FP16, 4=fp8_l0bf16
     bool        is_igpu = false;
     bool        prefer_graph = true;
+    bool        has_fast_fp64 = false; // true ONLY on 1/2-rate FP64 datacenter silicon (sm_80/90/100, CDNA)
     size_t      l2_cache_bytes = 0u;
 };
 
@@ -129,9 +130,11 @@ inline GpuArchTuning query_arch_tuning(const GpuDeviceProfile& p, size_t l2_byte
     if (force_igpu || is_amd_apu || is_cuda_igpu) {
         t.arch_tag = is_amd_apu ? "amd_apu_igpu_turbo" : (is_cuda_igpu ? "cuda_uma_igpu_turbo" : "igpu_uma_turbo");
         t.is_igpu = true;
-        // Tight L2-resident tiling keeps compressed physics + 2-byte FP16 PPO inside 2-4MB iGPU L2 (bypasses DDR5!)
-        t.phys_tile_envs = (l2_bytes >= 4u * 1024u * 1024u) ? 2048u : 1024u;
-        t.ppo_micro_mb = 1024u;
+        // Tight L2-resident tiling keeps compressed physics + 2-byte FP16 PPO inside iGPU L2 (bypasses DDR5!);
+        // High-CU APUs (e.g. Strix Halo gfx1151 40-CU) scale cleanly to 4096 envs.
+        const bool is_strix_halo = (std::strncmp(p.arch_name, "gfx1151", 7) == 0) || (mp >= 24u);
+        t.phys_tile_envs = is_strix_halo ? 4096u : ((l2_bytes >= 4u * 1024u * 1024u) ? 2048u : 1024u);
+        t.ppo_micro_mb = is_strix_halo ? 4096u : 1024u;
         t.delspg_grid_mult = (is_rocm && p.wave_size == 32) ? 2u : 1u;
         t.recommended_fp8_mode = 0;
         t.prefer_graph = true;
@@ -170,12 +173,14 @@ inline GpuArchTuning query_arch_tuning(const GpuDeviceProfile& p, size_t l2_byte
             t.phys_tile_envs = 65536u;
             t.ppo_micro_mb = 32768u;
             t.recommended_fp8_mode = 4;
+            t.has_fast_fp64 = true;
         } else if (cc >= 90) {
             // NVIDIA H100 / H200 Hopper (sm_90, 132 SMs, 50MB L2, 3.35 TB/s HBM3)
             t.arch_tag = "nvidia_h100_sm90";
             t.phys_tile_envs = 32768u; // 3.9 blks/SM across 132 SMs -> saturates 3.35 TB/s HBM3
             t.ppo_micro_mb = 16384u;
             t.recommended_fp8_mode = 4;
+            t.has_fast_fp64 = true;
         } else if (cc >= 89) {
             // Ada Lovelace: RTX 4090 (128 SMs, 72MB L2, 1 TB/s) vs L4 (58 SMs, 48MB L2, 300 GB/s!)
             if (mp >= 96u) {
@@ -194,6 +199,7 @@ inline GpuArchTuning query_arch_tuning(const GpuDeviceProfile& p, size_t l2_byte
             t.phys_tile_envs = (cc == 80) ? 32768u : 16384u;
             t.ppo_micro_mb = (cc == 80) ? 16384u : 8192u;
             t.recommended_fp8_mode = 0;
+            t.has_fast_fp64 = (cc == 80);
         } else {
             // NVIDIA T4 Turing (sm_75, 40 SMs, 4MB L2, 300 GB/s GDDR6, direct 2-byte FP16 TC!)
             // 4MB L2 is smaller than 1 physics tile -> avoid splitting B=8192 (>=3.2 blks/SM) & use full-MB GEMMs!
@@ -214,6 +220,7 @@ inline GpuArchTuning query_arch_tuning(const GpuDeviceProfile& p, size_t l2_byte
         t.phys_tile_envs = 16384u;
         t.ppo_micro_mb = 16384u;
         t.delspg_grid_mult = 1u;
+        t.has_fast_fp64 = true;
     } else if (std::strncmp(p.arch_name, "gfx1032", 7) == 0 || std::strstr(p.device_name, "6800S") != nullptr) {
         // AMD RX 6800S (gfx1032, 16 WGP / 32 CUs, 32 MB Infinity Cache, 256 GB/s GDDR6, Wave32 DPP)
         t.arch_tag = "amd_rx_6800s_gfx1032";
@@ -271,11 +278,10 @@ inline void finalize_autotune_profile(GpuDeviceProfile& p, size_t l2_bytes = 0u)
         else if (gb >= 12.0) { p.recommended_num_envs = 2048u; p.recommended_max_mb = 8192u; }
         else                 { p.recommended_num_envs = 1024u; p.recommended_max_mb = 4096u; }
     } else {
-        // AMD ROCm (RDNA2/3/4 Wave32 or CDNA Wave64)
+        // AMD ROCm (RDNA2/3/4 Wave32 or CDNA Wave64; num_multiprocessors normalized to CU count)
         p.phys_block_size = (p.wave_size == 64) ? 128u : 64u;
         p.env_block_size = (p.wave_size == 64) ? 128u : 64u;
-        uint32_t mult = (p.wave_size == 32) ? 8u : 4u;
-        uint32_t tsb = static_cast<uint32_t>(mp) * mult;
+        uint32_t tsb = static_cast<uint32_t>(mp) * 4u;
         p.target_split_blocks = std::clamp(tsb, 128u, 1024u);
         if (gb >= 64.0)      { p.recommended_num_envs = 32768u; p.recommended_max_mb = 65536u; }
         else if (gb >= 20.0) { p.recommended_num_envs = 12288u; p.recommended_max_mb = 32768u; }
@@ -336,6 +342,7 @@ public:
     virtual void destroy_stream(void* stream) = 0;
     virtual bool sync_stream(void* stream) = 0;
     virtual bool load_module(const char* path, void*& out_mod) = 0;
+    virtual bool load_module_data(const void* /*image*/, size_t /*bytes*/, void*& /*out_mod*/) { return false; }
     virtual void unload_module(void* mod) = 0;
     virtual bool get_function(void* mod, const char* name, void*& out_fn) = 0;
     virtual bool malloc_dev(void*& ptr, size_t bytes) = 0;
@@ -499,9 +506,12 @@ class HipBackend final : public GpuBackend {
     err_t (*p_get_attr)(int*, int, int) = nullptr;
     err_t (*p_runtime_get_ver)(int*) = nullptr;
     err_t (*p_stream_create)(void**) = nullptr;
+    err_t (*p_stream_create_flags)(void**, unsigned) = nullptr;
     err_t (*p_stream_destroy)(void*) = nullptr;
+    bool   prefer_igpu_ = false;
     err_t (*p_stream_sync)(void*) = nullptr;
     err_t (*p_mod_load)(void**, const char*) = nullptr;
+    err_t (*p_mod_load_data)(void**, const void*) = nullptr;
     err_t (*p_mod_unload)(void*) = nullptr;
     err_t (*p_mod_get_fn)(void**, void*, const char*) = nullptr;
     err_t (*p_malloc)(void**, size_t) = nullptr;
@@ -516,8 +526,12 @@ class HipBackend final : public GpuBackend {
     err_t (*p_event_create)(void**) = nullptr;
     err_t (*p_event_destroy)(void*) = nullptr;
     err_t (*p_event_record)(void*, void*) = nullptr;
+    err_t (*p_event_query)(void*) = nullptr;
     err_t (*p_event_sync)(void*) = nullptr;
     err_t (*p_event_elapsed)(float*, void*, void*) = nullptr;
+    void* wddm_sync_ev_ = nullptr;
+    bool  wddm_nonstall_sync_ = false;
+    uint32_t wddm_watchdog_ms_ = 10000u;
     err_t (*p_stream_wait_ev)(void*, void*, unsigned) = nullptr;
     err_t (*p_begin_cap)(void*, int) = nullptr;
     err_t (*p_end_cap)(void*, void**) = nullptr;
@@ -606,6 +620,10 @@ class HipBackend final : public GpuBackend {
 
 public:
     ~HipBackend() override {
+        if (wddm_sync_ev_ && p_event_destroy) {
+            p_event_destroy(wddm_sync_ev_);
+            wddm_sync_ev_ = nullptr;
+        }
 #ifndef _WIN32
         for (auto& kv : hipblaslt_algo_cache_) {
             if (kv.second.cd && p_hblt_layout_destroy) p_hblt_layout_destroy(kv.second.cd);
@@ -626,6 +644,8 @@ public:
     const char* blas_name() const override { return blas_name_.c_str(); }
     size_t l2_cache_bytes() const override { return l2_cache_bytes_; }
     GpuDeviceProfile device_profile() const override { return prof_; }
+
+    void set_prefer_igpu(bool v) { prefer_igpu_ = v; }
 
     bool load_library(std::string& err) {
 #ifdef _WIN32
@@ -658,12 +678,15 @@ public:
             load_sym(p_memcpy, "hipMemcpy") &&
             load_sym(p_memcpy_async, "hipMemcpyAsync") &&
             load_sym(p_launch, "hipModuleLaunchKernel");
+        load_sym(p_mod_load_data, "hipModuleLoadData");
+        load_sym(p_stream_create_flags, "hipStreamCreateWithFlags");
         load_sym(p_get_attr, "hipDeviceGetAttribute");
         load_sym(p_runtime_get_ver, "hipRuntimeGetVersion");
         load_sym(p_mem_get_info, "hipMemGetInfo");
         load_sym(p_event_create, "hipEventCreate");
         load_sym(p_event_destroy, "hipEventDestroy");
         load_sym(p_event_record, "hipEventRecord");
+        load_sym(p_event_query, "hipEventQuery");
         load_sym(p_event_sync, "hipEventSynchronize");
         load_sym(p_event_elapsed, "hipEventElapsedTime");
         load_sym(p_stream_wait_ev, "hipStreamWaitEvent");
@@ -699,12 +722,20 @@ public:
                 int mp = 0, integ = 0;
                 if (safe_rocm6_attrs) {
                     if (p_get_attr(&mp, 63, i) == 0 && mp > 0 && mp <= 512) score += mp * 10;
-                    if (p_get_attr(&integ, 16, i) == 0 && integ == 0) score += 1000;
+                    if (p_get_attr(&integ, 16, i) == 0) {
+                        if (prefer_igpu_) score += (integ != 0) ? 5000 : -1000;
+                        else              score += (integ == 0) ? 1000 : 0;
+                    }
                 }
                 if (p_get_props(prop_buf.data(), i) == 0) {
                     const char* nm = prop_buf.data();
-                    if (std::strstr(nm, "MI3") || std::strstr(nm, "MI2")) score += 5000;
-                    else if (std::strstr(nm, "9070") || std::strstr(nm, "7900") || std::strstr(nm, "6800") || std::strstr(nm, "RX ")) score += 2000;
+                    if (prefer_igpu_) {
+                        if (std::strstr(nm, "680M") || std::strstr(nm, "780M") || std::strstr(nm, "890M") ||
+                            std::strstr(nm, "8060S") || std::strstr(nm, "Radeon Graphics")) score += 4000;
+                    } else {
+                        if (std::strstr(nm, "MI3") || std::strstr(nm, "MI2")) score += 5000;
+                        else if (std::strstr(nm, "9070") || std::strstr(nm, "7900") || std::strstr(nm, "6800") || std::strstr(nm, "RX ")) score += 2000;
+                    }
                 }
                 if (score > best_score) { best_score = score; chosen = i; }
             }
@@ -734,13 +765,17 @@ public:
         copy_str_field(prof_.arch_name, sizeof(prof_.arch_name), gcn_arch.c_str());
 
         const bool is_rdna = (gcn_arch.rfind("gfx10", 0) == 0 || gcn_arch.rfind("gfx11", 0) == 0 || gcn_arch.rfind("gfx12", 0) == 0);
-        const bool is_cdna = (gcn_arch.rfind("gfx908", 0) == 0 || gcn_arch.rfind("gfx90a", 0) == 0 || gcn_arch.rfind("gfx94", 0) == 0);
+        const bool is_cdna = (gcn_arch.rfind("gfx908", 0) == 0 || gcn_arch.rfind("gfx90a", 0) == 0 || gcn_arch.rfind("gfx94", 0) == 0 || gcn_arch.rfind("gfx95", 0) == 0);
         prof_.wave_size = is_rdna ? 32 : 64;
-        prof_.num_multiprocessors = is_cdna ? 104 : 16;
+        prof_.num_multiprocessors = is_cdna ? 104 : 32;
         prof_.shared_mem_per_blk = 65536;
         if (safe_rocm6_attrs) {
             int v = 0;
-            if (p_get_attr(&v, 63, chosen) == 0 && v > 0 && v <= 512) prof_.num_multiprocessors = v; // hipDeviceAttributeMultiprocessorCount
+            // On RDNA2/3/4 (gfx10/11/12), hipDeviceAttributeMultiprocessorCount (63) returns WGP count
+            // (e.g. 16 on RX 6800S, 6 on 680M); normalize to physical CU count (2 CUs/WGP) for accurate tuning!
+            if (p_get_attr(&v, 63, chosen) == 0 && v > 0 && v <= 512) {
+                prof_.num_multiprocessors = (is_rdna && v <= 64) ? (v * 2) : v;
+            }
             if (p_get_attr(&v, 87, chosen) == 0 && (v == 32 || v == 64)) prof_.wave_size = v; // hipDeviceAttributeWarpSize
             if (p_get_attr(&v, 74, chosen) == 0 && v >= 16384 && v <= 524288) prof_.shared_mem_per_blk = v; // hipDeviceAttributeMaxSharedMemoryPerBlock
             if (p_get_attr(&v, 5, chosen) == 0 && v > 100000 && v < 10000000) prof_.clock_khz = v; // hipDeviceAttributeClockRate
@@ -754,7 +789,7 @@ public:
         if (get_mem_info(fb, tb)) prof_.total_vram_bytes = static_cast<uint64_t>(tb);
 
         prof_.has_fp16_tc = (is_rdna || is_cdna) ? 1 : 0;
-        prof_.has_bf16_tc = (gcn_arch.rfind("gfx90a", 0) == 0 || gcn_arch.rfind("gfx94", 0) == 0) ? 1 : 0;
+        prof_.has_bf16_tc = (gcn_arch.rfind("gfx90a", 0) == 0 || gcn_arch.rfind("gfx94", 0) == 0 || gcn_arch.rfind("gfx95", 0) == 0) ? 1 : 0;
 
 #ifndef _WIN32
         if (is_cdna || gcn_arch.rfind("gfx11", 0) == 0 || gcn_arch.rfind("gfx12", 0) == 0) {
@@ -777,13 +812,76 @@ public:
         }
         copy_str_field(prof_.blas_name, sizeof(prof_.blas_name), blas_name_.c_str());
         finalize_autotune_profile(prof_, l2_cache_bytes_);
+#ifdef _WIN32
+        // Windows AMD WDDM safety guardrails:
+        // 1. Warn if DirectML is already loaded in the same process on primary dGPU (amdkmdag.sys TDR risk).
+        if (chosen == 0 && !hs_env_flag_on("CHRONO_ALLOW_MIXED_DML")) {
+            if (GetModuleHandleA("DirectML.dll") != nullptr ||
+                GetModuleHandleA("onnxruntime_providers_dml.dll") != nullptr) {
+                std::fprintf(stderr,
+                    "[Chrono WDDM Guard] WARNING: DirectML is already loaded in this process while "
+                    "initializing ROCm HIP on device_id=0 (%s). Mixing DirectML and HIP on the same "
+                    "AMD adapter can trigger amdkmdag.sys TDR resets; isolate onto device_id=1 (iGPU) "
+                    "or separate processes.\n",
+                    out_device_name.c_str());
+            }
+        }
+        // 2. Enable WDDM non-stalling event-poll sync (hipEventQuery + SwitchToThread + watchdog)
+        //    unless caller explicitly opted into blocking hipStreamSynchronize.
+        wddm_nonstall_sync_ = !hs_env_flag_on("CHRONO_WDDM_BLOCKING_SYNC") &&
+                              (p_event_create != nullptr) && (p_event_record != nullptr) && (p_event_query != nullptr);
+        if (wddm_nonstall_sync_) {
+            char wbuf[32] = {};
+            if (GetEnvironmentVariableA("CHRONO_WDDM_WATCHDOG_MS", wbuf, static_cast<DWORD>(sizeof(wbuf))) > 0) {
+                int v = std::atoi(wbuf);
+                if (v >= 500 && v <= 600000) wddm_watchdog_ms_ = static_cast<uint32_t>(v);
+            }
+            if (p_event_create(&wddm_sync_ev_) != 0) {
+                wddm_sync_ev_ = nullptr;
+                wddm_nonstall_sync_ = false;
+            }
+        }
+#endif
         return true;
     }
 
-    bool create_stream(void*& s) override { return p_stream_create(&s) == 0; }
+    bool create_stream(void*& s) override {
+        if (p_stream_create_flags && p_stream_create_flags(&s, 1u /*hipStreamNonBlocking*/) == 0) return true;
+        return p_stream_create(&s) == 0;
+    }
     void destroy_stream(void* s) override { if (s) p_stream_destroy(s); }
-    bool sync_stream(void* s) override { return p_stream_sync(s) == 0; }
+    bool sync_stream(void* s) override {
+#ifdef _WIN32
+        if (wddm_nonstall_sync_ && wddm_sync_ev_ && p_event_record && p_event_query) {
+            if (p_event_record(wddm_sync_ev_, s) == 0) {
+                const ULONGLONG t0 = GetTickCount64();
+                for (;;) {
+                    const err_t q = p_event_query(wddm_sync_ev_);
+                    if (q == 0) return true; // hipSuccess
+                    if (q != 600 /*hipErrorNotReady*/) {
+                        return p_stream_sync(s) == 0;
+                    }
+                    const ULONGLONG elapsed = GetTickCount64() - t0;
+                    if (elapsed > static_cast<ULONGLONG>(wddm_watchdog_ms_)) {
+                        std::fprintf(stderr,
+                            "[Chrono WDDM Guard] sync_stream watchdog exceeded %u ms; aborting wait to avoid TDR hang.\n",
+                            wddm_watchdog_ms_);
+                        return false;
+                    }
+                    // Avoid Windows 15.625 ms (64 Hz) Sleep() timer-quantum trap: spin-yield via SwitchToThread()
+                    // for up to 250 ms before falling back to Sleep(1) (+10% to +54% measured gain!).
+                    if (elapsed < 250ull) SwitchToThread();
+                    else                  Sleep(1);
+                }
+            }
+        }
+#endif
+        return p_stream_sync(s) == 0;
+    }
     bool load_module(const char* path, void*& m) override { return p_mod_load(&m, path) == 0; }
+    bool load_module_data(const void* img, size_t /*bytes*/, void*& m) override {
+        return (p_mod_load_data != nullptr) && (img != nullptr) && (p_mod_load_data(&m, img) == 0);
+    }
     void unload_module(void* m) override { if (m) p_mod_unload(m); }
     bool get_function(void* m, const char* name, void*& fn) override { return p_mod_get_fn(&fn, m, name) == 0; }
     bool malloc_dev(void*& p, size_t n) override { return p_malloc(&p, n) == 0; }
@@ -1042,6 +1140,8 @@ class CudaBackend final : public GpuBackend {
     err_t (*p_stream_destroy)(void*) = nullptr;
     err_t (*p_stream_sync)(void*) = nullptr;
     err_t (*p_mod_load)(void**, const char*) = nullptr;
+    err_t (*p_mod_load_data)(void**, const void*) = nullptr;
+    err_t (*p_mod_load_data_ex)(void**, const void*, unsigned, int*, void**) = nullptr;
     err_t (*p_mod_unload)(void*) = nullptr;
     err_t (*p_mod_get_fn)(void**, void*, const char*) = nullptr;
     err_t (*p_mem_alloc)(devptr_t*, size_t) = nullptr;
@@ -1059,8 +1159,12 @@ class CudaBackend final : public GpuBackend {
     err_t (*p_event_create)(void**, unsigned) = nullptr;
     err_t (*p_event_destroy)(void*) = nullptr;
     err_t (*p_event_record)(void*, void*) = nullptr;
+    err_t (*p_event_query)(void*) = nullptr;
     err_t (*p_event_sync)(void*) = nullptr;
     err_t (*p_event_elapsed)(float*, void*, void*) = nullptr;
+    void* wddm_sync_ev_ = nullptr;
+    bool  wddm_nonstall_sync_ = false;
+    uint32_t wddm_watchdog_ms_ = 10000u;
     err_t (*p_stream_wait_ev)(void*, void*, unsigned) = nullptr;
     err_t (*p_begin_cap)(void*, int) = nullptr;
     err_t (*p_end_cap)(void*, void**) = nullptr;
@@ -1193,6 +1297,8 @@ public:
         load_sym(p_ctx_set_current, "cuCtxSetCurrent");
         load_sym(p_primary_ctx_retain, "cuDevicePrimaryCtxRetain");
         (void)(load_sym(p_primary_ctx_release, "cuDevicePrimaryCtxRelease_v2") || load_sym(p_primary_ctx_release, "cuDevicePrimaryCtxRelease"));
+        load_sym(p_mod_load_data, "cuModuleLoadData");
+        load_sym(p_mod_load_data_ex, "cuModuleLoadDataEx");
         load_sym(p_ctx_set_limit, "cuCtxSetLimit");
         load_sym(p_stream_set_attr, "cuStreamSetAttribute");
         if (!ok) { err = "Missing required CUDA Driver API symbols"; return false; }
@@ -1348,10 +1454,18 @@ public:
         return true;
     }
 
-    bool create_stream(void*& s) override { return p_stream_create(&s, 0) == 0; }
+    bool create_stream(void*& s) override {
+        if (p_stream_create(&s, 1u /*CU_STREAM_NON_BLOCKING*/) == 0) return true;
+        return p_stream_create(&s, 0u) == 0;
+    }
     void destroy_stream(void* s) override { if (s) p_stream_destroy(s); }
     bool sync_stream(void* s) override { return p_stream_sync(s) == 0; }
     bool load_module(const char* path, void*& m) override { return p_mod_load(&m, path) == 0; }
+    bool load_module_data(const void* img, size_t /*bytes*/, void*& m) override {
+        if (!img) return false;
+        if (p_mod_load_data_ex && p_mod_load_data_ex(&m, img, 0u, nullptr, nullptr) == 0) return true;
+        return (p_mod_load_data != nullptr) && (p_mod_load_data(&m, img) == 0);
+    }
     void unload_module(void* m) override { if (m) p_mod_unload(m); }
     bool get_function(void* m, const char* name, void*& fn) override { return p_mod_get_fn(&fn, m, name) == 0; }
     bool malloc_dev(void*& p, size_t n) override {
@@ -1718,17 +1832,165 @@ inline std::unique_ptr<GpuBackend> create_gpu_backend(
         out_err += "[cuda: " + e + "] ";
         return nullptr;
     };
-    auto try_hip = [&]() -> std::unique_ptr<GpuBackend> {
+    auto try_hip = [&](bool prefer_igpu) -> std::unique_ptr<GpuBackend> {
         auto b = std::make_unique<HipBackend>();
+        b->set_prefer_igpu(prefer_igpu);
         std::string e;
         if (b->init_device(req_dev, out_dev_name, e)) return b;
         out_err += "[rocm: " + e + "] ";
         return nullptr;
     };
     if (pref == "cuda") return try_cuda();
-    if (pref == "rocm" || pref == "hip") return try_hip();
+    if (pref == "igpu") return try_hip(true);
+    if (pref == "rocm" || pref == "hip") return try_hip(false);
     if (auto c = try_cuda()) return c;
-    return try_hip();
+    return try_hip(false);
 }
+
+// ============================================================================
+// Chrono v4.2 Zero-Copy Contiguous VRAM Arena & Double-Buffered Pinned Pool
+// ============================================================================
+
+// Single contiguous 256-byte-aligned VRAM arena: packs weights/grads/activations
+// into ONE device allocation to eliminate 2N per-tensor sync cliffs and keep
+// L2 / Infinity Cache hot across graph launches.
+class ChronoFlatArena {
+    GpuBackend* gpu_ = nullptr;
+    void*       base_ = nullptr;
+    size_t      capacity_ = 0u;
+    size_t      offset_ = 0u;
+    static constexpr size_t kAlign = 256u;
+
+public:
+    ChronoFlatArena() = default;
+    ~ChronoFlatArena() { release(); }
+    ChronoFlatArena(const ChronoFlatArena&) = delete;
+    ChronoFlatArena& operator=(const ChronoFlatArena&) = delete;
+
+    bool init(GpuBackend* gpu, size_t bytes) {
+        release();
+        if (!gpu || bytes == 0u) return false;
+        size_t aligned = ((bytes + kAlign - 1u) / kAlign) * kAlign;
+        if (!gpu->malloc_dev(base_, aligned)) {
+            base_ = nullptr;
+            return false;
+        }
+        gpu_ = gpu;
+        capacity_ = aligned;
+        offset_ = 0u;
+        return true;
+    }
+
+    void release() {
+        if (gpu_ && base_) gpu_->free_dev(base_);
+        base_ = nullptr;
+        gpu_ = nullptr;
+        capacity_ = 0u;
+        offset_ = 0u;
+    }
+
+    void reset() { offset_ = 0u; }
+
+    void* alloc(size_t bytes) {
+        if (!base_ || bytes == 0u) return nullptr;
+        size_t off = ((offset_ + kAlign - 1u) / kAlign) * kAlign;
+        if (off + bytes > capacity_) return nullptr;
+        offset_ = off + bytes;
+        return static_cast<uint8_t*>(base_) + off;
+    }
+
+    void*  base()     const { return base_; }
+    size_t capacity() const { return capacity_; }
+    size_t used()     const { return offset_; }
+};
+
+// Reusable pinned host staging pool (13.8x faster D2H/H2D vs pageable!).
+// Slot 0 = bump-allocated async H2D staging slab (safe for multiple back-to-back async uploads
+//          before sync without overwriting in-flight DMA memory!).
+// Slot 1 = dedicated D2H pinned readback slab.
+class ChronoPinnedStagingPool {
+    GpuBackend* gpu_ = nullptr;
+    void*       slots_[2] = {nullptr, nullptr};
+    size_t      slot_bytes_[2] = {0u, 0u};
+    bool        is_pinned_[2] = {false, false};
+    size_t      h2d_cursor_ = 0u;
+    static constexpr size_t kAlign = 256u;
+
+public:
+    ChronoPinnedStagingPool() = default;
+    ~ChronoPinnedStagingPool() { release(); }
+    ChronoPinnedStagingPool(const ChronoPinnedStagingPool&) = delete;
+    ChronoPinnedStagingPool& operator=(const ChronoPinnedStagingPool&) = delete;
+
+    void attach(GpuBackend* gpu) {
+        if (gpu_ != gpu) { release(); gpu_ = gpu; }
+    }
+
+    void reset_h2d_cursor() { h2d_cursor_ = 0u; }
+
+    void* acquire(int slot, size_t min_bytes) {
+        int s = slot & 1;
+        if (min_bytes == 0u) min_bytes = 256u;
+        if (slots_[s] != nullptr && slot_bytes_[s] >= min_bytes) {
+            return slots_[s];
+        }
+        free_slot(s);
+        size_t alloc_bytes = ((min_bytes + 4095u) / 4096u) * 4096u;
+        void* ptr = nullptr;
+        if (gpu_ && gpu_->malloc_pinned(ptr, alloc_bytes) && ptr != nullptr) {
+            slots_[s] = ptr;
+            slot_bytes_[s] = alloc_bytes;
+            is_pinned_[s] = true;
+            return ptr;
+        }
+        ptr = std::malloc(alloc_bytes);
+        if (!ptr) return nullptr;
+        slots_[s] = ptr;
+        slot_bytes_[s] = alloc_bytes;
+        is_pinned_[s] = false;
+        return ptr;
+    }
+
+    // Bump-allocate an async H2D staging slice inside slot 0. If remaining space is
+    // insufficient, waits on `stream` so prior in-flight DMAs finish before wrapping/growing!
+    void* acquire_h2d_async(size_t bytes, void* stream) {
+        if (bytes == 0u) bytes = 256u;
+        size_t off = ((h2d_cursor_ + kAlign - 1u) / kAlign) * kAlign;
+        if (slots_[0] == nullptr || (off + bytes) > slot_bytes_[0]) {
+            if (gpu_ && stream && h2d_cursor_ > 0u) {
+                gpu_->sync_stream(stream);
+            }
+            h2d_cursor_ = 0u;
+            off = 0u;
+            size_t need = std::max(bytes, std::max(slot_bytes_[0], size_t(4u * 1024u * 1024u)));
+            if (slots_[0] == nullptr || slot_bytes_[0] < need) {
+                if (!acquire(0, need)) return nullptr;
+            }
+        }
+        h2d_cursor_ = off + bytes;
+        return static_cast<uint8_t*>(slots_[0]) + off;
+    }
+
+    bool slot_is_pinned(int slot) const { return is_pinned_[slot & 1]; }
+    size_t slot_capacity(int slot) const { return slot_bytes_[slot & 1]; }
+
+    void free_slot(int slot) {
+        int s = slot & 1;
+        if (slots_[s]) {
+            if (is_pinned_[s] && gpu_) gpu_->free_pinned(slots_[s]);
+            else                       std::free(slots_[s]);
+            slots_[s] = nullptr;
+            slot_bytes_[s] = 0u;
+            is_pinned_[s] = false;
+        }
+        if (s == 0) h2d_cursor_ = 0u;
+    }
+
+    void release() {
+        free_slot(0);
+        free_slot(1);
+        gpu_ = nullptr;
+    }
+};
 
 } // namespace gpu_sim

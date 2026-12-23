@@ -175,6 +175,21 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"chrono_render_rigid_f32",        "PPPPPPUUUUUU"},
         {"chrono_render_mesh_f32",         "PPPPPPPPPUUUUUU"},
         {"chrono_render_post_f32",         "PPPPPUUUUU"},
+        // Chrono v4.2 General-Purpose Single-Pass Zero-Copy ML/AI Kernels (12)
+        {"chrono_ml_residual_rmsnorm_f32",     "PPPPPUUU"},
+        {"chrono_ml_residual_layernorm_f32",   "PPPPPPUUU"},
+        {"chrono_ml_bias_act_f32",             "PPPUUU"},
+        {"chrono_ml_bias_act_bwd_f32",         "PPPPUUU"},
+        {"chrono_ml_fused_dwconv1d_ln_f32",    "PPPPPPUUUUUU"},
+        {"chrono_ml_attention_pool_f32",       "PPPUUUU"},
+        {"chrono_ml_kron_fwht64_f32",          "PPUU"},
+        {"chrono_ml_unperm_bitpack_u32",       "PPPUU"},
+        {"chrono_ml_unpack_bitplane_bf16_u16", "PPPPUUU"},
+        {"chrono_ml_scale_orient_1pass_f32",   "PPPUUU"},
+        {"chrono_ml_hcd_block128_f32",         "PPPPPPPPPUUUUUU"},
+        {"chrono_ml_sparse_delta_update_f32",  "PPPPPUUUUU"},
+        // Chrono Tier 2 Single-Launch Persistent GPU Mega-Kernel Bytecode VM (1)
+        {"chrono_vm_execute_f32",              "PPUP"},
     };
     auto it = kSpecs.find(name);
     return (it != kSpecs.end()) ? it->second : nullptr;

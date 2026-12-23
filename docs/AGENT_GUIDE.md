@@ -1,6 +1,6 @@
 # Chrono — Agent Reference Guide
 
-Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migration reference for AI coding agents working with **Chrono (`v4.1`)**.
+Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migration reference for AI coding agents working with **Chrono (`v4.2`)** (standalone compute core mirrored in [`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)).
 
 ---
 
@@ -14,7 +14,9 @@ Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migra
 | `chrono/native/gpu_render.gpu` | 4 V4.1 headless batched PBR Render2Sim2Real kernels (`chrono_render_mesh_aabb_f32`, `chrono_render_rigid_f32`, `chrono_render_mesh_f32`, `chrono_render_post_f32`) | `5,120 B` SMEM geom cache, 2D `(16,8)` tiles, Cook-Torrance GGX + 4 procedural materials, ACES (`enable_post=2`), `0 B`-SMEM mesh pass, **0 spills** |
 | `chrono/native/chrono_rng_utils.gpu` | 2 generic GPU utility kernels (`hypersim_rng_normal_f32`, `hypersim_gen_perm_u32`) | Zero task-specific code |
 | `chrono/native/ppo_kernels.gpu` | 62 PPO / MLP / ObsNorm / GAE / AdamW / FP8 / PPO-Graph kernels | Exact CUDA + HIP (`HS_USE_RDNA_FDOT2` on RDNA2/3/4) |
-| `chrono/native/chrono_all.gpu` | Amalgamation translation unit (`#include`s physics + rng + PPO + soft/cloth + render) | Exports all **87** generic device kernels |
+| `chrono/native/gpu_ml_ops.gpu` | 12 v4.2 general-purpose single-pass minimal-R/W ML/AI kernels (`residual_rmsnorm`, `residual_layernorm`, `bias_act`/`bwd`, `dwconv1d_ln`, `attention_pool`, `kron_fwht64`, `unperm_bitpack`, `unpack_bitplane_bf16`, `scale_orient_1pass`, `hcd_block128`, `sparse_delta_update`) | `CHRONO_FAST_FP64` policy (`float` on `sm_120`/`sm_89`/RDNA), exact IEEE RNE BF16, `<= 32,768 B` SMEM, **0 spills** |
+| `chrono/native/gpu_vm.gpu` | 1 v4.2 `ChronoVM` single-launch persistent bytecode mega-kernel (`chrono_vm_execute_f32`, ABI `"PPUP"`) | `46` VGPR / `96 B` LDS / **0 spills**; deadlock-free row-local execution across CUDA/ROCm/Metal |
+| `chrono/native/chrono_all.gpu` | Amalgamation translation unit (`#include`s physics + rng + PPO + soft/cloth + render + ml_ops + vm) | Exports all **100** generic device kernels |
 | `chrono/native/metal/chrono_metal_common.h` | Metal 3/4 structs (`HsModelDev`, `HsStateDev`, `HsParamBatch`), `PHYS32`, `CON_F12`, `hs_pack_ci_mtl` | Exact byte-for-byte mirror of CUDA/HIP device structs |
 | `chrono/native/metal/*.metal` | Apple Silicon Metal 3/4 lockstep mirror (`gpu_physics.metal`, `chrono_rng_utils.metal`, `ppo_kernels.metal`, `gpu_soft_cloth.metal`, `gpu_render.metal`, `chrono_all.metal`) | **0 C++ lambdas**; no `double` in MSL; **87/87** exact name parity |
 | `chrono/native/metal_backend.mm` | Objective-C++ Apple Silicon runtime (`MTLBinaryArchive`, `MPSMatrixMultiplication`, `lookup_kernel_arg_spec`, IEEE-safe `is_physics_or_env_kernel` incl. `chrono_soft_*`/`chrono_cloth_*`/`chrono_render_*`) | Every Metal kernel MUST appear in `lookup_kernel_arg_spec` with exact `'P'/'Q'/'U'/'B'` ABI string; family-tagged `.metallib` (`apple7`/`apple9`/`apple10`) |
@@ -100,12 +102,12 @@ ppo.close()
 
 Whenever an agent edits any `.gpu`, `.metal`, `.hpp`, or `.cpp` file in `chrono/native/`:
 1. **Pure LF (`\n`) Check:** Verify zero `\r\n` bytes across all `.gpu/.hpp/.cpp/.h/.metal/.mm/.sh` files.
-2. **CUDA/ROCm/Metal 87/87 Parity:** Every new kernel or struct field MUST be mirrored simultaneously in:
-   - `gpu_physics.gpu` / `chrono_rng_utils.gpu` / `ppo_kernels.gpu` / `gpu_soft_cloth.gpu` / `gpu_render.gpu`
+2. **CUDA/ROCm/Metal 100/100 Parity:** Every new kernel or struct field MUST be mirrored simultaneously in:
+   - `gpu_physics.gpu` / `chrono_rng_utils.gpu` / `ppo_kernels.gpu` / `gpu_soft_cloth.gpu` / `gpu_render.gpu` / `gpu_ml_ops.gpu` / `gpu_vm.gpu`
    - `metal/chrono_metal_common.h` + `metal/*.metal` (ZERO C++ lambdas, ZERO `double`!)
    - `metal_backend.mm` (`lookup_kernel_arg_spec` exact `'P'/'Q'/'U'/'B'` string!)
    - `chrono_physics_host.cpp` and `chrono_ppo_host.cpp` (`HsModelDev` / `HsStateDev` exact field order!)
-3. **Register Spill Audit:** Compile `chrono_all.gpu` with `-Xptxas=-v` across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` and verify **`0 bytes spill`** across **all 87/87 kernels** (and `vspill=0, sspill=0, scratch=0` on `gfx1032`).
+3. **Register Spill Audit:** Compile `chrono_all.gpu` with `-Xptxas=-v` across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` and verify **`0 bytes spill`** across **all 100/100 kernels** (and `python tests/audit_hsaco_spills.py` = `0 B` spill on `gfx1032`).
 4. **Build:**
    - CUDA: `bash chrono/native/build_cuda.sh`
    - ROCm (Linux): `bash chrono/native/build_rocm.sh`

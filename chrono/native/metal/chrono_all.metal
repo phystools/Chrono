@@ -8,3 +8,5 @@
 #include "ppo_kernels.metal"
 #include "gpu_soft_cloth.metal"
 #include "gpu_render.metal"
+#include "gpu_ml_ops.metal"
+#include "gpu_vm.metal"

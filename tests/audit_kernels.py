@@ -11,6 +11,7 @@ Runs on CPU-only CI (Linux/macOS/Windows) in <1s with zero GPU requirement:
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import sys
@@ -22,7 +23,7 @@ METAL_DIR = NATIVE_DIR / "metal"
 
 def extract_gpu_kernels() -> set[str]:
     names: set[str] = set()
-    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu", "gpu_render.gpu"):
+    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu", "gpu_render.gpu", "gpu_ml_ops.gpu", "gpu_vm.gpu"):
         txt = (NATIVE_DIR / fname).read_text(encoding="utf-8")
         for m in re.finditer(r"GPU_GLOBAL(?:\s+[A-Z0-9_]+(?:\([^)]*\))?)?\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
             names.add(m.group(1))
@@ -31,7 +32,7 @@ def extract_gpu_kernels() -> set[str]:
 
 def extract_metal_kernels() -> set[str]:
     names: set[str] = set()
-    for fname in ("gpu_physics.metal", "chrono_rng_utils.metal", "ppo_kernels.metal", "gpu_soft_cloth.metal", "gpu_render.metal"):
+    for fname in ("gpu_physics.metal", "chrono_rng_utils.metal", "ppo_kernels.metal", "gpu_soft_cloth.metal", "gpu_render.metal", "gpu_ml_ops.metal", "gpu_vm.metal"):
         txt = (METAL_DIR / fname).read_text(encoding="utf-8")
         for m in re.finditer(r"\bkernel\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
             names.add(m.group(1))
@@ -54,8 +55,8 @@ def main() -> int:
     print(f"[AUDIT] Metal kernels     : {len(mtl_k)}")
     print(f"[AUDIT] Metal ABI specs   : {len(abi_k)}")
 
-    if len(gpu_k) < 87:
-        errors.append(f"Expected >= 87 generic kernels, found {len(gpu_k)}")
+    if len(gpu_k) < 100:
+        errors.append(f"Expected >= 100 generic kernels, found {len(gpu_k)}")
     if gpu_k != mtl_k:
         missing_mtl = sorted(gpu_k - mtl_k)
         extra_mtl = sorted(mtl_k - gpu_k)
@@ -92,20 +93,21 @@ def main() -> int:
         "ChronoPhysicsClient",
         "data_sample",
     ]
+    skip_dirs = {".git", "__pycache__", ".pytest_cache", "node_modules", ".astro", "dist", ".lake"}
+    skip_exts = {".pyc", ".pyo", ".png", ".jpg", ".svg", ".mp4", ".pt", ".so", ".dll", ".dylib", ".fatbin", ".hsaco", ".metallib"}
     leaks: list[str] = []
-    for p in sorted(REPO_ROOT.rglob("*")):
-        if not p.is_file():
-            continue
-        if p.resolve() == pathlib.Path(__file__).resolve():
-            continue
-        if any(part in {".git", "__pycache__", ".pytest_cache", "node_modules", ".astro", "dist", ".lake"} for part in p.parts):
-            continue
-        if p.suffix in {".pyc", ".pyo", ".png", ".jpg", ".svg", ".mp4", ".pt", ".so", ".dll", ".dylib", ".fatbin", ".hsaco", ".metallib"}:
-            continue
-        txt = p.read_text(encoding="utf-8", errors="replace")
-        for pat in forbidden:
-            if pat in txt:
-                leaks.append(f"{p.relative_to(REPO_ROOT)} contains '{pat}'")
+    for root, dirs, files in os.walk(REPO_ROOT):
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
+        for fn in sorted(files):
+            p = pathlib.Path(root) / fn
+            if p.resolve() == pathlib.Path(__file__).resolve():
+                continue
+            if p.suffix in skip_exts:
+                continue
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            for pat in forbidden:
+                if pat in txt:
+                    leaks.append(f"{p.relative_to(REPO_ROOT)} contains '{pat}'")
     if leaks:
         errors.append("Repo hygiene leaks:\n  - " + "\n  - ".join(leaks))
 

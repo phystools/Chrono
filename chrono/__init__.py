@@ -10,11 +10,53 @@ AMD ROCm, Apple Silicon Metal 3/4, and CPU iGPUs.
 """
 
 from .autotune import (
+    GemmTileConfig,
     GpuProfile,
     detect_apple_gpu_family,
     detect_gpu_profile,
+    gemm_autotune_cache_path,
+    get_recommended_gemm_tile,
+    has_fast_fp64,
+    load_gemm_autotune_cache,
+    resolve_cuda_ptx_fallback_arch,
     resolve_gpu_module,
+    save_gemm_autotune_cache,
     shared_lib_path,
+)
+from .hybrid_bridge import ChronoHybridAutogradBridge, HybridStepStats, safe_softplus
+from .ml_ops import (
+    ChronoArenaSlice,
+    ChronoMLOps,
+    ref_attention_pool,
+    ref_bias_act,
+    ref_bias_act_bwd,
+    ref_dwconv1d_ln,
+    ref_hcd_full_pass,
+    ref_kron_fwht64,
+    ref_residual_layernorm,
+    ref_residual_rmsnorm,
+    ref_scale_orient_1pass,
+    ref_unpack_bitplane_bf16,
+    ref_unperm_bitpack,
+)
+from .pipeline import (
+    AsyncLayerPipeline,
+    DualGpuPipeline,
+    MemmapFP16Bank,
+    PinnedRingPrefetcher,
+    WddmSafetyReport,
+    check_wddm_directml_safety,
+    ensure_contiguous,
+)
+from .verify import ParityReport, run_ml_selftest, verify_against_torch
+from .vm import (
+    ChronoVM,
+    VmOpCode,
+    VmProgram,
+    VmRefArena,
+    VmSlice,
+    cvm_native_available,
+    run_vm_program_ref,
 )
 from .build_cli import build_native, detect_build_backend
 from .characterization import (
@@ -38,7 +80,20 @@ from .cloth import (
 )
 from .ddp import chan_merge_normalizers, fedavg_state_dicts
 from .domain_randomization import ChronoDR, DRConfig, DRSample
+from .dropin import (
+    ChronoDropInShim,
+    probe_linux_baremetal,
+    probe_vulkan_compute,
+    run_vulkan_compute_selftest,
+)
 from .gym_env import BUILTIN_ROBOTS, ChronoVecEnv, make_env
+from . import isa
+from .isa import (
+    AmdgpuIsaRunner,
+    Rdna2Assembler,
+    emit_ptx_module,
+    emit_rdna2_suite_hsaco,
+)
 from .importers import (
     ConversionReport,
     convert_from,
@@ -133,7 +188,7 @@ from .torch_bridge import (
     renderer_to_torch_views,
 )
 
-__version__ = "4.1.0-alpha.1"
+__version__ = "4.2.0-alpha.1"
 
 _LAZY_TORCH_MODELS = {
     "ACTPolicyNet",
@@ -156,6 +211,44 @@ def __getattr__(name: str):
 __all__ = [
     "__version__",
     "ACTUATOR_PRESETS",
+    "AmdgpuIsaRunner",
+    "AsyncLayerPipeline",
+    "ChronoArenaSlice",
+    "ChronoDropInShim",
+    "ChronoHybridAutogradBridge",
+    "ChronoMLOps",
+    "ChronoVM",
+    "DualGpuPipeline",
+    "GemmTileConfig",
+    "HybridStepStats",
+    "MemmapFP16Bank",
+    "ParityReport",
+    "PinnedRingPrefetcher",
+    "Rdna2Assembler",
+    "WddmSafetyReport",
+    "VmOpCode",
+    "VmProgram",
+    "VmRefArena",
+    "VmSlice",
+    "check_wddm_directml_safety",
+    "cvm_native_available",
+    "emit_ptx_module",
+    "emit_rdna2_suite_hsaco",
+    "ensure_contiguous",
+    "isa",
+    "gemm_autotune_cache_path",
+    "get_recommended_gemm_tile",
+    "has_fast_fp64",
+    "load_gemm_autotune_cache",
+    "probe_linux_baremetal",
+    "probe_vulkan_compute",
+    "resolve_cuda_ptx_fallback_arch",
+    "run_ml_selftest",
+    "run_vm_program_ref",
+    "run_vulkan_compute_selftest",
+    "safe_softplus",
+    "save_gemm_autotune_cache",
+    "verify_against_torch",
     "ACTPolicyAdapter",
     "ACTPolicyNet",
     "BUILTIN_ROBOTS",
