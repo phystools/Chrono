@@ -33,6 +33,7 @@ from .ml_ops import (
     ref_dwconv1d_ln,
     ref_hcd_full_pass,
     ref_kron_fwht64,
+    ref_linear_scan,
     ref_residual_layernorm,
     ref_residual_rmsnorm,
     ref_scale_orient_1pass,
@@ -82,6 +83,7 @@ from .ddp import chan_merge_normalizers, fedavg_state_dicts
 from .domain_randomization import ChronoDR, DRConfig, DRSample
 from .dropin import (
     ChronoDropInShim,
+    HsacoElfInfo,
     probe_linux_baremetal,
     probe_vulkan_compute,
     run_vulkan_compute_selftest,
@@ -92,7 +94,9 @@ from .isa import (
     AmdgpuIsaRunner,
     Rdna2Assembler,
     emit_ptx_module,
+    emit_rdna2_ml_suite_hsaco,
     emit_rdna2_suite_hsaco,
+    translate_ptx_to_rdna2_hsaco,
 )
 from .importers import (
     ConversionReport,
@@ -220,6 +224,7 @@ __all__ = [
     "ChronoVM",
     "DualGpuPipeline",
     "GemmTileConfig",
+    "HsacoElfInfo",
     "HybridStepStats",
     "MemmapFP16Bank",
     "ParityReport",
@@ -233,6 +238,7 @@ __all__ = [
     "check_wddm_directml_safety",
     "cvm_native_available",
     "emit_ptx_module",
+    "emit_rdna2_ml_suite_hsaco",
     "emit_rdna2_suite_hsaco",
     "ensure_contiguous",
     "isa",
@@ -242,6 +248,7 @@ __all__ = [
     "load_gemm_autotune_cache",
     "probe_linux_baremetal",
     "probe_vulkan_compute",
+    "ref_linear_scan",
     "resolve_cuda_ptx_fallback_arch",
     "run_ml_selftest",
     "run_vm_program_ref",
@@ -358,6 +365,7 @@ __all__ = [
     "resolve_gpu_module",
     "sdf_to_mjcf_xml",
     "shared_lib_path",
+    "translate_ptx_to_rdna2_hsaco",
     "unpack_rigid_primitives",
     "urdf_to_mjcf_xml",
     "usda_to_mjcf_xml",

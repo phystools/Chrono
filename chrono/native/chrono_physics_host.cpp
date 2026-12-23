@@ -1260,10 +1260,13 @@ struct ChronoClothCtx {
     void* k_stretch = nullptr;
     void* k_bend = nullptr;
     void* k_self = nullptr;
+    void* k_shash_build = nullptr;
+    void* k_shash_contact = nullptr;
     void* k_contact = nullptr;
     void* k_update_vel = nullptr;
 
     uint32_t B = 0, V = 0, Tr = 0, E = 0, Nb = 0, n_ec = 0, n_bc = 0, adj_nnz = 0;
+    uint32_t sh_H = 0;
     uint32_t R = 0, cap_R = 0;
 
     // Static model buffers
@@ -1288,6 +1291,8 @@ struct ChronoClothCtx {
     float* d_f_ext = nullptr;
     float* d_lam_e = nullptr;
     float* d_lam_b = nullptr;
+    int32_t* d_sh_head = nullptr;
+    int32_t* d_sh_next = nullptr;
 
     // Rigid primitive buffers
     float* d_rb_data = nullptr;
@@ -1717,6 +1722,15 @@ HS_EXPORT void* ccloth_create(
         delete ctx;
         return nullptr;
     }
+    // Optional O(V) 27-neighbor spatial-hash self-collision kernels (automatic upgrade when present)
+    if (!ctx->gpu->get_function(ctx->mod, "chrono_cloth_shash_build_f32", ctx->k_shash_build) ||
+        !ctx->gpu->get_function(ctx->mod, "chrono_cloth_shash_contact_f32", ctx->k_shash_contact)) {
+        ctx->k_shash_build = nullptr;
+        ctx->k_shash_contact = nullptr;
+    }
+    uint32_t sh_h = 256u;
+    while (sh_h < V * 2u && sh_h < (1u << 20)) sh_h <<= 1u;
+    ctx->sh_H = sh_h;
 
     const size_t BV = static_cast<size_t>(B) * V;
     bool ok =
@@ -1736,7 +1750,9 @@ HS_EXPORT void* ccloth_create(
         v3_alloc_dev(ctx, ctx->d_vel, BV * 3u) &&
         v3_alloc_dev(ctx, ctx->d_f_ext, BV * 3u) &&
         v3_alloc_dev(ctx, ctx->d_lam_e, static_cast<size_t>(B) * E) &&
-        v3_alloc_dev(ctx, ctx->d_lam_b, static_cast<size_t>(B) * Nb);
+        v3_alloc_dev(ctx, ctx->d_lam_b, static_cast<size_t>(B) * Nb) &&
+        v3_alloc_dev(ctx, ctx->d_sh_head, static_cast<size_t>(B) * ctx->sh_H) &&
+        v3_alloc_dev(ctx, ctx->d_sh_next, BV);
     if (ok && max_rigids > 0u) {
         ok = v3_ensure_rigids(ctx, max_rigids);
         ctx->R = 0u;
@@ -1941,11 +1957,29 @@ HS_EXPORT int ccloth_step(
 
                 const bool is_last = (it + 1 == iters);
                 if (is_last && dx_ptr != nullptr) {
-                    void* sc_args[] = {
-                        &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &ctx->d_adj_off, &ctx->d_adj_ids, &dx_ptr,
-                        &ctx->B, &ctx->V, &thickness, &mu_k
-                    };
-                    if (!ctx->gpu->launch(ctx->k_self, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, sc_args)) return false;
+                    if (ctx->k_shash_build && ctx->k_shash_contact && ctx->d_sh_head && ctx->d_sh_next) {
+                        // Exact O(V) 27-neighbor spatial-hash self-collision (replaces O(V^2) all-pairs!)
+                        const size_t sh_bytes = static_cast<size_t>(ctx->B) * ctx->sh_H * sizeof(int32_t);
+                        if (!ctx->gpu->memset_async(ctx->d_sh_head, 0xFF, sh_bytes, ctx->stream)) return false;
+                        float inv_cell = 1.0f / thickness;
+                        void* sb_args[] = {
+                            &ctx->d_pos, &ctx->d_sh_head, &ctx->d_sh_next,
+                            &ctx->B, &ctx->V, &ctx->sh_H, &inv_cell
+                        };
+                        if (!ctx->gpu->launch(ctx->k_shash_build, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, sb_args)) return false;
+                        void* sc_args[] = {
+                            &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &ctx->d_adj_off, &ctx->d_adj_ids,
+                            &ctx->d_sh_head, &ctx->d_sh_next, &dx_ptr,
+                            &ctx->B, &ctx->V, &ctx->sh_H, &thickness, &mu_k
+                        };
+                        if (!ctx->gpu->launch(ctx->k_shash_contact, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, sc_args)) return false;
+                    } else {
+                        void* sc_args[] = {
+                            &ctx->d_pos, &ctx->d_x_prev, &ctx->d_inv_mass, &ctx->d_adj_off, &ctx->d_adj_ids, &dx_ptr,
+                            &ctx->B, &ctx->V, &thickness, &mu_k
+                        };
+                        if (!ctx->gpu->launch(ctx->k_self, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, sc_args)) return false;
+                    }
                 }
                 float* iter_dx = is_last ? dx_ptr : null_dx_cl;
                 uint32_t c_flags = hf_u | (is_last ? 0u : 2u);

@@ -7,6 +7,8 @@ $roots = @($env:CHRONO_ROCM_CORE, $env:ROCM_PATH, $env:HIP_PATH, "C:\Program Fil
 try {
     $pySdk = python -c "import _rocm_sdk_core, pathlib; print(pathlib.Path(_rocm_sdk_core.__file__).parent)" 2>$null
     if ($pySdk) { $roots += $pySdk.Trim() }
+    $baseSdk = python -c "import sys, pathlib; p = pathlib.Path(sys.base_prefix)/'Lib'/'site-packages'/'_rocm_sdk_core'; print(p if p.exists() else '')" 2>$null
+    if ($baseSdk) { $roots += $baseSdk.Trim() }
 } catch {}
 
 foreach ($r in $roots) {
@@ -61,6 +63,11 @@ Write-Host "Compiling chrono_ppo_host.cpp -> chrono_ppo_host.dll ..."
 $cmd2 = "`"$vcvars`" >nul && cl.exe /nologo /LD /O2 /arch:AVX2 /std:c++20 /EHsc /W3 /DNOMINMAX /Fe:`"$dir\chrono_ppo_host.dll`" /Fo:`"$dir\chrono_ppo_host.obj`" `"$dir\chrono_ppo_host.cpp`""
 cmd /c $cmd2
 if ($LASTEXITCODE -ne 0) { throw "Failed to compile chrono_ppo_host.dll" }
+
+Write-Host "Compiling chrono_dropin_shim.cpp -> chrono_dropin_shim.dll ..."
+$cmd3 = "`"$vcvars`" >nul && cl.exe /nologo /LD /O2 /arch:AVX2 /std:c++20 /EHsc /W3 /DNOMINMAX /Fe:`"$dir\chrono_dropin_shim.dll`" /Fo:`"$dir\chrono_dropin_shim.obj`" `"$dir\chrono_dropin_shim.cpp`" /link /OPT:REF /OPT:ICF"
+cmd /c $cmd3
+if ($LASTEXITCODE -ne 0) { throw "Failed to compile chrono_dropin_shim.dll" }
 
 Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dir "*.obj"), (Join-Path $dir "*.exp"), (Join-Path $dir "*.lib")
 Write-Host "Windows ROCm Chrono full build complete."

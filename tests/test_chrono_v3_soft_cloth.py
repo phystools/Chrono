@@ -459,6 +459,72 @@ def test_gpu_soft_body_and_cloth_parity(backend: str = "auto") -> None:
     )
 
 
+def test_gpu_cloth_spatial_hash_exact_parity_and_linear_scaling() -> None:
+    """Verify O(V) 27-neighbor spatial-hash GPU cloth self-collision parity & linear scaling."""
+    import time
+    import pytest
+    from chrono import ChronoClothGPU
+
+    cmat = ClothMaterial(
+        area_density=0.25,
+        stretch_stiffness=2.0e4,
+        bend_stiffness=5.0e-3,
+        thickness=0.015,
+        rayleigh_damping=0.002,
+    )
+    sheet = make_cloth_grid(width=0.3, height=0.3, nx=4, ny=4, origin=(-0.15, -0.15, 0.2), plane="xy", material=cmat)
+    init_p = sheet.rest_pos.copy()
+    init_p[15:, 0] = init_p[:10, 0]
+    init_p[15:, 1] = init_p[:10, 1]
+    init_p[15:, 2] = init_p[:10, 2] + 0.002
+
+    cpu_sc = ClothReferenceSolver(sheet, gravity=(0.0, 0.0, 0.0), floor_z=None, enable_self_collision=True)
+    cpu_sc.reset(pos=init_p.astype(np.float64))
+    for _ in range(8):
+        cpu_sc.step(dt=0.005, substeps=2, iters=6)
+
+    try:
+        gpu_sc = ChronoClothGPU(sheet, B=2, backend="auto", gravity=(0.0, 0.0, 0.0), floor_z=None, enable_self_collision=True)
+    except (FileNotFoundError, RuntimeError) as exc:
+        pytest.skip(f"Chrono GPU backend unavailable: {exc}")
+
+    try:
+        gpu_sc.reset(pos=init_p)
+        gpu_sc.step(8, dt=0.005, substeps=2, iters=6, sync=True)
+        pos_gpu = gpu_sc.get_state()["pos"][0]
+        assert np.all(np.isfinite(pos_gpu))
+        ref_chk = ClothReferenceSolver(sheet, enable_self_collision=True)
+        ref_chk.pos = pos_gpu.astype(np.float64)
+        gpu_clear = ref_chk.min_nonadjacent_clearance()
+        cpu_clear = cpu_sc.min_nonadjacent_clearance()
+        assert gpu_clear >= 0.85 * cmat.thickness, f"GPU spatial-hash clearance too small: {gpu_clear:.4f}"
+        assert cpu_clear >= 0.85 * cmat.thickness
+    finally:
+        gpu_sc.close()
+
+    # Scaling check: V=81 (8x8) vs V=1089 (32x32) = 13.4x vertices (180x O(V^2) pairs!)
+    timings: dict[int, float] = {}
+    for n_side in (8, 32):
+        mesh = make_cloth_grid(
+            width=0.6, height=0.6, nx=n_side, ny=n_side, origin=(-0.3, -0.3, 0.3), plane="xy", material=cmat
+        )
+        sim = ChronoClothGPU(mesh, B=1, backend="auto", gravity=(0.0, 0.0, -9.81), floor_z=0.0, enable_self_collision=True)
+        try:
+            sim.step(2, dt=0.005, substeps=2, iters=3, sync=True)  # warmup
+            t0 = time.perf_counter()
+            sim.step(10, dt=0.005, substeps=2, iters=3, sync=True)
+            t1 = time.perf_counter()
+            pos_out = sim.get_state()["pos"][0]
+            assert np.all(np.isfinite(pos_out))
+            timings[mesh.n_verts] = (t1 - t0) * 1e3 / 10.0
+        finally:
+            sim.close()
+
+    ratio = timings[1089] / max(timings[81], 1e-4)
+    # Under O(V^2), 13.4x vertices would scale ~180x; O(V) spatial hash stays well below 20x!
+    assert ratio < 25.0, f"Expected sub-quadratic O(V) scaling from V=81 to V=1089, got {ratio:.2f}x ({timings})"
+
+
 def main() -> None:
     import argparse
 

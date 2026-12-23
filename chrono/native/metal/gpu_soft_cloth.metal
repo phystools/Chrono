@@ -1022,3 +1022,146 @@ kernel void chrono_cloth_self_contact_f32(
     }
     csoft_st3(a.dx_out, static_cast<ulong>(gid), acc);
 }
+
+// ============================================================================
+// 10 & 11. Exact O(V) 27-Neighbor Spatial-Hash Cloth Self-Collision (Metal)
+// ============================================================================
+inline uint ccloth_shash_cell_mtl(int cx, int cy, int cz, uint mask) {
+    const uint hx = static_cast<uint>(cx) * 73856093u;
+    const uint hy = static_cast<uint>(cy) * 19349663u;
+    const uint hz = static_cast<uint>(cz) * 83492791u;
+    return (hx ^ hy ^ hz) & mask;
+}
+
+inline int ccloth_floor_cell_mtl(float v, float inv_cell) {
+    const float s = v * inv_cell;
+    int c = static_cast<int>(s);
+    return (s < static_cast<float>(c)) ? (c - 1) : c;
+}
+
+struct ClothShashBuildArgs {
+    const device float* pos;
+    device atomic_int*  cell_head;
+    device int*         vert_next;
+    uint B, V, H;
+    float inv_cell;
+};
+
+kernel void chrono_cloth_shash_build_f32(
+    constant ClothShashBuildArgs& a [[buffer(0)]],
+    uint gid [[thread_position_in_grid]])
+{
+    const uint total = a.B * a.V;
+    if (gid >= total || a.H == 0u) return;
+
+    const uint b = gid / a.V;
+    const uint v = gid - b * a.V;
+    const float3s xi = csoft_ld3(a.pos, static_cast<ulong>(gid));
+    const int cx = ccloth_floor_cell_mtl(xi.x, a.inv_cell);
+    const int cy = ccloth_floor_cell_mtl(xi.y, a.inv_cell);
+    const int cz = ccloth_floor_cell_mtl(xi.z, a.inv_cell);
+    const uint bucket = ccloth_shash_cell_mtl(cx, cy, cz, a.H - 1u);
+
+    const ulong h_idx = static_cast<ulong>(b) * a.H + bucket;
+    const int prev = atomic_exchange_explicit(&a.cell_head[h_idx], static_cast<int>(v), memory_order_relaxed);
+    a.vert_next[gid] = prev;
+}
+
+struct ClothShashContactArgs {
+    const device float* pos;
+    const device float* x_prev;
+    const device float* inv_mass;
+    const device int*   adj_off;
+    const device int*   adj_ids;
+    const device int*   cell_head;
+    const device int*   vert_next;
+    device float*       dx_out;
+    uint B, V, H;
+    float thickness, mu_k;
+};
+
+kernel void chrono_cloth_shash_contact_f32(
+    constant ClothShashContactArgs& a [[buffer(0)]],
+    uint gid [[thread_position_in_grid]])
+{
+    const uint total = a.B * a.V;
+    if (gid >= total) return;
+
+    const uint b = gid / a.V;
+    const uint v = gid - b * a.V;
+    const float wi = a.inv_mass[v];
+    if (wi <= 0.0f || a.thickness <= 1e-9f || a.H == 0u) {
+        csoft_st3(a.dx_out, static_cast<ulong>(gid), {0.0f, 0.0f, 0.0f});
+        return;
+    }
+
+    const ulong v_base = static_cast<ulong>(b) * a.V;
+    const ulong h_base = static_cast<ulong>(b) * a.H;
+    const float3s xi = csoft_ld3(a.pos, static_cast<ulong>(gid));
+    const float3s xpi = csoft_ld3(a.x_prev, static_cast<ulong>(gid));
+    const float h2 = a.thickness * a.thickness;
+    const float inv_cell = 1.0f / a.thickness;
+    const int cx = ccloth_floor_cell_mtl(xi.x, inv_cell);
+    const int cy = ccloth_floor_cell_mtl(xi.y, inv_cell);
+    const int cz = ccloth_floor_cell_mtl(xi.z, inv_cell);
+    const uint h_mask = a.H - 1u;
+    const int a_beg = a.adj_off[v];
+    const int a_end = a.adj_off[v + 1u];
+
+    float3s acc = {0.0f, 0.0f, 0.0f};
+    int hits = 0;
+
+    for (int dz = -1; dz <= 1; ++dz) {
+        const int nz = cz + dz;
+        for (int dy = -1; dy <= 1; ++dy) {
+            const int ny = cy + dy;
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int nx = cx + dx;
+                const uint bucket = ccloth_shash_cell_mtl(nx, ny, nz, h_mask);
+                for (int j = a.cell_head[h_base + bucket]; j >= 0; j = a.vert_next[v_base + static_cast<uint>(j)]) {
+                    if (static_cast<uint>(j) == v) continue;
+                    const float3s xj = csoft_ld3(a.pos, v_base + static_cast<uint>(j));
+                    if (ccloth_floor_cell_mtl(xj.x, inv_cell) != nx ||
+                        ccloth_floor_cell_mtl(xj.y, inv_cell) != ny ||
+                        ccloth_floor_cell_mtl(xj.z, inv_cell) != nz) {
+                        continue;
+                    }
+                    const float3s diff = v3_sub(xj, xi);
+                    const float d2 = v3_dot(diff, diff);
+                    if (d2 >= h2) continue;
+
+                    bool is_adj = false;
+                    for (int k = a_beg; k < a_end; ++k) {
+                        if (a.adj_ids[k] == j) { is_adj = true; break; }
+                    }
+                    if (is_adj) continue;
+
+                    const float wj = a.inv_mass[j];
+                    const float w_sum = wi + wj;
+                    if (w_sum <= 0.0f) continue;
+
+                    const float d = sqrt(max(d2, 1e-18f));
+                    const float3s n = (d > 1e-9f) ? v3_mul(diff, 1.0f / d) : float3s{0.0f, 0.0f, 1.0f};
+                    const float pen = a.thickness - d;
+                    const float corr = pen / w_sum;
+                    acc = v3_sub(acc, v3_mul(n, wi * corr));
+
+                    const float3s xpj = csoft_ld3(a.x_prev, v_base + static_cast<uint>(j));
+                    const float3s d_rel = v3_sub(v3_sub(xj, xpj), v3_sub(xi, xpi));
+                    const float3s d_t = v3_sub(d_rel, v3_mul(n, v3_dot(d_rel, n)));
+                    const float dt_n = sqrt(v3_dot(d_t, d_t));
+                    if (dt_n > 1e-12f) {
+                        const float fric = min(0.5f * dt_n, a.mu_k * pen);
+                        acc = v3_add(acc, v3_mul(d_t, wi * fric / (dt_n * w_sum)));
+                    }
+                    ++hits;
+                }
+            }
+        }
+    }
+
+    if (hits > 1) {
+        acc = v3_mul(acc, 1.0f / static_cast<float>(hits));
+    }
+    csoft_st3(a.dx_out, static_cast<ulong>(gid), acc);
+}

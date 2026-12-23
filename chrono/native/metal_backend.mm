@@ -160,7 +160,7 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"ppo_step_state_f32",           "PPUUUU"},
         {"hypersim_gen_perm_dev_f32",    "PPU"},
         {"fp8_gather_u8_dual_t_f32",     "PPPPPUUUU"},
-        // Chrono V3 Matrix-Free Batched Soft-Body & Cloth XPBD (9)
+        // Chrono V3 Matrix-Free Batched Soft-Body & Cloth XPBD (11)
         {"chrono_soft_predict_f32",        "PPPPPPPPPPUUUUUUUUUUUU"},
         {"chrono_soft_snh_color_f32",      "PPPPPPPPPUUUUUUUUUU"},
         {"chrono_soft_contact_f32",        "PPPPPPPPPUUUUUUUUUU"},
@@ -170,12 +170,14 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"chrono_cloth_stretch_color_f32", "PPPPPPPUUUUUUU"},
         {"chrono_cloth_bend_color_f32",    "PPPPPPUUUUUU"},
         {"chrono_cloth_self_contact_f32",  "PPPPPPUUUU"},
+        {"chrono_cloth_shash_build_f32",   "PPPUUUU"},
+        {"chrono_cloth_shash_contact_f32", "PPPPPPPPUUUUU"},
         // Chrono V4.1 Headless Batched GPU Render2Sim2Real (4)
         {"chrono_render_mesh_aabb_f32",    "PPUU"},
         {"chrono_render_rigid_f32",        "PPPPPPUUUUUU"},
         {"chrono_render_mesh_f32",         "PPPPPPPPPUUUUUU"},
         {"chrono_render_post_f32",         "PPPPPUUUUU"},
-        // Chrono v4.2 General-Purpose Single-Pass Zero-Copy ML/AI Kernels (12)
+        // Chrono v4.2 General-Purpose Single-Pass Zero-Copy ML/AI Kernels (13)
         {"chrono_ml_residual_rmsnorm_f32",     "PPPPPUUU"},
         {"chrono_ml_residual_layernorm_f32",   "PPPPPPUUU"},
         {"chrono_ml_bias_act_f32",             "PPPUUU"},
@@ -188,6 +190,7 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"chrono_ml_scale_orient_1pass_f32",   "PPPUUU"},
         {"chrono_ml_hcd_block128_f32",         "PPPPPPPPPUUUUUU"},
         {"chrono_ml_sparse_delta_update_f32",  "PPPPPUUUUU"},
+        {"chrono_ml_linear_scan_f32",          "PPPUUUU"},
         // Chrono Tier 2 Single-Launch Persistent GPU Mega-Kernel Bytecode VM (1)
         {"chrono_vm_execute_f32",              "PPUP"},
     };
