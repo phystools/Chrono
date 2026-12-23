@@ -14,9 +14,9 @@ Traditionally, robotics training splits into two separate pieces:
 
 Every step, traditional pipelines shuttle data back and forth between the CPU, Python, PyTorch, and the simulator. Even on GPU-accelerated simulators, copying buffers, launching thousands of tiny Python-triggered operations, and moving uncompressed 32-bit arrays to and from video memory (VRAM) wastes 70–95% of the graphics card's capability.
 
-**Chrono (`v4.1`) fuses rigid-body physics, deformable soft bodies & cloth, headless GPU Render2Sim2Real raycasting, PPO/DDP RL, and a zero-copy 6-family Non-PPO embodied-AI runtime into one 100%-GPU-resident stack** with:
+**Chrono (`v4.2.2`, powered by [`ChronoEngine v0.1.2`](https://github.com/phystools/ChronoEngine)) fuses rigid-body physics, linear-scaling deformable soft bodies & cloth, headless GPU Render2Sim2Real raycasting, PPO/DDP RL, a zero-copy 6-family Non-PPO embodied-AI runtime, and a standalone bare-metal GPU compute core into one 100%-GPU-resident stack** with:
 - **Exact MuJoCo 4.1.0 physics compatibility** plus **1-line importers** for **PhysX / Isaac Lab USD**, **Newton / Warp**, **MuJoCo-Warp / MJX**, **Brax**, **URDF**, and **SDF**.
-- **Cross-vendor GPU support** out of the box: **NVIDIA CUDA (`sm_75..sm_120`)**, **AMD ROCm/HIP**, **Apple Silicon Metal 3/4 (`M1–M5+`)**, and even **256 MiB CPU Integrated GPUs (iGPUs)** (`87/87` zero-spill kernels, `213` Lean 4 proofs).
+- **Cross-vendor GPU support** out of the box: **NVIDIA CUDA (`sm_75..sm_120`)**, **AMD ROCm/HIP**, **Apple Silicon Metal 3/4 (`M1–M5+`)**, **256 MiB CPU Integrated GPUs (iGPUs)**, and a **pure-compute CUDA/HIP drop-in shim + clean-room PTX → RDNA2 binary compiler** (`106/106` zero-spill kernels, `213` Lean 4 proofs).
 - **Model-agnostic policy training & standard export:** Train standalone GPU PPO/DDP (`rsl_rl` `.pt` / `.onnx` compatible) **or** zero-copy PyTorch **ACT**, **1-Step Consistency Flow / Diffusion**, **VLA**, **World Models + GPU-MPPI**, **FastTD3/SAC**, **Decision Transformers**, and live **open-weights VLMs (`Qwen2.5-VL`)**.
 
 ---
@@ -72,7 +72,7 @@ Modern GPUs are astonishingly fast at arithmetic — a modern GPU can do **tens 
 - Main VRAM (GDDR6 / HBM3 / system DDR5 on an integrated GPU) is a narrow hallway to the pantry.
 - **Registers** and **L1 / L2 Cache** are the cutting boards right in front of each chef — 10× to 100× faster than walking down the hallway!
 
-If your simulator constantly walks back to VRAM for uncompressed data, 90% of your chefs sit idle waiting for ingredients. **Chrono v4.1 attacks this bottleneck with lossless compression, zero-copy GPU bridges, and hardware-aware tiling:**
+If your simulator constantly walks back to VRAM for uncompressed data, 90% of your chefs sit idle waiting for ingredients. **Chrono v4.2.2 attacks this bottleneck with lossless compression, zero-copy GPU bridges, linear-scaling algorithms, and hardware-aware tiling:**
 
 | Technique | Plain-English Explanation | Real Impact |
 |---|---|---|
@@ -111,6 +111,13 @@ Modern robotics doesn't stop at blind-state PPO locomotion. **Chrono V4.1** adds
   5. **Off-Policy FastTD3 / SAC** (`3.40M/s` directly on GPU replay)
   6. **Causal Flash-SDPA Decision Transformer** (`630K/s`)
   - Plus **Photorealistic Open-Weights VLM Evaluation** (`OpenWeightsVLMClient`, `PhotorealisticVLMEvaluator` with live `Qwen2.5-VL` grounding, deformable-physics QA, and closed-loop RGB-D planning).
+
+### 2.6 Standalone Bare-Metal GPU Compute & Pure-Compute CUDA/ROCm Replacement (`ChronoEngine v0.1.2`)
+
+If you want Chrono's fast GPU compute primitives for general-purpose AI/ML workloads **without** the physics simulator, our companion repository **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)** (`v0.1.2`, mirrored identically inside `chrono/`) provides:
+- **`ChronoMLOps` (16 Zero-Spill Single-Pass ML Kernels):** Fuses common memory-bound operations — `Residual + RMSNorm/LayerNorm`, `dwConv1d + LayerNorm`, Flash-style `AttentionPool`, register-resident `FWHT-64`, fused `unpack_bitplane_fwht64_bf16` (**`2.13×`** vs 2-pass), true Gauss-Seidel cross-block HCD, and an **exact $O(T)$ associative `linear_scan` (forward + backward)** — reading and writing VRAM once per token (**up to `13.82×` faster than PyTorch** on RTX PRO 6000 Blackwell).
+- **`ChronoVM` Single-Launch Mega-Kernel:** Executes a chain of row-local ML operations from a tiny bytecode program in **one GPU kernel launch** (`1.88×` wall / `2.16×` GPU speedup on 8-op chains).
+- **Zero-Compiler Pure-Compute CUDA/ROCm Replacement (`Chrono-ASM` + `ChronoDropInShim`):** Compiles raw NVIDIA PTX directly to native AMD RDNA2 machine code (`ptx_to_rdna2.py`, zero `nvcc`/`clang`/`llvm`, zero graphics APIs) and runs CUDA Driver/Runtime/Graph calls (`cu*`/`cuda*`/`cuGraphLaunch`) directly on AMD GPUs.
 
 ---
 
@@ -272,7 +279,30 @@ See the full **[Chrono V4 & V4.1 Render2Sim2Real, Model Zoo & VLM Guide](V4_REND
 
 ---
 
-### Step 6 — Benchmark Your GPU & Join the Community Leaderboard
+### Step 6 — Use Single-Pass ML Kernels, `O(T)` Linear Scan & Pure-ISA Compute (`ChronoEngine v0.1.2`)
+
+You can call Chrono's single-pass ML kernels and clean-room PTX → RDNA2 compiler directly from Python (accepting NumPy arrays OR zero-copy PyTorch GPU tensors):
+
+```python
+import numpy as np
+from chrono import ChronoMLOps, compile_ptx_to_rdna2_hsaco
+
+# 1. Single-pass zero-copy ML/AI kernels (Residual+RMSNorm, O(T) linear scan, fused unpack+FWHT64)
+with ChronoMLOps() as ops:
+    x = np.random.randn(16, 256).astype(np.float32)
+    res = np.random.randn(16, 256).astype(np.float32)
+    y = ops.residual_rmsnorm(x, res)
+
+    a = np.full((8, 64, 1024), 0.99, dtype=np.float32)
+    b = np.random.randn(8, 64, 1024).astype(np.float32)
+    h = ops.linear_scan(a, b)                        # Exact O(B*D*T) Wave32 scan, 0 B spills!
+
+# 2. Or use standalone without physics: `pip install -e ChronoEngine` -> `import chrono_engine`
+```
+
+---
+
+### Step 7 — Benchmark Your GPU & Join the Community Leaderboard
 
 Measure how fast **your** NVIDIA, AMD, or Apple Silicon GPU runs Chrono in both `--light` and `--accurate` modes:
 
@@ -299,6 +329,10 @@ Compare your numbers against **NVIDIA RTX PRO 6000 Blackwell (`46.48M env/s`)**,
 - **Render2Sim2Real:** Generating batched domain-randomized visual observations (RGB, metric depth, semantic segmentation) directly on GPU so visuomotor policies (Diffusion, ACT, VLA, VLM) transfer cleanly to real cameras.
 - **Action Chunking & Temporal Ensembling:** Predicting a short horizon of future actions `[H, A]` at once and blending overlapping predictions with convex weights (formally proven bound-preserving in Chrono's Lean 4 proofs).
 - **Zero-Copy CUDA View (`__cuda_array_interface__`):** Sharing raw GPU memory pointers directly between Chrono's C++/CUDA kernels and PyTorch tensors so images and physics states never copy across PCIe to CPU RAM.
+- **`ChronoVM` (Persistent Mega-Kernel):** A single GPU kernel that executes a sequence of row-local ML operations from a compact L2-resident bytecode buffer in one launch, eliminating intermediate VRAM writes and host launch latency.
+- **Linear Scan $O(T)$ (`linear_scan`):** A parallel associative prefix-scan recurrence (`h_t = a_t * h_{t-1} + b_t`) that scales linearly with sequence length $T$ instead of quadratically ($O(T^2)$).
+- **Spatial Hash $O(V)$:** Mapping 3D mesh vertices into uniform grid cells so each cloth vertex only checks its 27 neighboring cells instead of all $V$ vertices ($O(V^2)$), preserving 100% exact collision parity.
+- **Clean-Room PTX → RDNA2 Compiler (`ptx_to_rdna2`):** Translates NVIDIA PTX compute assembly directly into native AMD RDNA2 machine code (`.hsaco`) in pure Python with zero external compilers and zero graphics APIs.
 
 ---
 

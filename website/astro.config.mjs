@@ -13,7 +13,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'Chrono',
-      description: 'Hardware-Roofline Multi-Vendor GPU Articulated Physics Simulator & Standalone RL SDK',
+      description: 'Hardware-Roofline Multi-Vendor GPU Physics Simulator, Bare-Metal Compute Core (ChronoEngine v0.1.2) & Embodied-AI SDK (v4.2.2)',
       logo: {
         light: './src/assets/chrono-lockup-light.svg',
         dark: './src/assets/chrono-lockup-dark.svg',
@@ -48,7 +48,7 @@ export default defineConfig({
         { tag: 'meta', attrs: { property: 'og:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
         { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
-        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Chrono v2.0.0 — 14.29M quadruped steps/s on L4 & 100M humanoid RL steps in 9.1 s' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Chrono v4.2.2 & ChronoEngine v0.1.2 — 46.48M quadruped steps/s on Blackwell, 2.32M FPS PBR Render2Sim2Real & 106/106 zero-spill kernels' } },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
         {
@@ -87,6 +87,7 @@ export default defineConfig({
             { label: 'License (MITNC-1.0)', link: '/license/' },
           ],
         },
+        { label: 'ChronoEngine v0.1.2 ↗', link: 'https://github.com/phystools/ChronoEngine' },
         { label: 'phystools Portal ↗', link: 'https://phystools.github.io/' },
       ],
     }),

@@ -1,6 +1,6 @@
 # Chrono V3 — Lean-Verified Matrix-Free GPU Soft Bodies & Cloth
 
-Chrono V3 extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies**, **ISA-aerodynamic dihedral cloth**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **189 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
+Chrono V3 (upgraded in `v4.2.2`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies**, **ISA-aerodynamic dihedral cloth**, **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **213 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
 
 ---
 
@@ -14,7 +14,7 @@ Chrono V3 extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA
 2. **ISA-Aerodynamic Isometric Dihedral Cloth (`ChronoClothGPU`, `ClothReferenceSolver`)**
    - Graph-colored XPBD stretch constraints with Rayleigh damping + exact Müller (2007) isometric dihedral bending (`55–63` regs on CUDA, `61` VGPRs on RDNA2, `0B` spill).
    - Coupled directly to Chrono's **ISA ground-level / altitude atmosphere (`compute_isa_air_density`)** for physically dissipative aerodynamic normal drag & tangential lift (`0 m` sea-level air billows stronger than `5,000 m` high-altitude air).
-   - Jacobi cloth-cloth thickness self-collision with 1-ring CSR exclusion (`chrono_cloth_self_contact_f32`).
+   - Exact $O(V)$ 27-neighbor spatial-hash GPU cloth self-collision (`chrono_cloth_shash_build_f32` `13` VGPR + `chrono_cloth_shash_contact_f32` `54` VGPR, `0 B` spill/LDS) with 1-ring CSR exclusion — mathematically equivalent to all-pairs self-collision while scaling linearly with vertex count $V$.
 
 3. **Exact Newton-Third-Law Two-Way Rigid-Deformable Coupling (`RigidPrimitive`)**
    - Analytical sphere, box, and capsule SDF primitives with $C^1$ Stribeck friction cone projection and atomic 6D wrench accumulation (`[fx, fy, fz, tx, ty, tz]`).
@@ -71,10 +71,10 @@ cl.close()
 
 ## Verified Cross-Backend Audit & Parity Results
 
-- **Static ABI & Hygiene Audit (`python tests/audit_kernels.py`):** **`82/82`** exact CUDA/ROCm ↔ Apple Metal kernel parity (`73` rigid/env/PPO + `9` V3 soft-body/cloth), `0` Metal lambdas, `0` `double` types in Metal, pure LF, `MITNC-1.0`.
+- **Static ABI & Hygiene Audit (`python tests/audit_kernels.py`):** **`106/106`** exact CUDA/ROCm ↔ Apple Metal kernel parity (`11` V3/V4.2 soft-body/cloth kernels incl. $O(V)$ spatial hash), 100% explicit `GPU_LAUNCH_BOUNDS`, `0` Metal lambdas, `0` `double` types in Metal, pure LF, `MITNC-1.0`.
 - **Zero Register Spills (`0 bytes spill stores / 0 bytes spill loads`):**
-  - **NVIDIA CUDA:** Verified `0B` spill across **all 82 kernels** on **`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_100`, and `sm_120`** (`nvcc -O3 -Xptxas=-v --cubin chrono/native/chrono_all.gpu`).
-  - **AMD ROCm:** Verified `vspill=0, sspill=0, scratch=0` across all rigid & V3 kernels on **`gfx1032` (RDNA2)**.
+  - **NVIDIA CUDA:** Verified `0B` spill across **all 106 kernels** on **`sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_100`, and `sm_120`** (`nvcc -O3 -Xptxas=-v --cubin chrono/native/chrono_all.gpu`).
+  - **AMD ROCm:** Verified `vspill=0, sspill=0, scratch=0` across **all 106 kernels** on **`gfx1032` (RDNA2)** (`python tests/audit_hsaco_spills.py`).
 - **Live GPU vs. FP64 CPU Golden-Oracle Parity (`python tests/test_chrono_v3_soft_cloth.py --gpu`):**
   - Soft-body drop + floor $C^1$ Stribeck friction: **`0.0057 mm`** (`5.7 µm`) max vertex error (`B=4`, 15 steps, graph-captured, interleaved XPBD contact).
   - Cloth drape over rigid sphere: **`0.0296 mm`** (`29.6 µm`) max vertex error.
@@ -129,9 +129,20 @@ Verifies the O(1) lazy-rescan `HsConAcc` overflow fast-reject, warp-level warm-s
 
 ---
 
-## V4+ Roadmap: Render2Sim2Real & Beyond-PPO Foundation Model Compatibility
+## V4.2.2 Linear-Scaling Complexity Upgrades (100% Exact Parity)
 
-Chrono's next major iterations (`V4+`) expand beyond standalone GPU PPO so any modern embodied-AI model trains and evaluates directly on top of Chrono's rigid, soft-body, and cloth GPU state:
+In **`v4.2.2`**, every remaining nonlinear bottleneck in deformable mesh setup, GPU cloth self-collision, and CPU reference verification was replaced with exact linear-time algorithms (verified live on AMD RX 6800S & Ryzen 9 6900HS):
 
-- **Batched GPU Render2Sim2Real:** Zero-copy multi-view RGB-D, semantic/instance segmentation, optical flow, and deformable tactile sensor rendering coupled directly to Chrono's GPU physics buffers (with lighting/material/camera domain randomization).
-- **Non-PPO Policy & World-Model Compatibility:** First-class training, rollout-collection, and closed-loop online evaluation adapters for **VLAs (Vision-Language-Action models)**, **VLMs**, **Diffusion & Flow-Matching Policies**, **Off-Policy RL (SAC / TD3 / Dreamer)**, and **Learned World Models**, exporting standard RLDS / LeRobot / Hugging Face rollout streams.
+| Subsystem / Algorithm | Complexity Upgrade | Verified Before → After (`v4.2.2`) | Parity |
+|---|---|---|---|
+| **GPU Cloth Self-Collision (`chrono_cloth_shash_build` + `contact`)** | $O(V^2) \to O(V)$ lock-free 27-neighbor spatial hash (`13` / `54` VGPR, `0 B` spill/LDS) | Folded cloth `B=4`: `16×16` (`V=289`) `0.627 ms` → `32×32` (`V=1,089`, `14.2×` pairs) `0.775 ms` → `50×50` (`V=2,601`, `81.0×` pairs) `1.123 ms` → **`64×64` (`V=4,225`, `213.7×` quadratic pairs) `1.603 ms/step`** (**`2.56×` wall!**) | 100% exact cell-coord equivalence to all-pairs |
+| **CPU `ClothReferenceSolver.min_nonadjacent_clearance()`** | $O(V^2) \to O(V)$ adaptive 27-neighbor spatial hash w/ exact `min_d2 <= h^2` certificate | `10×10`: `27.08 → 1.40 ms` (`19.4×`); `20×20`: `414.82 → 10.25 ms` (`40.5×`); **`32×32` (`V=1,089`): `2,705.0 → 20.82 ms` (`129.9×` faster!)** | **`abs_err = 0.0`** (bit-exact) |
+| **Greedy Constraint Graph Coloring (`color_constraints_greedy`)** | $O(M \cdot K \cdot \Delta^2) \to O(M \cdot K)$ bitmask OR + `(~used) & (used + 1)` | `2,560` tets `13.65 → 4.48 ms` (`3.05×`); `8,640` tets `49.71 → 15.67 ms` (`3.17×`); **`20,480` tets `166.71 → 45.74 ms` (`3.64×` faster!)** | **`exact_color_match = True`** |
+
+---
+
+## Shipped in V4.1 & V4.2.2: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoEngine v0.1.2`
+
+Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.1 & V4.2.2 stack:
+- **Zero-Copy PBR Mesh Rendering ([V4 & V4.1 Guide](V4_RENDER2SIM2REAL_AND_VLA.md)):** Non-blocking GPU-event D2D vertex sync feeds live V3 soft-body & cloth meshes straight into `ChronoRendererGPU` (`1,350,315 FPS` `+512`-tri deformable mesh on RTX PRO 6000 Blackwell, `0 B` SMEM mesh pass) and live `Qwen2.5-VL-7B` deformable physics QA.
+- **Zero-Copy 6-Family Non-PPO Zoo & `ChronoEngine v0.1.2`:** Train ACT, 1-Step Consistency Flow, VLAs, World Models + GPU-MPPI, FastTD3/SAC, and Decision Transformers directly over GPU state, or use `ChronoEngine`'s standalone `17/17` zero-spill ML/VM/PTX→RDNA2 compute core.
