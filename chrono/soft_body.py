@@ -160,23 +160,25 @@ def color_constraints_greedy(
             0,
         )
 
-    vert_used_colors: list[set[int]] = [set() for _ in range(int(n_verts))]
+    # O(M * K) bitmask greedy coloring: arbitrary-precision Python int OR + lowest-zero-bit find
+    # eliminates O(M * K * Delta^2) set allocations and linear while-scans with 100% identical color assignment!
+    vert_mask = [0] * int(n_verts)
     elem_colors = np.empty((m,), dtype=np.int32)
     max_color = -1
+    elems_list = elems.tolist()
 
-    for ei in range(m):
-        vs = [int(v) for v in elems[ei]]
-        forbidden: set[int] = set()
+    for ei, vs in enumerate(elems_list):
+        used = 0
         for v in vs:
-            forbidden.update(vert_used_colors[v])
-        c = 0
-        while c in forbidden:
-            c += 1
+            used |= vert_mask[v]
+        # Lowest unset bit index in O(1): (~used) & (used + 1) isolates the first 0-bit
+        c = ((~used) & (used + 1)).bit_length() - 1
         elem_colors[ei] = c
         if c > max_color:
             max_color = c
+        bit = 1 << c
         for v in vs:
-            vert_used_colors[v].add(c)
+            vert_mask[v] |= bit
 
     n_colors = max_color + 1
     buckets: list[list[int]] = [[] for _ in range(n_colors)]

@@ -525,6 +525,35 @@ def test_gpu_cloth_spatial_hash_exact_parity_and_linear_scaling() -> None:
     assert ratio < 25.0, f"Expected sub-quadratic O(V) scaling from V=81 to V=1089, got {ratio:.2f}x ({timings})"
 
 
+def test_exact_linear_clearance_and_bitmask_coloring_parity() -> None:
+    """Verify O(V) spatial-hash min_nonadjacent_clearance matches brute-force O(V^2) to 1e-12 & O(M*K) coloring."""
+    cmat = ClothMaterial(thickness=0.015)
+    mesh = make_cloth_grid(width=0.5, height=0.5, nx=10, ny=10, origin=(-0.25, -0.25, 0.2), plane="xy", material=cmat)
+    assert mesh.verify_color_race_free()
+
+    # Perturb vertices randomly and verify exact parity against brute-force O(V^2) reference!
+    rng = np.random.default_rng(2026)
+    solver = ClothReferenceSolver(mesh, enable_self_collision=True)
+    solver.pos = solver.pos + rng.uniform(-0.02, 0.02, size=solver.pos.shape)
+    fast_d = solver.min_nonadjacent_clearance()
+
+    n_v = mesh.n_verts
+    ref_d = float("inf")
+    for i in range(n_v):
+        adj_i = solver._adj[i]
+        for j in range(i + 1, n_v):
+            if j not in adj_i:
+                d = float(np.linalg.norm(solver.pos[j] - solver.pos[i]))
+                if d < ref_d:
+                    ref_d = d
+    assert abs(fast_d - ref_d) < 1e-12, f"O(V) clearance mismatch: fast={fast_d}, ref={ref_d}"
+
+    # Verify large-mesh O(M*K) bitmask greedy coloring stays race-free on a 10x10x10 (5,000-tet) soft box!
+    box = make_tet_box(size=(0.5, 0.5, 0.5), divs=(10, 10, 10), center=(0.0, 0.0, 0.5))
+    assert box.n_tets == 5000
+    assert box.verify_color_race_free()
+
+
 def main() -> None:
     import argparse
 

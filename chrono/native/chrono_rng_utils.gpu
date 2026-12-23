@@ -4,7 +4,9 @@
 #pragma once
 
 #include "gpu_compat.h"
+#if !defined(__HIPCC_RTC__) && !defined(__CUDACC_RTC__)
 #include <stdint.h>
+#endif
 
 GPU_DEVICE uint64_t hs_xorshift64(uint64_t& s) {
     s ^= s >> 12;
@@ -14,7 +16,7 @@ GPU_DEVICE uint64_t hs_xorshift64(uint64_t& s) {
 }
 
 // On-GPU Gaussian Noise (Box-Muller)
-GPU_GLOBAL void hypersim_rng_normal_f32(
+GPU_GLOBAL GPU_LAUNCH_BOUNDS(256) void hypersim_rng_normal_f32(
     uint64_t* GPU_RESTRICT rng_state,
     float*    GPU_RESTRICT out_noise,
     uint32_t B,
@@ -37,7 +39,7 @@ GPU_GLOBAL void hypersim_rng_normal_f32(
 }
 
 // On-GPU Coalesced Chunk-32 Coprime Bijection Permutation (ZERO host memcpy!)
-GPU_GLOBAL void hypersim_gen_perm_f32(
+GPU_GLOBAL GPU_LAUNCH_BOUNDS(256) void hypersim_gen_perm_f32(
     int32_t* GPU_RESTRICT out_idx,
     uint32_t TN,
     uint32_t offset,

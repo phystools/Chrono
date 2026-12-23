@@ -34,10 +34,12 @@ from .ml_ops import (
     ref_hcd_full_pass,
     ref_kron_fwht64,
     ref_linear_scan,
+    ref_linear_scan_bwd,
     ref_residual_layernorm,
     ref_residual_rmsnorm,
     ref_scale_orient_1pass,
     ref_unpack_bitplane_bf16,
+    ref_unpack_bitplane_fwht64_bf16,
     ref_unperm_bitpack,
 )
 from .pipeline import (
@@ -192,7 +194,7 @@ from .torch_bridge import (
     renderer_to_torch_views,
 )
 
-__version__ = "4.2.0-alpha.1"
+__version__ = "4.2.2"
 
 _LAZY_TORCH_MODELS = {
     "ACTPolicyNet",
@@ -249,6 +251,8 @@ __all__ = [
     "probe_linux_baremetal",
     "probe_vulkan_compute",
     "ref_linear_scan",
+    "ref_linear_scan_bwd",
+    "ref_unpack_bitplane_fwht64_bf16",
     "resolve_cuda_ptx_fallback_arch",
     "run_ml_selftest",
     "run_vm_program_ref",

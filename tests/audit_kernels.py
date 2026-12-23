@@ -55,8 +55,8 @@ def main() -> int:
     print(f"[AUDIT] Metal kernels     : {len(mtl_k)}")
     print(f"[AUDIT] Metal ABI specs   : {len(abi_k)}")
 
-    if len(gpu_k) < 100:
-        errors.append(f"Expected >= 100 generic kernels, found {len(gpu_k)}")
+    if len(gpu_k) < 106:
+        errors.append(f"Expected >= 106 generic kernels, found {len(gpu_k)}")
     if gpu_k != mtl_k:
         missing_mtl = sorted(gpu_k - mtl_k)
         extra_mtl = sorted(mtl_k - gpu_k)
@@ -64,6 +64,15 @@ def main() -> int:
     missing_abi = sorted(mtl_k - abi_k)
     if missing_abi:
         errors.append(f"Metal kernels missing from metal_backend.mm lookup_kernel_arg_spec: {missing_abi}")
+
+    # Mandatory explicit GPU_LAUNCH_BOUNDS check (prevents AMDGPU LLVM default-1024 128-VGPR false spills!)
+    unbounded: list[str] = []
+    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu", "gpu_render.gpu", "gpu_ml_ops.gpu", "gpu_vm.gpu"):
+        txt = (NATIVE_DIR / fname).read_text(encoding="utf-8")
+        for m in re.finditer(r"GPU_GLOBAL\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
+            unbounded.append(f"{fname}:{m.group(1)}")
+    if unbounded:
+        errors.append(f"GPU kernels missing explicit GPU_LAUNCH_BOUNDS: {unbounded}")
 
     # 2. Metal safety: zero C++ lambdas & zero `double` types in .metal shaders
     for p in sorted(METAL_DIR.glob("*.metal")) + sorted(METAL_DIR.glob("*.h")):

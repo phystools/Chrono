@@ -555,18 +555,70 @@ class ClothReferenceSolver:
         return n_contacts
 
     def min_nonadjacent_clearance(self) -> float:
-        """Compute minimum Euclidean distance between all non-adjacent cloth vertex pairs."""
+        """Compute exact minimum Euclidean distance between all non-adjacent cloth vertex pairs in O(V) expected time.
+
+        Uses an exact 27-neighbor 3D spatial hash with adaptive cell-size doubling: any pair
+        with Euclidean distance `<= h` is mathematically guaranteed to fall within the same or
+        an adjacent 3x3x3 cell (`|cx_i - cx_j| <= 1`), guaranteeing 0.0 exact parity with O(V^2).
+        """
         n_v = self.model.n_verts
-        min_d = float("inf")
-        for i in range(n_v):
-            adj_i = self._adj[i]
-            for j in range(i + 1, n_v):
-                if j in adj_i:
-                    continue
-                d = float(np.linalg.norm(self.pos[j] - self.pos[i]))
-                if d < min_d:
-                    min_d = d
-        return min_d
+        if n_v <= 1:
+            return float("inf")
+        pos = np.asarray(self.pos, dtype=np.float64)
+        # Estimate initial cell size h from cloth thickness & bounding-box density
+        span = float(np.max(np.ptp(pos, axis=0)))
+        if span <= 0.0:
+            # All vertices coincident -> check if any non-adjacent pair exists
+            for i in range(n_v):
+                if len(self._adj[i]) < n_v - 1:
+                    return 0.0
+            return float("inf")
+        h = max(2.0 * float(self.model.material.thickness), span / max(1.0, float(n_v) ** (1.0 / 3.0)), 1e-6)
+        adj = self._adj
+        px, py, pz = pos[:, 0].tolist(), pos[:, 1].tolist(), pos[:, 2].tolist()
+
+        while True:
+            inv_h = 1.0 / h
+            cells: dict[tuple[int, int, int], list[int]] = {}
+            c_coords: list[tuple[int, int, int]] = []
+            for i in range(n_v):
+                key = (int(math.floor(px[i] * inv_h)), int(math.floor(py[i] * inv_h)), int(math.floor(pz[i] * inv_h)))
+                c_coords.append(key)
+                lst = cells.get(key)
+                if lst is None:
+                    cells[key] = [i]
+                else:
+                    lst.append(i)
+
+            min_d2 = float("inf")
+            for i in range(n_v):
+                cx, cy, cz = c_coords[i]
+                xi, yi, zi = px[i], py[i], pz[i]
+                adj_i = adj[i]
+                for dx in (-1, 0, 1):
+                    nx = cx + dx
+                    for dy in (-1, 0, 1):
+                        ny = cy + dy
+                        for dz in (-1, 0, 1):
+                            bucket = cells.get((nx, ny, cz + dz))
+                            if bucket is None:
+                                continue
+                            for j in bucket:
+                                if j <= i or j in adj_i:
+                                    continue
+                                ddx = px[j] - xi
+                                ddy = py[j] - yi
+                                ddz = pz[j] - zi
+                                d2 = ddx * ddx + ddy * ddy + ddz * ddz
+                                if d2 < min_d2:
+                                    min_d2 = d2
+
+            # Mathematical exactness certificate: if min_d <= h, no missed pair outside 3x3x3 can be smaller!
+            if min_d2 <= h * h:
+                return math.sqrt(min_d2)
+            if h >= span * 2.0:
+                return math.sqrt(min_d2) if math.isfinite(min_d2) else float("inf")
+            h *= 2.0
 
     def step(
         self,
