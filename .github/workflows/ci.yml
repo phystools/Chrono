@@ -18,6 +18,11 @@ jobs:
         run: python -m pip install --upgrade pip numpy pytest
       - name: Run CUDA/ROCm/Metal kernel ABI, 0-lambda & LF audit
         run: python tests/audit_kernels.py
+      - name: Build lightweight native drop-in shim & host runtime (Linux C++20)
+        run: |
+          g++ -shared -fPIC -O3 -s -std=c++20 chrono/native/chrono_dropin_shim.cpp -ldl -lpthread -o chrono/native/libchrono_dropin_shim.so
+          g++ -shared -fPIC -O3 -s -std=c++20 chrono/native/chrono_physics_host.cpp -ldl -lpthread -o chrono/native/libchrono_physics_host.so
+          ls -lh chrono/native/libchrono_dropin_shim.so chrono/native/libchrono_physics_host.so
       - name: Verify Python package syntax, SDK & v2.0-v4.2 CPU tests
         run: |
           python -m compileall -q chrono benchmarks examples tests
