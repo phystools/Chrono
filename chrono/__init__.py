@@ -35,12 +35,16 @@ from .ml_ops import (
     ref_kron_fwht64,
     ref_linear_scan,
     ref_linear_scan_bwd,
+    ref_linear_scan_stateful,
+    ref_prefix_scan_u32,
+    ref_radix_bucket,
     ref_residual_layernorm,
     ref_residual_rmsnorm,
     ref_scale_orient_1pass,
     ref_unpack_bitplane_bf16,
     ref_unpack_bitplane_fwht64_bf16,
     ref_unperm_bitpack,
+    ref_wave32_gemv,
 )
 from .pipeline import (
     AsyncLayerPipeline,
@@ -48,8 +52,11 @@ from .pipeline import (
     MemmapFP16Bank,
     PinnedRingPrefetcher,
     WddmSafetyReport,
+    WddmVramBudgetReport,
     check_wddm_directml_safety,
+    check_wddm_vram_budget,
     ensure_contiguous,
+    safe_cuda_available,
 )
 from .verify import ParityReport, run_ml_selftest, verify_against_torch
 from .vm import (
@@ -194,7 +201,7 @@ from .torch_bridge import (
     renderer_to_torch_views,
 )
 
-__version__ = "4.2.2"
+__version__ = "4.2.3"
 
 _LAZY_TORCH_MODELS = {
     "ACTPolicyNet",
@@ -233,11 +240,13 @@ __all__ = [
     "PinnedRingPrefetcher",
     "Rdna2Assembler",
     "WddmSafetyReport",
+    "WddmVramBudgetReport",
     "VmOpCode",
     "VmProgram",
     "VmRefArena",
     "VmSlice",
     "check_wddm_directml_safety",
+    "check_wddm_vram_budget",
     "cvm_native_available",
     "emit_ptx_module",
     "emit_rdna2_ml_suite_hsaco",
@@ -252,11 +261,16 @@ __all__ = [
     "probe_vulkan_compute",
     "ref_linear_scan",
     "ref_linear_scan_bwd",
+    "ref_linear_scan_stateful",
+    "ref_prefix_scan_u32",
+    "ref_radix_bucket",
     "ref_unpack_bitplane_fwht64_bf16",
+    "ref_wave32_gemv",
     "resolve_cuda_ptx_fallback_arch",
     "run_ml_selftest",
     "run_vm_program_ref",
     "run_vulkan_compute_selftest",
+    "safe_cuda_available",
     "safe_softplus",
     "save_gemm_autotune_cache",
     "verify_against_torch",
