@@ -23,7 +23,7 @@ jobs:
           python -m compileall -q chrono benchmarks examples tests
           python tests/test_chrono_sdk.py --cpu-only
           python tests/test_chrono_v2_features.py
-          pytest tests/test_v42_ml_ops.py tests/test_chrono_vm.py tests/test_chrono_isa.py tests/test_dropin_and_queues.py tests/test_chrono_v41_models_and_opt.py -q
+          python -m pytest tests/test_v42_ml_ops.py tests/test_chrono_vm.py tests/test_chrono_isa.py tests/test_dropin_and_queues.py tests/test_chrono_v41_models_and_opt.py -q
 
   lean4-formal-proofs:
     runs-on: ubuntu-latest
