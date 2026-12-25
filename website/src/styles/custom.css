@@ -1,4 +1,4 @@
-/* Unified Soft Minimalist Astro Starlight Design System (Chrono)
+/* Unified Soft Minimalist Astro Starlight Design System (ChronoLogic)
  * - Google Roboto + Roboto Mono typography matching all seaborn charts
  * - Soft, desaturated, eye-friendly contrast in both light (#FFFFFF) & dark (#181A20)
  * - Borderless tonal cards/tiles, LinkedIn-matched SVG lockups & canvas-matched figures
@@ -56,7 +56,7 @@
   background: var(--sl-color-bg) !important;
 }
 
-/* Navbar LinkedIn-matched [Robot] phystools | [ASCII Hourglass] Chrono SVG lockup */
+/* Navbar LinkedIn-matched [Robot] phystools | [ASCII Hourglass] ChronoLogic SVG lockup */
 .site-title img {
   height: 2.05rem;
   width: auto;

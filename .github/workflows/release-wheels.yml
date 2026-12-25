@@ -16,12 +16,12 @@ jobs:
           python-version: "3.11"
       - name: Install build & verification tools
         run: python -m pip install --upgrade pip build twine
-      - name: Build sdist & wheel (includes native sources for chrono-build)
+      - name: Build sdist & wheel (includes native sources for chronologic-build)
         run: python -m build
       - name: Verify distributions with twine
         run: twine check dist/*
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: chrono-python-dists
+          name: chronologic-python-dists
           path: dist/*

@@ -2,7 +2,7 @@
 
 `SPDX-License-Identifier: LicenseRef-MITNC-1.0`
 
-Chrono is open-sourced by **phystools** under the **MIT + NO CLAUDE License (`MITNC-1.0`)**.
+ChronoLogic is open-sourced by **phystools** under the **MIT + NO CLAUDE License (`MITNC-1.0`)**.
 
 ```text
 MIT + NO CLAUDE License (MITNC-1.0)

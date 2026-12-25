@@ -1,6 +1,6 @@
-# Chrono V3 — Lean-Verified Matrix-Free GPU Soft Bodies & Cloth
+# ChronoLogic V3 — Lean-Verified Matrix-Free GPU Soft Bodies & Cloth
 
-Chrono V3 (upgraded in `v4.3.0`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies** (`32× R → 1.57×` SMEM soft-contact cull), **ISA-aerodynamic dihedral cloth** (`1.14×` deterministic aero gather), **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **237 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
+ChronoLogic V3 (upgraded in `v4.3.0`) extends ChronoLogic's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies** (`32× R → 1.57×` SMEM soft-contact cull), **ISA-aerodynamic dihedral cloth** (`1.14×` deterministic aero gather), **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **237 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
 
 ---
 
@@ -13,7 +13,7 @@ Chrono V3 (upgraded in `v4.3.0`) extends Chrono's single-source multi-vendor GPU
 
 2. **ISA-Aerodynamic Isometric Dihedral Cloth (`ChronoClothGPU`, `ClothReferenceSolver`)**
    - Graph-colored XPBD stretch constraints with Rayleigh damping + exact Müller (2007) isometric dihedral bending (`55–63` regs on CUDA, `61` VGPRs on RDNA2, `0B` spill).
-   - Coupled directly to Chrono's **ISA ground-level / altitude atmosphere (`compute_isa_air_density`)** for physically dissipative aerodynamic normal drag & tangential lift (`0 m` sea-level air billows stronger than `5,000 m` high-altitude air).
+   - Coupled directly to ChronoLogic's **ISA ground-level / altitude atmosphere (`compute_isa_air_density`)** for physically dissipative aerodynamic normal drag & tangential lift (`0 m` sea-level air billows stronger than `5,000 m` high-altitude air).
    - Exact $O(V)$ 27-neighbor spatial-hash GPU cloth self-collision (`chrono_cloth_shash_build_f32` `13` VGPR + `chrono_cloth_shash_contact_f32` `54` VGPR, `0 B` spill/LDS) with 1-ring CSR exclusion — mathematically equivalent to all-pairs self-collision while scaling linearly with vertex count $V$.
 
 3. **Exact Newton-Third-Law Two-Way Rigid-Deformable Coupling (`RigidPrimitive`)**
@@ -30,7 +30,7 @@ Chrono V3 (upgraded in `v4.3.0`) extends Chrono's single-source multi-vendor GPU
 
 ```python
 import numpy as np
-from chrono import (
+from chronologic import (
     AtmosphereConfig, ChronoClothGPU, ChronoSoftBodyGPU,
     ClothMaterial, RigidPrimitive, SoftBodyMaterial,
     make_cloth_grid, make_tet_box,
@@ -88,9 +88,9 @@ cl.close()
 
 Interleaved per-iteration XPBD contact projection eliminates sharp-corner surface pinching across all tested mesh resolutions (`0/8,640` residual inverted tets, `99.4%` volume retained, `2.24×` lower cloth edge strain, and zero NaNs/explosions up to `25 m/s` impacts and `11,250` tets):
 
-![Chrono V3 4x5 3D Shaded Soft-Body & Cloth Stress Filmstrip](figures/v3_soft_body_stress_filmstrip.png)
+![ChronoLogic V3 4x5 3D Shaded Soft-Body & Cloth Stress Filmstrip](figures/v3_soft_body_stress_filmstrip.png)
 
-![Chrono V3 Complexity & Contact-Count Stress Telemetry Dashboard](figures/v3_complexity_and_contact_scaling.png)
+![ChronoLogic V3 Complexity & Contact-Count Stress Telemetry Dashboard](figures/v3_complexity_and_contact_scaling.png)
 
 | Stress Test (`B=1`, Live RX 6800S GPU) | Mesh / Contacts | Transient → Final Inverted Tets | Volume Retained / Strain | Peak Speed |
 |---|---|---:|---|---:|
@@ -105,7 +105,7 @@ Interleaved per-iteration XPBD contact projection eliminates sharp-corner surfac
 
 ## Verified Benchmarks (`1× NVIDIA Tesla T4`, 70W, CUDA Graph ON)
 
-### 1. Chrono V3 Batched Soft-Body & Cloth Throughput (`benchmarks/v3_soft_cloth_bench.py`, `substeps=4, iters=4`)
+### 1. ChronoLogic V3 Batched Soft-Body & Cloth Throughput (`benchmarks/v3_soft_cloth_bench.py`, `substeps=4, iters=4`)
 
 | Workload | Batch `B` | Mesh Size | Time / Step | `env-steps/s` | `vertex-steps/s` | `element-steps/s` | Finite |
 |---|---:|---|---:|---:|---:|---:|:---:|
@@ -114,7 +114,7 @@ Interleaved per-iteration XPBD contact projection eliminates sharp-corner surfac
 | **ISA-Wind Cloth** (sphere drape + wind) | **`512`** | `121` verts, `200` tris, `320` edges | `3.95 ms` | **`129K / s`** | **`15.67M / s`** | **`25.90M tris/s`** | Yes |
 | **ISA-Wind Cloth** (sphere drape + wind) | `4,096` | `121` verts, `200` tris, `320` edges | `45.68 ms` | **`90K / s`** | **`10.85M / s`** | **`17.93M tris/s`** | Yes |
 
-### 2. Chrono V2.1 Many-Contact Tier & Overflow Stress Test (`benchmarks/many_contact_stress.py`, Fixed `NB=13` Quadruped, `B=32,768`, `decimation=5`)
+### 2. ChronoLogic V2.1 Many-Contact Tier & Overflow Stress Test (`benchmarks/many_contact_stress.py`, Fixed `NB=13` Quadruped, `B=32,768`, `decimation=5`)
 
 Verifies the O(1) lazy-rescan `HsConAcc` overflow fast-reject, warp-level warm-start matching, zero-race `sm.cb` pre-scatter, and zero-atomic grid-stride `reg21`/`reg32` Delassus SPG fixes:
 
@@ -141,8 +141,8 @@ In **`v4.2.2–v4.2.3`**, every remaining nonlinear bottleneck in deformable mes
 
 ---
 
-## Shipped in V4.1 & V4.2.4: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoEngine v0.1.4`
+## Shipped in V4.1 & V4.2.4: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoLogic Engine v0.1.4`
 
-Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.1 & V4.2.4 stack:
+Deformable soft bodies and cloth integrate directly with ChronoLogic's shipped V4.1 & V4.2.4 stack:
 - **Zero-Copy PBR Mesh Rendering ([V4 & V4.1 Guide](V4_RENDER2SIM2REAL_AND_VLA.md)):** Non-blocking GPU-event D2D vertex sync feeds live V3 soft-body & cloth meshes straight into `ChronoRendererGPU` (`1,350,315 FPS` `+512`-tri deformable mesh on RTX PRO 6000 Blackwell, `0 B` SMEM mesh pass) and live `Qwen2.5-VL-7B` deformable physics QA.
-- **Zero-Copy 6-Family Non-PPO Zoo & `ChronoEngine v0.2.0`:** Train ACT, 1-Step Consistency Flow, VLAs, World Models + GPU-MPPI, FastTD3/SAC, and Decision Transformers directly over GPU state, or use `ChronoEngine`'s standalone `40/40` zero-spill ML/`ChronoBLAS`/VM/CUDA-SASS/PTX→RDNA2 compute core.
+- **Zero-Copy 6-Family Non-PPO Zoo & `ChronoLogic Engine v0.2.0`:** Train ACT, 1-Step Consistency Flow, VLAs, World Models + GPU-MPPI, FastTD3/SAC, and Decision Transformers directly over GPU state, or use `ChronoLogic Engine`'s standalone `40/40` zero-spill ML/`ChronoBLAS`/VM/CUDA-SASS/PTX→RDNA2 compute core.

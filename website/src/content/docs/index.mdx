@@ -1,5 +1,5 @@
 ---
-title: Chrono
+title: ChronoLogic
 description: Hardware-Roofline Multi-Vendor GPU Rigid, Soft-Body, Cloth & Render2Sim2Real Physics Simulator, Bare-Metal Compute Core & Model-Agnostic Embodied-AI SDK
 ---
 
@@ -8,20 +8,20 @@ description: Hardware-Roofline Multi-Vendor GPU Rigid, Soft-Body, Cloth & Render
 import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
 <div class="chrono-hero-banner">
-  <img class="chrono-banner-logo chrono-fig-light" src="/Chrono/assets/chrono-lockup-light.svg" alt="phystools | Chrono" />
-  <img class="chrono-banner-logo chrono-fig-dark" src="/Chrono/assets/chrono-lockup-dark.svg" alt="phystools | Chrono" />
+  <img class="chrono-banner-logo chrono-fig-light" src="/ChronoLogic/assets/chronologic-lockup-light.svg" alt="phystools | ChronoLogic" />
+  <img class="chrono-banner-logo chrono-fig-dark" src="/ChronoLogic/assets/chronologic-lockup-dark.svg" alt="phystools | ChronoLogic" />
   <p>
-    <strong>Hardware-roofline multi-vendor GPU rigid, soft-body, cloth &amp; Render2Sim2Real physics simulator + <code>ChronoBLAS</code> + bare-metal compute core (<code>v4.3.0</code> · powered by <code>ChronoEngine v0.2.0</code>).</strong><br />
+    <strong>Hardware-roofline multi-vendor GPU rigid, soft-body, cloth &amp; Render2Sim2Real physics simulator + <code>ChronoBLAS</code> + bare-metal compute core (<code>v4.3.0</code> · powered by <code>ChronoLogic Engine v0.2.0</code>).</strong><br />
     Drop-in MuJoCo 4.1 MJCF (<strong>multi-free-body scenes</strong>, full <code>&lt;pair&gt;</code>/<code>&lt;exclude&gt;</code>/<code>contype</code>/<code>conaffinity</code>/<code>friction</code>/<code>solref</code>/<code>solimp</code>, explicit <code>on_mesh</code>), PhysX USD &amp; Newton compatibility across <strong>NVIDIA CUDA</strong>, <strong>AMD ROCm</strong>, <strong>Apple Silicon Metal 3/4</strong>, and <strong>256&nbsp;MiB CPU iGPUs</strong> — with <strong>136/136 zero-spill kernels (441/441 HSACOs)</strong>, <strong>237 zero-<code>sorry</code> Lean 4 proofs</strong>, <strong>410/410 pytest PASS</strong>, <strong>9-kernel <code>ChronoBLAS</code></strong>, <strong>7.46&times; stackless LBVH</strong>, <strong>111.9&times; GPU 3D bboxes</strong>, <strong>434.8&times; <code>radix_topk</code></strong>, and <strong>0.30&ndash;0.73&nbsp;ms RB-SOR depth diffusion</strong>.
   </p>
   <div class="chrono-cta-row">
-    <a class="chrono-btn chrono-btn--primary" href="/Chrono/guides/beginner/">Beginner Tutorial &rarr;</a>
-    <a class="chrono-btn" href="https://github.com/phystools/ChronoEngine">ChronoEngine v0.2.0 &#8599;</a>
-    <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_isaac_lab_benchmark_showcase.ipynb">1-Click Colab: Isaac Lab &#8599;</a>
-    <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_engine_baremetal_ml_showcase.ipynb">1-Click Colab: Bare-Metal ML &#8599;</a>
-    <a class="chrono-btn" href="/Chrono/guides/v4-render2sim2real/">V4.1 Render2Sim2Real &amp; Model Zoo</a>
-    <a class="chrono-btn" href="/Chrono/benchmarks/">Benchmarks</a>
-    <a class="chrono-btn" href="/Chrono/leaderboard/">Leaderboard</a>
+    <a class="chrono-btn chrono-btn--primary" href="/ChronoLogic/guides/beginner/">Beginner Tutorial &rarr;</a>
+    <a class="chrono-btn" href="https://github.com/phystools/ChronoLogicEngine">ChronoLogic Engine v0.2.0 &#8599;</a>
+    <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_isaac_lab_benchmark_showcase.ipynb">1-Click Colab: Isaac Lab &#8599;</a>
+    <a class="chrono-btn" href="https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_engine_baremetal_ml_showcase.ipynb">1-Click Colab: Bare-Metal ML &#8599;</a>
+    <a class="chrono-btn" href="/ChronoLogic/guides/v4-render2sim2real/">V4.1 Render2Sim2Real &amp; Model Zoo</a>
+    <a class="chrono-btn" href="/ChronoLogic/benchmarks/">Benchmarks</a>
+    <a class="chrono-btn" href="/ChronoLogic/leaderboard/">Leaderboard</a>
   </div>
 </div>
 
@@ -31,8 +31,8 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   <Card title="Multi-Free-Body Rigid, MuJoCo Contacts &amp; Linear Deformables" icon="rocket">
     Branch-slot compressed Featherstone ABA (`-34.4%` VRAM) with **multi-free-body scenes (`G1 + ball + crate`)**, dynamic-vs-dynamic collisions, full MuJoCo 4.1 `solref`/`solimp`/`friction`/`<pair>`/`<exclude>`/`contype`/`conaffinity` (**`0.0006–0.0447 mm` ball-bounce RMSE vs. MuJoCo 4.1.0**), explicit `on_mesh`, **`46.48M` env-steps/s (`232.41M` substeps/s)** on RTX PRO 6000 Blackwell &amp; **`14.29M` env-steps/s** on L4, plus V3/V4.2 SNH soft bodies (`21.82M` tet-steps/s) &amp; **exact $O(V)$ 27-neighbor spatial-hash GPU cloth self-collision** (`1.60 ms/step` at `64×64` `V=4,225`).
   </Card>
-  <Card title="ChronoEngine v0.2.0 &amp; ChronoBLAS (9 Zero-Spill GEMM Kernels)" icon="laptop">
-    Standalone compute core in **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)** (`40/40` kernels, `120/120` HSACOs = `0 B` spill, `317/317` pytest PASS): **`ChronoBLAS`** (Split-K skinny **`9.42×`**, ViT **`3.72×`**, `4096³` **`10.00 TF` FP16 / `5.27 TF` FP32** on RX 6800S, fused **`SwiGLU` `7.79 TF`**, zero-HBM **`MLP2` `0.272 ms`**, zero-`nvcc` PTX 8.x `nvidia_isa.py` &amp; `bench_vs_cublas.py`), **`fused_rgbd_patch_norm` (`2.88×` GPU / `37.4×` CPU)**, multi-CTA **`prefix_scan_u32` (`0.239 ms` @ `2M`)**, **`O(N)` `radix_topk` (`434.8×`)**, 8-warp **`attention_pool` (`5.90×`)**, RB-SOR **depth diffusion (`0.30–0.73 ms`)** + `depth_normals` (`0.09 ms`), **`ChronoVM` ops 9/10**, and **`O(L log L)` + `O(1)` bitmask `ptx_to_rdna2.py`**.
+  <Card title="ChronoLogic Engine v0.2.0 &amp; ChronoBLAS (9 Zero-Spill GEMM Kernels)" icon="laptop">
+    Standalone compute core in **[`phystools/ChronoLogicEngine`](https://github.com/phystools/ChronoLogicEngine)** (`40/40` kernels, `120/120` HSACOs = `0 B` spill, `317/317` pytest PASS): **`ChronoBLAS`** (Split-K skinny **`9.42×`**, ViT **`3.72×`**, `4096³` **`10.00 TF` FP16 / `5.27 TF` FP32** on RX 6800S, fused **`SwiGLU` `7.79 TF`**, zero-HBM **`MLP2` `0.272 ms`**, zero-`nvcc` PTX 8.x `nvidia_isa.py` &amp; `bench_vs_cublas.py`), **`fused_rgbd_patch_norm` (`2.88×` GPU / `37.4×` CPU)**, multi-CTA **`prefix_scan_u32` (`0.239 ms` @ `2M`)**, **`O(N)` `radix_topk` (`434.8×`)**, 8-warp **`attention_pool` (`5.90×`)**, RB-SOR **depth diffusion (`0.30–0.73 ms`)** + `depth_normals` (`0.09 ms`), **`ChronoVM` ops 9/10**, and **`O(L log L)` + `O(1)` bitmask `ptx_to_rdna2.py`**.
   </Card>
   <Card title="V4.3 Stackless LBVH PBR Render2Sim2Real" icon="sun">
     CUDA/HIP-Graphed SMEM-cached Cook-Torrance GGX + ACES Filmic RGB-D, segmentation &amp; **stackless heap-indexed Morton LBVH** mesh raycasting (**`7.46×`** @ `T=2048` on RX 6800S; **`1.23×`** fused 1-pass rigid+post; **`111.9×`** GPU 3D semantic bboxes; **`40.3×`** zero-copy `sync_geoms_to_ptr`), plus Blackwell **`2,322,559 FPS` (`9.51 GPix/s`)** rigid &amp; **`1,350,315 FPS`** `+512`-tri mesh.
@@ -44,47 +44,49 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
     **`136/136` kernel ABI lockstep (`441/441` HSACOs = `0 bytes` register spills across `gfx1032..1103`, 100% explicit `GPU_LAUNCH_BOUNDS`)** across **NVIDIA CUDA**, **AMD ROCm (`RDNA2/3/4`, `CDNA`, APUs)**, and **Apple Silicon Metal 3/4 (`M1–M5+`)**, backed by **237 zero-`sorry` Lean 4 theorems** in `proofs/lean4/` and **`410/410` pytest PASS**.
   </Card>
   <Card title="GPU Domain Randomization &amp; 1-Line Importers" icon="puzzle">
-    Built-in `ChronoDR` physics &amp; `VisualDRConfig` visual randomization, 1-line **PhysX USD / Deformable USD, Newton/Warp, MuJoCo-Warp, Brax, MJCF, URDF &amp; SDF** converters, **Chrono Studio** (GUI &amp; CLI), and real-world bench CSV motor Sys-ID.
+    Built-in `ChronoDR` physics &amp; `VisualDRConfig` visual randomization, 1-line **PhysX USD / Deformable USD, Newton/Warp, MuJoCo-Warp, Brax, MJCF, URDF &amp; SDF** converters, **ChronoLogic Studio** (GUI &amp; CLI), and real-world bench CSV motor Sys-ID.
   </Card>
 </CardGrid>
 
 ## V4.1 Photorealistic VLM Evaluation &amp; 6-Family Model Acceleration
 
-![Chrono V4.1 Photorealistic Mitsuba 3 + Live Qwen2.5-VL-7B-Instruct Evaluation Filmstrip](/Chrono/figures/v41_photorealistic_vlm_filmstrip.png)
+![ChronoLogic V4.1 Photorealistic Mitsuba 3 + Live Qwen2.5-VL-7B-Instruct Evaluation Filmstrip](/ChronoLogic/figures/v41_photorealistic_vlm_filmstrip.png)
 
-![Chrono V4.1 GPU Render2Sim2Real Speedup & 6-Family Non-PPO Model Acceleration](/Chrono/figures/v41_model_acceleration_bench.png)
+![ChronoLogic V4.1 GPU Render2Sim2Real Speedup & 6-Family Non-PPO Model Acceleration](/ChronoLogic/figures/v41_model_acceleration_bench.png)
 
 ## Verified Hardware Roofline &amp; Performance vs. `mujoco-warp 4.1.0`
 
-<img class="chrono-fig-light" src="/Chrono/figures/chart9_chrono_v2_roofline_progression.png" alt="Chrono Hardware-Roofline Optimization Sprint on NVIDIA L4" />
-<img class="chrono-fig-dark" src="/Chrono/figures/chart9_chrono_v2_roofline_progression_dark.png" alt="Chrono Hardware-Roofline Optimization Sprint on NVIDIA L4" />
+<img class="chrono-fig-light" src="/ChronoLogic/figures/chart9_chrono_v2_roofline_progression.png" alt="ChronoLogic Hardware-Roofline Optimization Sprint on NVIDIA L4" />
+<img class="chrono-fig-dark" src="/ChronoLogic/figures/chart9_chrono_v2_roofline_progression_dark.png" alt="ChronoLogic Hardware-Roofline Optimization Sprint on NVIDIA L4" />
 
-<img class="chrono-fig-light" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp.png" alt="Chrono vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
-<img class="chrono-fig-dark" src="/Chrono/figures/chart7_chrono_vs_mujoco_warp_dark.png" alt="Chrono vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
+<img class="chrono-fig-light" src="/ChronoLogic/figures/chart7_chrono_vs_mujoco_warp.png" alt="ChronoLogic vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
+<img class="chrono-fig-dark" src="/ChronoLogic/figures/chart7_chrono_vs_mujoco_warp_dark.png" alt="ChronoLogic vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0" />
 
-:::tip[Headline Verified Accuracy, Same-GPU/Same-Batch Speedups &amp; Peak Throughput (`v4.3.0` / `ChronoEngine v0.2.0`)]
+:::tip[Headline Verified Accuracy, Same-GPU/Same-Batch Speedups &amp; Peak Throughput (`v4.3.0` / `ChronoLogic Engine v0.2.0`)]
 - **MuJoCo 4.1.0 Physics Accuracy (`benchmarks/mujoco_accuracy_table.py`):** **`0.0006–0.0447 mm`** trajectory RMSE, **`0.000%–0.013%`** bounce height error, and **`0.000%–0.006%`** peak contact force error across damped/bouncy/direct `solref`/`solimp` ball drops; **`0.324 mm`** quadruped locomotion RMSE; **`3.20 mm`** dynamic-vs-dynamic balls; **`1.58 mrad`** fixed-base arm; full multi-free-body `Humanoid + Ball` kick collisions.
 - **Strict Same-GPU, Same-Batch vs. `mujoco-warp 4.1.0` (CUDA Graphs ON):** **`25.04×`** faster 78-body humanoid (`386.1K` vs `15.4K` @ `1× T4, B=4,096`), **`4.49×`** faster quadruped (`2.47M` vs `550.7K` @ `1× T4, B=8,192`), and **`9.84×`** faster 78-body humanoid (`808.0K` vs `82.1K` @ `1× H100, B=4,096`).
 - **Peak Wall-Clock Throughput:** **`46.48M` env-steps/s (`232.41M` substeps/s)** quadruped on `1× RTX PRO 6000 Blackwell` (`B=32,768`; **`43.46M`** `--accurate` = `93.5%` retention); **`14.29M`** on `1× L4`; **`2.91M`** E2E humanoid RL (`34.4 s` / `100M` steps) on `1× H100` (`B=65,536`) and **`10.94M`** (`9.1 s` / `100M` steps, `3.76×` 4-GPU weak scaling) on `4× H100` DDP (`B=262,144`).
 - **V4.1 PBR Render2Sim2Real &amp; 6/6 CUDA-Graphed Non-PPO Zoo:** Same-silicon A100 V4.0 &rarr; V4.1 deformable mesh **`+11.8%` to `+22.0%`**; standalone Blackwell **`2,322,559 FPS` (`9.51 GPix/s`)** rigid, **`1,350,315 FPS` (`5.53 GPix/s`)** `+512`-tri mesh, and **`607,250 FPS` (`9.95 GPix/s`)** at `128×128`; same-GPU/same-batch Non-PPO speedups: RGB-D **`321.9×`**, VLA **`97.8×–152.8×`** (`220K/s`), ACT **`88.5×–136.6×`** (`195K/s`), 1-Step Consistency Flow **`21.6×–45.6×`** (`1.55M/s`), WorldModel+MPPI **`4.08×–15.65×`**, Decision Transformer **`2.23×`** (`630K/s`), FastTD3/SAC **`3.40M/s`**.
-- **`ChronoEngine v0.2.0` &amp; `v4.3.0` Linearization / `ChronoBLAS` Wins (RX 6800S `gfx1032`):** **`ChronoBLAS`** (`9` kernels: Split-K skinny **`9.42×`**, ViT **`3.72×`**, `4096³` **`10.00 TF` FP16 / `5.27 TF` FP32**, fused **`SwiGLU` `7.79 TF`**, persistent **`MLP2` `0.272 ms`**; zero-`nvcc` PTX 8.x `nvidia_isa.py` + `bench_vs_cublas.py` ready for CUDA), **`7.46×` stackless LBVH**, **`1.23×` fused 1-pass rigid+post**, **`111.9×` GPU 3D bboxes**, **`32× R → 1.57×` SMEM soft-contact cull**, **`1.14×` deterministic cloth aero gather**, **`40.3×` zero-copy `sync_geoms_to_ptr`**, **`fused_rgbd_patch_norm` (`2.88×` GPU / `37.4×` CPU)**, **`0.239 ms` multi-CTA `prefix_scan_u32(2M)`**, **`434.8×` `radix_topk`**, **`5.90×` 8-warp `attention_pool`**, **`0.30–0.73 ms` GPU RB-SOR depth diffusion** + `0.09 ms` normals, **`18.3×–22.7×` `ActionChunkingWrapper`**, **`10.6×–14.3×` `O(1)` `DecisionTransformer`**, **`348×–420×` `ChronoReplayBuffer`**, **`85×–88×` streaming `LeRobotEpisodeWriter`**, and **`21.4×–24.8×` VLM 3D waypoint lift**.
+- **`ChronoLogic Engine v0.2.0` &amp; `v4.3.0` Linearization / `ChronoBLAS` Wins (RX 6800S `gfx1032`):** **`ChronoBLAS`** (`9` kernels: Split-K skinny **`9.42×`**, ViT **`3.72×`**, `4096³` **`10.00 TF` FP16 / `5.27 TF` FP32**, fused **`SwiGLU` `7.79 TF`**, persistent **`MLP2` `0.272 ms`**; zero-`nvcc` PTX 8.x `nvidia_isa.py` + `bench_vs_cublas.py` ready for CUDA), **`7.46×` stackless LBVH**, **`1.23×` fused 1-pass rigid+post**, **`111.9×` GPU 3D bboxes**, **`32× R → 1.57×` SMEM soft-contact cull**, **`1.14×` deterministic cloth aero gather**, **`40.3×` zero-copy `sync_geoms_to_ptr`**, **`fused_rgbd_patch_norm` (`2.88×` GPU / `37.4×` CPU)**, **`0.239 ms` multi-CTA `prefix_scan_u32(2M)`**, **`434.8×` `radix_topk`**, **`5.90×` 8-warp `attention_pool`**, **`0.30–0.73 ms` GPU RB-SOR depth diffusion** + `0.09 ms` normals, **`18.3×–22.7×` `ActionChunkingWrapper`**, **`10.6×–14.3×` `O(1)` `DecisionTransformer`**, **`348×–420×` `ChronoReplayBuffer`**, **`85×–88×` streaming `LeRobotEpisodeWriter`**, and **`21.4×–24.8×` VLM 3D waypoint lift**.
 :::
 
 ## Quickstart
 
 ```bash
-git clone https://github.com/phystools/Chrono.git
-cd Chrono
+pip install chronologic
+# Or clone from source:
+git clone https://github.com/phystools/ChronoLogic.git
+cd ChronoLogic
 pip install -e .
-chrono-build --backend auto   # Auto-detects CUDA / ROCm / Apple Metal
+chronologic-build --backend auto   # Auto-detects CUDA / ROCm / Apple Metal
 ```
 
 Or run directly in your browser with zero local setup via our **1-Click Google Colab Notebooks**:
-- **[Isaac Lab & Blackwell Roofline Showcase ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_isaac_lab_benchmark_showcase.ipynb)**
-- **[ChronoEngine Bare-Metal ML, VM & Pure-ISA Showcase ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_engine_baremetal_ml_showcase.ipynb)**
-- **[RL Locomotion Speedrun + MuJoCo 4.1 Video ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v2_quickstart.ipynb)**
-- **[V4.1 Non-PPO Fast Training & Render2Sim2Real ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb)**
-- **[V4.1 Soft Bodies, Cloth & Photorealistic VLM Eval ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb)**
+- **[Isaac Lab & Blackwell Roofline Showcase ↗](https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_isaac_lab_benchmark_showcase.ipynb)**
+- **[ChronoLogic Engine Bare-Metal ML, VM & Pure-ISA Showcase ↗](https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_engine_baremetal_ml_showcase.ipynb)**
+- **[RL Locomotion Speedrun + MuJoCo 4.1 Video ↗](https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_v2_quickstart.ipynb)**
+- **[V4.1 Non-PPO Fast Training & Render2Sim2Real ↗](https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb)**
+- **[V4.1 Soft Bodies, Cloth & Photorealistic VLM Eval ↗](https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb)**
 
 <Tabs>
   <TabItem label="Linux CUDA">
@@ -112,7 +114,7 @@ Or run directly in your browser with zero local setup via our **1-Click Google C
 ```python
 import mujoco
 import numpy as np
-from chrono import ChronoPhysics, extract_mujoco_model
+from chronologic import ChronoPhysics, extract_mujoco_model  # `from chrono import ...` also supported
 
 mj_model = mujoco.MjModel.from_xml_path("your_robot.xml")
 sim = ChronoPhysics(extract_mujoco_model(mj_model), B=4096, backend="auto")
@@ -138,7 +140,7 @@ flowchart LR
         EPI --> REN
         EPI --> PPO["ChronoPPO / DDP (FP8 / BF16)"]
         REN -->|"Zero-Copy torch_views()"| ZOO["6-Family Non-PPO Zoo & Qwen2.5-VL"]
-        ML["ChronoEngine v0.2.0: ChronoBLAS (9) · 30 ML Kernels · RB-SOR Depth · ChronoVM Ops 9/10 · PTX 8.x & O(L log L) RDNA2 ISA"] --> ZOO
+        ML["ChronoLogic Engine v0.2.0: ChronoBLAS (9) · 30 ML Kernels · RB-SOR Depth · ChronoVM Ops 9/10 · PTX 8.x & O(L log L) RDNA2 ISA"] --> ZOO
     end
     PPO & ZOO --> SIM2SIM["MuJoCo 4.1 / Real Robot"]
 ```

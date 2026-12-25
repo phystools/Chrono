@@ -3,17 +3,17 @@ title: V4 & V4.1 Render2Sim2Real, 6-Family Model Zoo & VLM Eval
 description: Headless batched GPU PBR Render2Sim2Real (7.46x stackless LBVH, 111.9x GPU 3D bboxes, 2.32M FPS Blackwell), RGB-D RB-SOR depth diffusion, zero-copy PyTorch CUDA bridge, 6-family Non-PPO Model Zoo, 237 Lean 4 proofs, and live Qwen2.5-VL-7B evaluations.
 ---
 
-**Chrono V4 & V4.1** (`v4.1.0-alpha.1`) expand Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a full **Render2Sim2Real** visual simulator and **zero-copy GPU-accelerated embodied-AI** platform for **ACT**, **1-Step/2-Step Shortcut Consistency Flow & DDIM Diffusion**, **Vision-Language-Action (VLA)** models, **Latent World Models + GPU-Batched MPPI**, **FastTD3/SAC**, **Flash-SDPA Decision Transformers**, **live open-weights VLMs (`Qwen2.5-VL-7B-Instruct`)**, and **LeRobot** dataset export.
+**ChronoLogic V4 & V4.1** (`v4.1.0-alpha.1`) expand ChronoLogic's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a full **Render2Sim2Real** visual simulator and **zero-copy GPU-accelerated embodied-AI** platform for **ACT**, **1-Step/2-Step Shortcut Consistency Flow & DDIM Diffusion**, **Vision-Language-Action (VLA)** models, **Latent World Models + GPU-Batched MPPI**, **FastTD3/SAC**, **Flash-SDPA Decision Transformers**, **live open-weights VLMs (`Qwen2.5-VL-7B-Instruct`)**, and **LeRobot** dataset export.
 
 :::tip[Run V4.1 in 1 Click on Google Colab]
-- **[V4.1 Non-PPO Fast Training & Render2Sim2Real ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb)** — Compile CUDA, benchmark headless ACES PBR & 1-Step Consistency Flow, and train a visuomotor policy from GPU RGB-D in seconds.
-- **[V4.1 Soft Bodies, Cloth & Photorealistic VLM Eval ↗](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb)** — Benchmark V3 GPU soft bodies & cloth, render with Mitsuba 3 + Poly Haven HDRI, and query live `Qwen2.5-VL`.
+- **[V4.1 Non-PPO Fast Training & Render2Sim2Real ↗](https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb)** — Compile CUDA, benchmark headless ACES PBR & 1-Step Consistency Flow, and train a visuomotor policy from GPU RGB-D in seconds.
+- **[V4.1 Soft Bodies, Cloth & Photorealistic VLM Eval ↗](https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb)** — Benchmark V3 GPU soft bodies & cloth, render with Mitsuba 3 + Poly Haven HDRI, and query live `Qwen2.5-VL`.
 :::
 
 ## 1. Key Capabilities (V4 → V4.1)
 
 1. **V4.1 Fast-Path Headless GPU PBR Render2Sim2Real (`ChronoRendererGPU`, `gpu_render.gpu`, `metal/gpu_render.metal`):**
-   - **4 zero-spill kernels** (`chrono_render_mesh_aabb_f32`, `chrono_render_rigid_f32`, `chrono_render_mesh_f32`, `chrono_render_post_f32`), bringing Chrono to **`87/87` 3-way CUDA/ROCm/Metal ABI parity** with **`0 bytes` register spills** across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` (`nvcc 13.0.88`) and `gfx1032`.
+   - **4 zero-spill kernels** (`chrono_render_mesh_aabb_f32`, `chrono_render_rigid_f32`, `chrono_render_mesh_f32`, `chrono_render_post_f32`), bringing ChronoLogic to **`87/87` 3-way CUDA/ROCm/Metal ABI parity** with **`0 bytes` register spills** across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` (`nvcc 13.0.88`) and `gfx1032`.
    - Cooperative **`chrono_render_mesh_aabb_f32`** (`1` block/env) eliminates `128×` redundant per-block AABB reduction and drops `chrono_render_mesh_f32` shared memory from **`3,072 B → 0 B`** (`35 → 27` VGPRs on `gfx1032`).
    - **`5,120 B` SMEM geom cache** (`n_geoms <= 64`, `0.0000/255` exact parity vs. global fallback), **2D `(16, 8)` pixel tiles**, **Cook-Torrance GGX PBR + 4 procedural materials** (`wood`, `marble`, `brushed_metal`, `fabric` alongside V4.0 `smooth`), **ACES Filmic (`enable_post=2`)** alongside Lean-verified Reinhard (`enable_post=1`), cached **CUDA/HIP Graph capture** with async 4-byte `d_frame_seed`, and non-blocking GPU-event V3 deformable mesh sync.
 2. **Zero-Copy GPU Bridge (`chrono/torch_bridge.py`) & 6-Family Non-PPO Model Zoo (`chrono/model_zoo.py`, `chrono/policies.py`):**
@@ -30,7 +30,7 @@ description: Headless batched GPU PBR Render2Sim2Real (7.46x stackless LBVH, 111
 ## 2. Quickstart: Zero-Copy PBR Render2Sim2Real & 1-Step Consistency Flow
 
 ```python
-from chrono import (
+from chronologic import (
     CameraSpec, ChronoRendererGPU, CompiledPolicyAccelerator,
     ConsistencyFlowPolicyAdapter, ShortcutConsistencyFlowNet,
     VisualDRConfig, gpu_preprocess_rgbd,
@@ -57,7 +57,7 @@ policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n
 
 ## 3. Verified Render2Sim2Real & 6-Family Model Acceleration Benchmarks
 
-![Chrono V4.1 GPU Render2Sim2Real Speedup & 6-Family Non-PPO Model Acceleration](/Chrono/figures/v41_model_acceleration_bench.png)
+![ChronoLogic V4.1 GPU Render2Sim2Real Speedup & 6-Family Non-PPO Model Acceleration](/ChronoLogic/figures/v41_model_acceleration_bench.png)
 
 - **Parity & Test Suite (`410/410` pytest PASS in `v4.3.0`):** **`136/136`** zero-spill kernels (`441/441` HSACOs = `0 B` spill across `gfx1032/1035/1103`); **`237`** zero-`sorry` Lean 4 theorems; `test_chrono_sdk.py --backend rocm` PASS; prior V3+V4+V4.1 suite (`39/39`) verified on RX 6800S, A100-SXM4-80GB, and RTX PRO 6000 Blackwell (`sm_120`).
 
@@ -86,19 +86,19 @@ policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n
 
 ## 4. Photorealistic Mitsuba 3 + Live `Qwen/Qwen2.5-VL-7B-Instruct` Evaluation (V4.1)
 
-![Chrono V4.1 Photorealistic Mitsuba 3 + Live Qwen2.5-VL-7B-Instruct Evaluation Filmstrip](/Chrono/figures/v41_photorealistic_vlm_filmstrip.png)
+![ChronoLogic V4.1 Photorealistic Mitsuba 3 + Live Qwen2.5-VL-7B-Instruct Evaluation Filmstrip](/ChronoLogic/figures/v41_photorealistic_vlm_filmstrip.png)
 
-Path-traced live on NVIDIA Colab GPUs with **Mitsuba 3 (`cuda_ad_rgb`, `64 spp`, ACES Filmic)** using real **Poly Haven CC0** studio HDRI & oak/linen PBR assets paired 1:1 with Chrono V4.1's real-time GPU PBR twin and live V3 XPBD soft bodies & cloth, evaluated directly by live **`Qwen/Qwen2.5-VL-7B-Instruct`** (`bfloat16`, zero simulated responses):
+Path-traced live on NVIDIA Colab GPUs with **Mitsuba 3 (`cuda_ad_rgb`, `64 spp`, ACES Filmic)** using real **Poly Haven CC0** studio HDRI & oak/linen PBR assets paired 1:1 with ChronoLogic V4.1's real-time GPU PBR twin and live V3 XPBD soft bodies & cloth, evaluated directly by live **`Qwen/Qwen2.5-VL-7B-Instruct`** (`bfloat16`, zero simulated responses):
 
 - **Eval 1 — Photorealistic 2D Grounding & Materials:** **`5/5 (100.0%)` exact material recognition** across both studio domains; **`mIoU = 0.8430`** under high-contrast studio cyclorama (**Silicone Cube `0.9388`**, **Slate Coaster `0.9134`**, **Ceramic Mug `0.8628`**, **Red Apple `0.8624`**, **Gripper `0.6378`**) and **`mIoU = 0.5533`** under bright open Poly Haven studio HDRI (`spp=64`).
 - **Eval 2 — Rigid & Deformable Physics State QA:** **`7/8 (87.5%)`** exact accuracy across rest spatial order, hover state, **live V3 soft-body compression** (`min_J = 0.378`, `height_ratio = 0.81`, `0` inverted tets -> VLM `"compressed"`), goal completion, clearance, and **live V3 draped linen cloth** (`512` tris, `z_span = 16.7 cm`, `53` contacts -> VLM `"draped"`).
-- **Eval 3 — Closed-Loop RGB-D VLM Planning (`2/2` Physics Success via Live `depth_f32`):** Zero privileged object coordinates — `Qwen2.5-VL-7B` lifts 2D predictions into 3D via Chrono V4.1 live metric depth:
+- **Eval 3 — Closed-Loop RGB-D VLM Planning (`2/2` Physics Success via Live `depth_f32`):** Zero privileged object coordinates — `Qwen2.5-VL-7B` lifts 2D predictions into 3D via ChronoLogic V4.1 live metric depth:
   - **Episode 1 (Push Mug → Slate Coaster):** `0.380 m → 0.094 m` onto coaster with `0.290 m` silicone-cube clearance (`5` VLM calls) — **`physics_success = True`, `vlm_confirmed_done = True`**.
   - **Episode 2 (Compress Silicone Cube):** Live V3 XPBD compression `min_J = 0.889 → 0.235` with **`0` inverted tets** (`6` VLM calls) — **`physics_success = True`**.
 
 ## 5. Live A100 Non-PPO Training Progression (V4.0 Held-Out VisualDR)
 
-![Chrono V4 Live A100 Render2Sim2Real Non-PPO Diffusion & Language-Conditioned VLA Filmstrip](/Chrono/figures/v4_non_ppo_training_filmstrip.png)
+![ChronoLogic V4 Live A100 Render2Sim2Real Non-PPO Diffusion & Language-Conditioned VLA Filmstrip](/ChronoLogic/figures/v4_non_ppo_training_filmstrip.png)
 
 | Model | Training Budget | Loss Drop | Epoch 0 → Mid → Converged Held-Out SR | Median Final Distance |
 |---|---|---:|---:|---:|
@@ -108,5 +108,5 @@ Path-traced live on NVIDIA Colab GPUs with **Mitsuba 3 (`cuda_ad_rgb`, `64 spp`,
 - **Model B Per-Prompt Converged Held-Out SR (`n=63`):** **`100.0%`** (`21/21`) on `"reach magenta gel cube"` (live V3 SNH deformable mesh), `57.1%` on `"reach gold box"`, `47.6%` on `"reach cyan sphere"`.
 
 :::note[Next Step: V4.1 Shipped P0 Optimizations & 9-Silicon Roadmap]
-See the [Architecture Audit & 9-Silicon Optimization Roadmap](/Chrono/guides/architecture-audit/) for all `87/87` zero-spill kernel measurements, the shipped V4.1 P0 optimization wave, and P1/P2 plans across all 9 silicon families.
+See the [Architecture Audit & 9-Silicon Optimization Roadmap](/ChronoLogic/guides/architecture-audit/) for all `87/87` zero-spill kernel measurements, the shipped V4.1 P0 optimization wave, and P1/P2 plans across all 9 silicon families.
 :::

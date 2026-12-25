@@ -3,7 +3,7 @@ title: "Community GPU Leaderboard"
 description: "Verified multi-vendor GPU physics throughput leaderboard across NVIDIA CUDA, AMD ROCm, Apple Silicon Metal, and CPU iGPUs — plus 3-command PR submission."
 ---
 
-Run Chrono's reproducible physics benchmark on **your own GPU** (NVIDIA CUDA, AMD ROCm, Apple Silicon Metal, or laptop CPU iGPU) and open a 1-line Pull Request to add your hardware!
+Run ChronoLogic's reproducible physics benchmark on **your own GPU** (NVIDIA CUDA, AMD ROCm, Apple Silicon Metal, or laptop CPU iGPU) and open a 1-line Pull Request to add your hardware!
 
 ---
 
@@ -61,12 +61,12 @@ python benchmarks/many_contact_stress.py --backend auto
 ## 4. Submit Your GPU in 3 Commands
 
 ```bash
-# 1. Build Chrono for your GPU (auto-detects CUDA / ROCm / Apple Metal)
-chrono-build --backend auto
+# 1. Build ChronoLogic for your GPU (auto-detects CUDA / ROCm / Apple Metal)
+chronologic-build --backend auto
 
 # 2. Run both --light and --accurate with GPU graphs enabled
-CHRONO_USE_GRAPH=1 chrono-bench --light --batch-sizes 1024,4096,8192,16384 --out my_gpu_light.json
-CHRONO_USE_GRAPH=1 chrono-bench --accurate --batch-sizes 1024,4096,8192,16384 --out my_gpu_accurate.json
+CHRONO_USE_GRAPH=1 chronologic-bench --light --batch-sizes 1024,4096,8192,16384 --out my_gpu_light.json
+CHRONO_USE_GRAPH=1 chronologic-bench --accurate --batch-sizes 1024,4096,8192,16384 --out my_gpu_accurate.json
 ```
 
-Open a Pull Request updating `docs/LEADERBOARD.md` and `website/src/content/docs/leaderboard.md` with your printed `env-steps/s`, `substeps/s`, GPU name, OS, and Chrono commit hash — or paste the JSON output into a [GitHub Issue](https://github.com/phystools/Chrono/issues/new)!
+Open a Pull Request updating `docs/LEADERBOARD.md` and `website/src/content/docs/leaderboard.md` with your printed `env-steps/s`, `substeps/s`, GPU name, OS, and ChronoLogic commit hash — or paste the JSON output into a [GitHub Issue](https://github.com/phystools/ChronoLogic/issues/new)!

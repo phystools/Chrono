@@ -5,27 +5,27 @@ import rehypeKatex from 'rehype-katex';
 
 export default defineConfig({
   site: 'https://phystools.github.io',
-  base: '/Chrono',
+  base: '/ChronoLogic',
   markdown: {
     remarkPlugins: [remarkMath],
     rehypePlugins: [rehypeKatex],
   },
   integrations: [
     starlight({
-      title: 'Chrono',
-      description: 'Hardware-Roofline Multi-Vendor GPU Physics Simulator, Bare-Metal Compute Core & ChronoBLAS (ChronoEngine v0.2.0) & Embodied-AI SDK (v4.3.0)',
+      title: 'ChronoLogic',
+      description: 'Hardware-Roofline Multi-Vendor GPU Physics Simulator, Bare-Metal Compute Core & ChronoBLAS (ChronoLogic Engine v0.2.0) & Embodied-AI SDK (v4.3.0)',
       logo: {
-        light: './src/assets/chrono-lockup-light.svg',
-        dark: './src/assets/chrono-lockup-dark.svg',
+        light: './src/assets/chronologic-lockup-light.svg',
+        dark: './src/assets/chronologic-lockup-dark.svg',
         replacesTitle: true,
-        alt: 'phystools | Chrono',
+        alt: 'phystools | ChronoLogic',
       },
       favicon: '/favicon.svg',
       social: [
-        { icon: 'github', label: 'GitHub', href: 'https://github.com/phystools/Chrono' },
+        { icon: 'github', label: 'GitHub', href: 'https://github.com/phystools/ChronoLogic' },
       ],
       editLink: {
-        baseUrl: 'https://github.com/phystools/Chrono/edit/main/website/',
+        baseUrl: 'https://github.com/phystools/ChronoLogic/edit/main/website/',
       },
       customCss: ['./src/styles/custom.css'],
       head: [
@@ -45,15 +45,15 @@ export default defineConfig({
             href: 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css',
           },
         },
-        { tag: 'meta', attrs: { property: 'og:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
+        { tag: 'meta', attrs: { property: 'og:image', content: 'https://phystools.github.io/ChronoLogic/og-image.png' } },
         { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
-        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Chrono v4.3.0 & ChronoEngine v0.2.0 — 136/136 zero-spill kernels, 237 Lean 4 proofs, ChronoBLAS, 7.46x LBVH PBR Render2Sim2Real & 46.48M quadruped steps/s on Blackwell' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'ChronoLogic v4.3.0 & ChronoLogic Engine v0.2.0 — 136/136 zero-spill kernels, 237 Lean 4 proofs, ChronoBLAS, 7.46x LBVH PBR Render2Sim2Real & 46.48M quadruped steps/s on Blackwell' } },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
-        { tag: 'meta', attrs: { name: 'twitter:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: 'https://phystools.github.io/ChronoLogic/og-image.png' } },
         {
           tag: 'script',
-          attrs: { type: 'module', src: '/Chrono/enhance.js' },
+          attrs: { type: 'module', src: '/ChronoLogic/enhance.js' },
         },
       ],
       sidebar: [
@@ -74,7 +74,7 @@ export default defineConfig({
             { label: 'V3 Soft Bodies & Cloth', link: '/guides/v3-soft-body-and-cloth/' },
             { label: 'V4 Render2Sim2Real & VLA', link: '/guides/v4-render2sim2real/' },
             { label: 'Architecture Audit & 9-Silicon Roadmap', link: '/guides/architecture-audit/' },
-            { label: 'Chrono Studio (GUI & CLI)', link: '/guides/studio/' },
+            { label: 'ChronoLogic Studio (GUI & CLI)', link: '/guides/studio/' },
           ],
         },
         {
@@ -87,7 +87,7 @@ export default defineConfig({
             { label: 'License (MITNC-1.0)', link: '/license/' },
           ],
         },
-        { label: 'ChronoEngine v0.2.0 ↗', link: 'https://github.com/phystools/ChronoEngine' },
+        { label: 'ChronoLogic Engine v0.2.0 ↗', link: 'https://github.com/phystools/ChronoLogicEngine' },
         { label: 'phystools Portal ↗', link: 'https://phystools.github.io/' },
       ],
     }),

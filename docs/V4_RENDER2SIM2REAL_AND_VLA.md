@@ -1,16 +1,16 @@
-# Chrono V4 & V4.1: Headless GPU Render2Sim2Real, 6-Family Non-PPO Model Zoo & Photorealistic VLM Evaluation
+# ChronoLogic V4 & V4.1: Headless GPU Render2Sim2Real, 6-Family Non-PPO Model Zoo & Photorealistic VLM Evaluation
 
-**Chrono V4 & V4.3** (upgraded in `v4.3.0`) extend Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a complete **Render2Sim2Real** visual simulation (**`7.46×` stackless LBVH mesh raycast**, **`1.23×` fused 1-pass rigid+post**, **`111.9×` GPU 3D semantic bboxes**, **`40.3×` zero-copy `sync_geoms_to_ptr`**, **`0.30–0.73 ms` GPU RB-SOR anisotropic depth diffusion + `0.09 ms` outward pinhole normals**) and **zero-copy GPU-accelerated embodied-AI** platform (`18.3×–22.7×` `ActionChunkingWrapper`, `10.6×–14.3×` `O(1)` `DecisionTransformer`, `348×–420×` `ChronoReplayBuffer`, `85×–88×` streaming `LeRobotEpisodeWriter`, `21.4×–24.8×` VLM 3D waypoint lift) — backed by **`237` machine-checked Lean 4 theorems (`0 sorry`, `0 admit`)** and **`136/136` zero-spill GPU kernels** (`441/441` HSACOs = `0 B` spill across `gfx1032/1035/1103`).
+**ChronoLogic V4 & V4.3** (upgraded in `v4.3.0`) extend ChronoLogic's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a complete **Render2Sim2Real** visual simulation (**`7.46×` stackless LBVH mesh raycast**, **`1.23×` fused 1-pass rigid+post**, **`111.9×` GPU 3D semantic bboxes**, **`40.3×` zero-copy `sync_geoms_to_ptr`**, **`0.30–0.73 ms` GPU RB-SOR anisotropic depth diffusion + `0.09 ms` outward pinhole normals**) and **zero-copy GPU-accelerated embodied-AI** platform (`18.3×–22.7×` `ActionChunkingWrapper`, `10.6×–14.3×` `O(1)` `DecisionTransformer`, `348×–420×` `ChronoReplayBuffer`, `85×–88×` streaming `LeRobotEpisodeWriter`, `21.4×–24.8×` VLM 3D waypoint lift) — backed by **`237` machine-checked Lean 4 theorems (`0 sorry`, `0 admit`)** and **`136/136` zero-spill GPU kernels** (`441/441` HSACOs = `0 B` spill across `gfx1032/1035/1103`).
 
 > **Try V4.1 in 1 Click on Google Colab:**
-> - [![Open In Colab: Non-PPO Fast Training](https://img.shields.io/badge/Colab-V4.1%20Non--PPO%20Fast%20Training-f9ab00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb) — Build CUDA, benchmark Render2Sim2Real & 1-Step Consistency Flow, and train a visuomotor policy in seconds.
-> - [![Open In Colab: Soft Bodies & Photorealistic VLM Eval](https://img.shields.io/badge/Colab-V4.1%20Soft%20Body%20%26%20VLM%20Eval-f9ab00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb) — V3 GPU soft bodies & cloth, Mitsuba 3 Poly Haven HDRI rendering, and live `Qwen2.5-VL` evaluation.
+> - [![Open In Colab: Non-PPO Fast Training](https://img.shields.io/badge/Colab-V4.1%20Non--PPO%20Fast%20Training-f9ab00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb) — Build CUDA, benchmark Render2Sim2Real & 1-Step Consistency Flow, and train a visuomotor policy in seconds.
+> - [![Open In Colab: Soft Bodies & Photorealistic VLM Eval](https://img.shields.io/badge/Colab-V4.1%20Soft%20Body%20%26%20VLM%20Eval-f9ab00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/phystools/ChronoLogic/blob/main/examples/chrono_v4_softbody_and_vlm_eval.ipynb) — V3 GPU soft bodies & cloth, Mitsuba 3 Poly Haven HDRI rendering, and live `Qwen2.5-VL` evaluation.
 
 ---
 
 ## 1. Architecture Overview (Zero-Copy GPU Physics → Render2Sim2Real → 6-Family Non-PPO Zoo)
 
-Chrono V4.1 couples batched rigid-body (`V1/V2.1`) and matrix-free deformable (`V3`) physics directly to an SMEM-cached, CUDA/HIP-Graphed Cook-Torrance PBR raycaster and a **zero-copy PyTorch GPU bridge** (`chrono/torch_bridge.py` + `chrono/model_zoo.py`):
+ChronoLogic V4.1 couples batched rigid-body (`V1/V2.1`) and matrix-free deformable (`V3`) physics directly to an SMEM-cached, CUDA/HIP-Graphed Cook-Torrance PBR raycaster and a **zero-copy PyTorch GPU bridge** (`chrono/torch_bridge.py` + `chrono/model_zoo.py`):
 
 ```mermaid
 flowchart LR
@@ -31,7 +31,7 @@ flowchart LR
 
 ### 2.1 Four Zero-Spill Single-Source GPU Kernels (`gpu_render.gpu` & `metal/gpu_render.metal`)
 
-Chrono V4.1 upgrades the V4 raycaster to **4 zero-spill single-source rendering kernels** (bringing total cross-backend kernel lockstep to **`87/87`** across CUDA, ROCm, and Apple Metal, with **`0 bytes` register spills** across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` via `nvcc 13.0.88` and `gfx1032`):
+ChronoLogic V4.1 upgrades the V4 raycaster to **4 zero-spill single-source rendering kernels** (bringing total cross-backend kernel lockstep to **`87/87`** across CUDA, ROCm, and Apple Metal, with **`0 bytes` register spills** across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` via `nvcc 13.0.88` and `gfx1032`):
 
 1. **`chrono_render_mesh_aabb_f32` *(NEW in V4.1, ABI `"PPUU"`)*:**
    - Launches `1` cooperative threadblock per environment to reduce `[B, V, 3] → [B, 6]` `d_mesh_aabb` once per frame (`19` VGPRs / `3,072 B` LDS on `gfx1032`; `32–40` regs / `0 B` spill on `sm_75..sm_120`).
@@ -56,13 +56,13 @@ Chrono V4.1 upgrades the V4 raycaster to **4 zero-spill single-source rendering 
 
 ## 3. Zero-Copy GPU Bridge (`chrono/torch_bridge.py`) & 6-Family Non-PPO Model Zoo (`chrono/model_zoo.py`)
 
-Chrono V4.1 preserves **zero hard `torch` import at module top** (`import chrono` never imports PyTorch unless lazy GPU bridge/model classes are instantiated) while delivering end-to-end zero-copy acceleration for **6 major non-PPO model families**:
+ChronoLogic V4.1 preserves **zero hard `torch` import at module top** (`import chronologic` (backwards-compatible `import chrono`) never imports PyTorch unless lazy GPU bridge/model classes are instantiated) while delivering end-to-end zero-copy acceleration for **6 major non-PPO model families**:
 
 ### 3.1 Zero-Copy GPU Bridge & Policy Accelerator (`chrono/torch_bridge.py`)
 
 | Component | Role | Verified V4.1 Speedup |
 |---|---|---|
-| `cuda_ptr_to_torch()`, `renderer_to_torch_views()`, `physics_to_torch_views()` | True zero-copy PyTorch CUDA tensor views over Chrono VRAM pointers via `__cuda_array_interface__` v3 (`0` D2H/H2D bytes). | Eliminates PCIe staging |
+| `cuda_ptr_to_torch()`, `renderer_to_torch_views()`, `physics_to_torch_views()` | True zero-copy PyTorch CUDA tensor views over ChronoLogic VRAM pointers via `__cuda_array_interface__` v3 (`0` D2H/H2D bytes). | Eliminates PCIe staging |
 | `gpu_preprocess_rgbd()` | Fused GPU `F.interpolate` (`128→64`) + cached ImageNet normalization + depth scaling + optional GPU visual DR jitter/cutout (`[B, C, 4, H, W]` BF16/FP16). | **`321.9×`** (`B=64`) / **`170.5×`** (`B=256`) on Blackwell; **`270.0×`** on A100 |
 | `ChronoGPUReplayBuffer` | **100% GPU-VRAM resident** ring buffer (`rgb_u8`, `depth_f32`, `proprio_f16`, `action_f16`, `reward_f32`, `done_u8`) with vectorized sub-ms `sample_sequences()`. | **`2.15×`** (`0.181 ms` @ `B=256` Blackwell; `0.639 ms` A100) |
 | `CompiledPolicyAccelerator` | Wraps any PyTorch policy with automatic **BF16/FP16 AMP**, optional `torch.compile(mode="reduce-overhead")`, and **CUDA Graph capture/replay** (with `_failed_graph_sigs` caching). | **6/6** model families captured in CUDA Graphs on Blackwell |
@@ -82,7 +82,7 @@ Chrono V4.1 preserves **zero hard `torch` import at module top** (`import chrono
 ### 3.3 Quickstart: Zero-Copy PBR Rendering + 1-Step Consistency Flow & Compiled Accelerator
 
 ```python
-from chrono import (
+from chronologic import (
     CameraSpec, ChronoRendererGPU, CompiledPolicyAccelerator,
     ConsistencyFlowPolicyAdapter, ShortcutConsistencyFlowNet,
     VisualDRConfig, gpu_preprocess_rgbd,
@@ -110,7 +110,7 @@ policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n
 
 ## 4. Machine-Checked Lean 4 Formal Proofs (`237` Total Theorems, `26` in V4)
 
-`proofs/lean4/ChronoProofs/Render2Sim2Real.lean` adds **26 zero-`sorry`, zero-external-dependency theorems** (`lake build` = `25/25` jobs, `0` warnings) verifying Chrono's optical, BVH, pinhole 3D unprojection, radiometric, and policy-safety invariants (`237` total):
+`proofs/lean4/ChronoProofs/Render2Sim2Real.lean` adds **26 zero-`sorry`, zero-external-dependency theorems** (`lake build` = `25/25` jobs, `0` warnings) verifying ChronoLogic's optical, BVH, pinhole 3D unprojection, radiometric, and policy-safety invariants (`237` total):
 
 1. **Pinhole Optics & Analytical Intersections (`9` theorems):** `pinholeFocal_pos`, `rayAt_zero`, `rayPlaneT_on_plane`, `rayPlaneT_pos`, `sphereNearT_le_sphereFarT`, `sphereNearT_on_quadratic`, `zBufMin_le_cur`, `zBufMin_le_new`, `zBufMin_nonneg`.
 2. **PBR Radiance, Reinhard Tone Mapping & Sensor Bounds (`8` theorems):** `lambertRadiance_nonneg`, `lambertRadiance_le_albedo`, `reinhardToneMap_denom_pos`, `reinhardToneMap_nonneg`, `reinhardToneMap_lt_one`, `reinhardToneMap_mono`, `clampDepthSensor_bounds`, `visualDR_exposure_nonneg`.
@@ -120,7 +120,7 @@ policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n
 
 ## 5. Verified Multi-GPU Render2Sim2Real & 6-Family Model Acceleration Benchmarks
 
-![Chrono V4.1 GPU Render2Sim2Real Speedup & 6-Family Non-PPO Model Acceleration](figures/v41_model_acceleration_bench.png)
+![ChronoLogic V4.1 GPU Render2Sim2Real Speedup & 6-Family Non-PPO Model Acceleration](figures/v41_model_acceleration_bench.png)
 
 ### 5.1 Parity, Zero-Spill & Test Verification (`87/87` Kernels, `39/39` Tests)
 
@@ -146,7 +146,7 @@ Measured with `benchmarks/v4_render_and_vla_bench.py --backend cuda` (`16` rigid
 
 ### 5.3 Six-Family Non-PPO Model Acceleration Benchmark (`benchmarks/v41_model_acceleration_bench.py`)
 
-Comparing **V4.0 Baseline** (FP32 eager + CPU NumPy RGB-D staging + 10-step Rectified Flow + CPU replay buffer) vs. **Chrono V4.1 Accelerated** (Zero-Copy CUDA views + fused GPU RGB-D + BF16 AMP + CUDA Graphs + 1-Step Shortcut Consistency Flow + GPU-batched MPPI + 100% VRAM `ChronoGPUReplayBuffer`):
+Comparing **V4.0 Baseline** (FP32 eager + CPU NumPy RGB-D staging + 10-step Rectified Flow + CPU replay buffer) vs. **ChronoLogic V4.1 Accelerated** (Zero-Copy CUDA views + fused GPU RGB-D + BF16 AMP + CUDA Graphs + 1-Step Shortcut Consistency Flow + GPU-batched MPPI + 100% VRAM `ChronoGPUReplayBuffer`):
 
 | Model Family / Pipeline Stage | Blackwell `B=256` Baseline | **Blackwell `B=256` V4.1 Accel** | Blackwell Speedup (`B=256` / `B=64`) | CUDA Graph | A100-80GB `B=256` Speedup |
 |---|---:|---:|---:|:---:|---:|
@@ -162,17 +162,17 @@ Comparing **V4.0 Baseline** (FP32 eager + CPU NumPy RGB-D staging + 10-step Rect
 
 ## 6. Photorealistic Mitsuba 3 + Live `Qwen/Qwen2.5-VL-7B-Instruct` Evaluation (V4.1)
 
-![Chrono V4.1 Photorealistic Mitsuba 3 + Live Qwen2.5-VL-7B-Instruct Evaluation Filmstrip](figures/v41_photorealistic_vlm_filmstrip.png)
+![ChronoLogic V4.1 Photorealistic Mitsuba 3 + Live Qwen2.5-VL-7B-Instruct Evaluation Filmstrip](figures/v41_photorealistic_vlm_filmstrip.png)
 
-To validate real zero-shot Sim2Real transfer beyond synthetic training benchmarks, `benchmarks/v41_photorealistic_vlm_eval.py` pairs **Mitsuba 3 (`cuda_ad_rgb`, `64 spp`, ACES Filmic)** path tracing over real online **Poly Haven CC0** studio HDRI & PBR textures (`studio_small_09_1k.hdr`, `oak_veneer_01`, `fabric_pattern_07`) with Chrono V4.1's real-time GPU Cook-Torrance PBR twin and live V3 XPBD deformable soft bodies (`ChronoSoftBodyGPU`) & cloth (`ChronoClothGPU`), evaluated directly by live **`Qwen/Qwen2.5-VL-7B-Instruct`** (`torch.bfloat16`, zero simulated/hardcoded responses):
+To validate real zero-shot Sim2Real transfer beyond synthetic training benchmarks, `benchmarks/v41_photorealistic_vlm_eval.py` pairs **Mitsuba 3 (`cuda_ad_rgb`, `64 spp`, ACES Filmic)** path tracing over real online **Poly Haven CC0** studio HDRI & PBR textures (`studio_small_09_1k.hdr`, `oak_veneer_01`, `fabric_pattern_07`) with ChronoLogic V4.1's real-time GPU Cook-Torrance PBR twin and live V3 XPBD deformable soft bodies (`ChronoSoftBodyGPU`) & cloth (`ChronoClothGPU`), evaluated directly by live **`Qwen/Qwen2.5-VL-7B-Instruct`** (`torch.bfloat16`, zero simulated/hardcoded responses):
 
 1. **Eval 1 — Photorealistic 2D Visual Grounding & Material Recognition (`5/5 = 100.0%` Material Accuracy):**
    - **High-Contrast Studio Cyclorama (`spp=48`, Blackwell):** **`mIoU = 0.8430`** across all 5 tabletop objects (**Silicone Cube `0.9388`**, **Slate Coaster `0.9134`**, **Ceramic Mug `0.8628`**, **Red Apple `0.8624`**, **Brushed-Metal Gripper `0.6378`**), **`5/5 (100.0%)`** exact material identification.
    - **Bright Open Poly Haven Studio HDRI (`spp=64`, A100):** **`mIoU = 0.5533`** (`Slate Coaster 0.7834`, `Ceramic Mug 0.7109`, `Silicone Cube 0.6424`, `Robot Gripper 0.4294`, `Red Apple 0.2002`) with **`5/5 (100.0%)`** exact material identification — quantifying genuine lighting/backdrop sensitivity in real-world VLMs.
 2. **Eval 2 — Rigid & Deformable Physics State QA (`7/8 = 87.5%` Exact Accuracy):**
    - Correctly answers spatial order (`left`), hover clearance (`hovering`), **live V3 SNH soft-body compression** (`min_J = 0.378`, `height_ratio = 0.81`, `0` inverted tets -> VLM `"compressed"`), mug-on-coaster goal completion (`0.000 m`), obstacle clearance (`0.270 m`), **live V3 draped linen cloth** (`512` tris, `z_span = 16.7 cm`, `53` contacts -> VLM `"draped"`), and deformable cloth vs. rigid mug distinction; single miss (`Q4`) is an honest single-view shadow occlusion miss under the gripper.
-3. **Eval 3 — Closed-Loop RGB-D VLM Planning via Chrono Live `depth_f32` (`2/2` Physics Success, Zero Privileged Coordinates):**
-   - Lifting `Qwen2.5-VL-7B`'s predicted 2D boxes directly into 3D via Chrono V4.1's live `depth_f32` channel:
+3. **Eval 3 — Closed-Loop RGB-D VLM Planning via ChronoLogic Live `depth_f32` (`2/2` Physics Success, Zero Privileged Coordinates):**
+   - Lifting `Qwen2.5-VL-7B`'s predicted 2D boxes directly into 3D via ChronoLogic V4.1's live `depth_f32` channel:
    - **Episode 1 (*"Push the crimson ceramic mug onto the slate target coaster while keeping clear of the translucent magenta silicone gel cube"*):** `5` live VLM replan calls drive the mug from `0.380 m → 0.094 m` onto the coaster while holding `0.290 m` clearance from the silicone cube — **`physics_success = True`**, **`vlm_confirmed_done = True`**.
    - **Episode 2 (*"Position the robotic gripper onto the translucent magenta silicone gel cube and compress it gently"*):** `6` live VLM calls localize the translucent gel cube via metric depth and compress the live V3 XPBD soft body from `min_J = 0.889 → 0.235` with **`0` inverted tets** — **`physics_success = True`**.
 
@@ -180,9 +180,9 @@ To validate real zero-shot Sim2Real transfer beyond synthetic training benchmark
 
 ## 7. Live A100 Non-PPO Closed-Loop Training Progression (V4.0 Held-Out VisualDR)
 
-![Chrono V4 Live A100 Render2Sim2Real Non-PPO Diffusion & Language-Conditioned VLA Filmstrip](figures/v4_non_ppo_training_filmstrip.png)
+![ChronoLogic V4 Live A100 Render2Sim2Real Non-PPO Diffusion & Language-Conditioned VLA Filmstrip](figures/v4_non_ppo_training_filmstrip.png)
 
-![Chrono V4 A100 Render2Sim2Real Throughput Scaling & Non-PPO Training Telemetry](figures/v4_render_throughput_and_curves.png)
+![ChronoLogic V4 A100 Render2Sim2Real Throughput Scaling & Non-PPO Training Telemetry](figures/v4_render_throughput_and_curves.png)
 
 Two end-to-end **non-PPO** visuomotor policies were trained directly from headless `ChronoRendererGPU` RGB-D + VisualDR rollouts (with live V3 SNH deformable gel cubes synced via `crender_sync_mesh_from_soft`) and evaluated closed-loop on unseen held-out lighting, sky, exposure, and camera poses (`benchmarks/v4_train_non_ppo_visual.py`, `seed=2026`):
 

@@ -1,4 +1,4 @@
-// Chrono Starlight enhancements:
+// ChronoLogic Starlight enhancements:
 // 1. Desktop collapsible sidebar toggle (persisted in localStorage, shortcut '[')
 // 2. Click-to-zoom image lightbox (excluding banner logos)
 // 3. Exact Expressive-Code line-preserving Mermaid v11 renderer with soft Starlight theming

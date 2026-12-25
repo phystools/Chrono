@@ -1,9 +1,9 @@
 ---
 title: "Accurate Physics, DR & Lean 4 Proofs"
-description: "Chrono dual-fidelity --light / --accurate physics modes, ISA ground-level atmosphere, ChronoDR domain randomization, URDF/SDF/USD & motor Sys-ID, and 237 Lean 4 formal proofs across 10 modules."
+description: "ChronoLogic dual-fidelity --light / --accurate physics modes, ISA ground-level atmosphere, ChronoDR domain randomization, URDF/SDF/USD & motor Sys-ID, and 237 Lean 4 formal proofs across 10 modules."
 ---
 
-Chrono introduces a dual-fidelity physics engine (`--light` vs. `--accurate`), built-in GPU-native domain randomization (`ChronoDR`), multi-format robot & real-world characterization importers, and a self-contained **Lean 4** formal verification suite (`proofs/lean4/`) verifying every new contact, viscoelastic, atmospheric, motor, and bit-packing law with **zero `sorry`**.
+ChronoLogic introduces a dual-fidelity physics engine (`--light` vs. `--accurate`), built-in GPU-native domain randomization (`ChronoDR`), multi-format robot & real-world characterization importers, and a self-contained **Lean 4** formal verification suite (`proofs/lean4/`) verifying every new contact, viscoelastic, atmospheric, motor, and bit-packing law with **zero `sorry`**.
 
 ---
 
@@ -19,13 +19,13 @@ Switch seamlessly between maximum roofline throughput (`--light`) and ultra-real
 | **Atmosphere & Aerodynamics** | Disabled (`0` overhead) | **ISA troposphere drag model** — defaults to **sea-level ground (`elevation = 0 m`, `T = 15 °C`, `ρ = 1.225 kg/m³`) with zero wind (`[0, 0, 0] m/s`)**; configurable elevation and 3D wind fields |
 | **Zero-Overhead Isolation** | Single uniform branch (`physics_mode == 0`) — zero extra DRAM loads | All laws execute natively inside the same zero-spill CUDA / ROCm / Metal kernels |
 
-<img class="chrono-fig-light" src="/Chrono/figures/chart8_chrono_v2_light_vs_accurate.png" alt="Chrono v2.0 --light vs --accurate Throughput & Verified Physics Fidelity" />
-<img class="chrono-fig-dark" src="/Chrono/figures/chart8_chrono_v2_light_vs_accurate_dark.png" alt="Chrono v2.0 --light vs --accurate Throughput & Verified Physics Fidelity" />
+<img class="chrono-fig-light" src="/ChronoLogic/figures/chart8_chrono_v2_light_vs_accurate.png" alt="ChronoLogic v2.0 --light vs --accurate Throughput & Verified Physics Fidelity" />
+<img class="chrono-fig-dark" src="/ChronoLogic/figures/chart8_chrono_v2_light_vs_accurate_dark.png" alt="ChronoLogic v2.0 --light vs --accurate Throughput & Verified Physics Fidelity" />
 
 ### Python SDK & CLI Usage
 
 ```python
-from chrono import ChronoPhysics, MotorConfig, PhysicsConfig, extract_mujoco_model
+from chronologic import ChronoPhysics, MotorConfig, PhysicsConfig, extract_mujoco_model
 import numpy as np
 
 md = extract_mujoco_model("robot.xml")
@@ -55,10 +55,10 @@ sim_real.set_physics_config(
 ```
 
 ```bash
-# CLI flags supported by chrono-bench & chrono-studio
-chrono-bench --light --backend auto
-chrono-bench --accurate --elevation 0 --wind 0 0 0 --backend auto
-chrono-studio --sim2sim-check robot.xml --accurate
+# CLI flags supported by chronologic-bench & chronologic-studio
+chronologic-bench --light --backend auto
+chronologic-bench --accurate --elevation 0 --wind 0 0 0 --backend auto
+chronologic-studio --sim2sim-check robot.xml --accurate
 ```
 
 ---
@@ -68,7 +68,7 @@ chrono-studio --sim2sim-check robot.xml --accurate
 `ChronoDR` vectorizes per-environment (`B`) physical parameter distributions and uploads them directly into GPU state buffers (`dr_friction_scale`, `dr_stiff_scale`, `dr_pd_scale`, `dr_mass_scale`, `dr_motor_scale`, `dr_gravity_z`, `dr_air_density`, `dr_wind_vel`, `dr_joint_offset`) with **zero host recompilation** and **zero VRAM leaks**:
 
 ```python
-from chrono import ChronoDR, ChronoPhysics, DRConfig, extract_mujoco_model
+from chronologic import ChronoDR, ChronoPhysics, DRConfig, extract_mujoco_model
 
 md = extract_mujoco_model("robot.xml")
 sim = ChronoPhysics(md, B=4096, mode="accurate")
@@ -91,22 +91,22 @@ obs_noisy = dr.apply_obs_noise(raw_obs, strength=1.0)
 
 ## 3. Multi-Format Loaders & Real-World Motor Characterization
 
-Bring existing robot descriptions and real hardware test-bench data straight into Chrono:
+Bring existing robot descriptions and real hardware test-bench data straight into ChronoLogic:
 
 - **Robot & Scene Formats:** Native `load_robot_model(...)` supports **MuJoCo MJCF (`.xml`)**, **URDF (`.urdf`)**, **Gazebo SDF (`.sdf`)**, and **OpenUSD ASCII (`.usda`)** with automatic geometry, inertia, and joint extraction.
 - **Hardware Presets:** Built-in `ACTUATOR_PRESETS` (Unitree Go2 M8010, Unitree A1, MIT Mini Cheetah QDD, Dynamixel XM430, ODrive Pro) and `CONTACT_MATERIAL_PRESETS` (rubber on granite/concrete/wood, TPU on aluminum, steel on steel).
-- **Bench CSV Motor Sys-ID (`chrono-studio --fit-motor-data`):** Fit real PD gains, viscous damping, Coulomb dry friction, peak torque, and no-load back-EMF speed directly from recorded motor sweeps (`t, q, qd, q_des, tau`):
+- **Bench CSV Motor Sys-ID (`chronologic-studio --fit-motor-data`):** Fit real PD gains, viscous damping, Coulomb dry friction, peak torque, and no-load back-EMF speed directly from recorded motor sweeps (`t, q, qd, q_des, tau`):
 
 ```bash
 # Fit motor parameters from a real hardware bench CSV and save a RobotCharacterization JSON
-chrono-studio --fit-motor-data bench_sweep.csv --out my_robot_char.json
+chronologic-studio --fit-motor-data bench_sweep.csv --out my_robot_char.json
 
 # Inspect URDF / SDF / USDA / MJCF directly
-chrono-studio --inspect robot.urdf
+chronologic-studio --inspect robot.urdf
 ```
 
 ```python
-from chrono import ChronoPhysics, load_robot_model
+from chronologic import ChronoPhysics, load_robot_model
 
 # Load a URDF and automatically apply measured hardware characterization -> --accurate PhysicsConfig
 md, accurate_cfg = load_robot_model("robot.urdf", characterization="my_robot_char.json")
@@ -117,7 +117,7 @@ sim = ChronoPhysics(md, B=4096, physics_config=accurate_cfg)
 
 ## 4. Machine-Checked Lean 4 Formal Verification (`proofs/lean4/`)
 
-Every newly implemented contact, viscoelastic, atmospheric, motor, and bit-packing law in Chrono is paired with a machine-checked **Lean 4** proof (`zero sorry`, `zero admit`, zero external Mathlib dependencies — compiles in ~3 s via `lake build` and gated in GitHub Actions CI):
+Every newly implemented contact, viscoelastic, atmospheric, motor, and bit-packing law in ChronoLogic is paired with a machine-checked **Lean 4** proof (`zero sorry`, `zero admit`, zero external Mathlib dependencies — compiles in ~3 s via `lake build` and gated in GitHub Actions CI):
 
 | Module | Verified Theorems (`237` total across 10 modules, `0 sorry`) | Guarantee |
 |---|---|---|

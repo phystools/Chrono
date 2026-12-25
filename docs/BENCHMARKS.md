@@ -4,7 +4,7 @@ Every speedup ratio in Section 1 is measured **strictly on the same GPU and at t
 
 ---
 
-## 0. Physics Accuracy vs. MuJoCo 4.1.0 (`Chrono v4.2.4`)
+## 0. Physics Accuracy vs. MuJoCo 4.1.0 (`ChronoLogic v4.2.4`)
 
 Reproduce directly on any GPU via `python benchmarks/mujoco_accuracy_table.py`:
 
@@ -21,17 +21,17 @@ Measured step-by-step (`dt = 0.002 s`, semi-implicit Euler, isotropic 3D ellipti
 | **Quadruped (8-DoF) Locomotion + Floor Contact** | 200 | **`0.3240 mm`** | `0.5462 mm` | — | **`6.009%`** (`167.4` vs. `157.9 N`) |
 | **Fixed-Base 4-DoF Arm Trajectory** | 250 | **`1.5758 mrad`** | `6.0788 mrad` | — | — |
 
-> \* **Contact Mechanics Note (Sliding Blocks):** Exact Newtonian Coulomb friction for the `1 kg` rubber cube (`mu=0.95`, `v0=2.0 m/s`) predicts stopping distance `v0²/(2μg) = 0.2146 m` and steady normal load `mg = 9.81 N` (`~4.9 N` per front corner). Chrono's non-associative 3D elliptic-cone SPG achieves **`0.213 m`** (**`1.6 mm`** vs. analytical) with `5.08 N` peak corner load (`9.82 N` total, zero chatter), whereas MuJoCo's convex QCQP relaxation exhibits Todorov's tangential-to-normal lift-off coupling (`51.6 N` spike on a `1 kg` cube, stopping short at `0.187 m`). On the `mu=0.05` ice cube (`analytical = 1.2798 m`), Chrono (`1.280 m`) and MuJoCo (`1.2795 m`) agree to `< 0.5 mm`.
+> \* **Contact Mechanics Note (Sliding Blocks):** Exact Newtonian Coulomb friction for the `1 kg` rubber cube (`mu=0.95`, `v0=2.0 m/s`) predicts stopping distance `v0²/(2μg) = 0.2146 m` and steady normal load `mg = 9.81 N` (`~4.9 N` per front corner). ChronoLogic's non-associative 3D elliptic-cone SPG achieves **`0.213 m`** (**`1.6 mm`** vs. analytical) with `5.08 N` peak corner load (`9.82 N` total, zero chatter), whereas MuJoCo's convex QCQP relaxation exhibits Todorov's tangential-to-normal lift-off coupling (`51.6 N` spike on a `1 kg` cube, stopping short at `0.187 m`). On the `mu=0.05` ice cube (`analytical = 1.2798 m`), ChronoLogic (`1.280 m`) and MuJoCo (`1.2795 m`) agree to `< 0.5 mm`.
 
 ---
 
 ## 1. Same-GPU, Same-Batch Raw Physics vs. `mujoco-warp 4.1.0`
 
-![Chrono v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0](figures/chart7_chrono_vs_mujoco_warp.png)
+![ChronoLogic v1.0 vs. Standard GPU-Accelerated MuJoCo-Warp 4.1.0](figures/chart7_chrono_vs_mujoco_warp.png)
 
 ### Strict Same-GPU, Same-Batch Scaling (`decimation=5`, `dt=0.004 s`, CUDA Graphs ON on Both)
 
-| Robot Benchmark | GPU Silicon | Batch `B` | `mujoco-warp 4.1.0` (Graph ON) | **Chrono** | **Same-GPU, Same-Batch Speedup** | Chrono Substeps/s |
+| Robot Benchmark | GPU Silicon | Batch `B` | `mujoco-warp 4.1.0` (Graph ON) | **ChronoLogic** | **Same-GPU, Same-Batch Speedup** | ChronoLogic Substeps/s |
 |---|---|---:|---:|---:|---:|---:|
 | **78-Body / 79-DoF Humanoid + Dual Hands** (21 contacts/env) | `1× Tesla T4` (70W) | `128` | `7,624` | **`30,590`** | **`4.01×`** | `152,949 / s` |
 | **78-Body / 79-DoF Humanoid + Dual Hands** | `1× Tesla T4` (70W) | `512` | `14,251` | **`131,873`** | **`9.25×`** | `659,365 / s` |
@@ -47,23 +47,23 @@ Measured step-by-step (`dt = 0.002 s`, semi-implicit Euler, isotropic 3D ellipti
 
 | Workload & Stack | Silicon | Batch `B` | Throughput (`env-steps/s`) | Wall-Clock Time for `100M` RL Steps / Substeps | Notes |
 |---|---|---:|---:|---:|---|
-| Raw Humanoid Physics (Chrono, `B=8,192`) | `1× Tesla T4` (70W) | `8,192` | **`414,802`** | `2.07M` substeps/s | High-batch T4 peak (`mujoco-warp` peaks at `15.4K` @ `B=2,048`) |
-| Raw Humanoid Physics (Chrono, `B=65,536`) | `1× H100 80GB` | `65,536` | **`4,810,000`** | `24.05M` substeps/s | `5.95×` batch scaling vs. `B=4,096` on same H100 |
-| Raw Quadruped Physics (Chrono `--light`/`--accurate`) | `1× RTX PRO 6000` (Blackwell) | `32,768` | **`46,481,150`** (`43.46M` acc.) | **`232.41M` substeps/s** | `93.5%` `--accurate` retention |
+| Raw Humanoid Physics (ChronoLogic, `B=8,192`) | `1× Tesla T4` (70W) | `8,192` | **`414,802`** | `2.07M` substeps/s | High-batch T4 peak (`mujoco-warp` peaks at `15.4K` @ `B=2,048`) |
+| Raw Humanoid Physics (ChronoLogic, `B=65,536`) | `1× H100 80GB` | `65,536` | **`4,810,000`** | `24.05M` substeps/s | `5.95×` batch scaling vs. `B=4,096` on same H100 |
+| Raw Quadruped Physics (ChronoLogic `--light`/`--accurate`) | `1× RTX PRO 6000` (Blackwell) | `32,768` | **`46,481,150`** (`43.46M` acc.) | **`232.41M` substeps/s** | `93.5%` `--accurate` retention |
 | E2E Humanoid RL — MuJoCo 4.1 CPU C++20 Pool (16t) | Ryzen 9 6900HS | `64` | `4,853` | `5.7 hr` | CPU baseline |
 | E2E Humanoid RL — `mujoco-warp 4.1.0 + rsl_rl` | `1× H100 80GB` | `4,096` | `28,627` | `58.2 min` | Standard `rsl_rl` reference batch |
-| E2E Humanoid RL — **Chrono** (`iGPU_TURBO`, `256.4 MiB`) | `1× Tesla T4` | `1,024` | **`93,119`** (`95,075` peak) | `17.9 min` | Fits in `256.4 MiB` total VRAM |
-| E2E Humanoid RL — **Chrono** (Laptop ROCm, 80W) | `1× AMD RX 6800S` | `4,096` | **`201,553`** | `8.3 min` | Laptop dGPU, `0 B` spills |
-| E2E Humanoid RL — **Chrono** (`RELU_BIAS` cuBLASLt) | `1× Tesla T4` (70W) | `8,192` | **`252,452`** | `6.6 min` | Free Colab T4 (`ppo=309ms`, `15.7 TF/s`) |
-| E2E Humanoid RL — **Chrono** (Default BF16) | `1× H100 80GB` | `65,536` | **`2,799,436`** | **`35.7 s`** | Single-H100 high-batch peak |
-| E2E Humanoid RL — **Chrono** (Native FP8) | `1× H100 80GB` | `65,536` | **`2,905,617`** | **`34.4 s`** | `+3.8%` vs. BF16 on same GPU & batch |
-| E2E Humanoid RL — **Chrono DDP** (Native FP8) | `4× H100 80GB` | `262,144` | **`10,935,090`** | **`9.1 s`** | **`3.76×` 4-GPU weak scaling** vs. `1× H100` (`94%` eff.) |
+| E2E Humanoid RL — **ChronoLogic** (`iGPU_TURBO`, `256.4 MiB`) | `1× Tesla T4` | `1,024` | **`93,119`** (`95,075` peak) | `17.9 min` | Fits in `256.4 MiB` total VRAM |
+| E2E Humanoid RL — **ChronoLogic** (Laptop ROCm, 80W) | `1× AMD RX 6800S` | `4,096` | **`201,553`** | `8.3 min` | Laptop dGPU, `0 B` spills |
+| E2E Humanoid RL — **ChronoLogic** (`RELU_BIAS` cuBLASLt) | `1× Tesla T4` (70W) | `8,192` | **`252,452`** | `6.6 min` | Free Colab T4 (`ppo=309ms`, `15.7 TF/s`) |
+| E2E Humanoid RL — **ChronoLogic** (Default BF16) | `1× H100 80GB` | `65,536` | **`2,799,436`** | **`35.7 s`** | Single-H100 high-batch peak |
+| E2E Humanoid RL — **ChronoLogic** (Native FP8) | `1× H100 80GB` | `65,536` | **`2,905,617`** | **`34.4 s`** | `+3.8%` vs. BF16 on same GPU & batch |
+| E2E Humanoid RL — **ChronoLogic DDP** (Native FP8) | `4× H100 80GB` | `262,144` | **`10,935,090`** | **`9.1 s`** | **`3.76×` 4-GPU weak scaling** vs. `1× H100` (`94%` eff.) |
 
 ---
 
 ## 2. Hardware Roofline & Occupancy-vs-L2 Duality
 
-![Chrono v1.0 Hardware Roofline & Tesla T4 Occupancy Sweeps](figures/chart6_chrono_roofline_analysis.png)
+![ChronoLogic v1.0 Hardware Roofline & Tesla T4 Occupancy Sweeps](figures/chart6_chrono_roofline_analysis.png)
 
 ### Occupancy-vs-L2 Tile Sweep on Tesla T4 (`40` SMs, `4 MB` L2, `B=8,192`)
 
@@ -73,10 +73,10 @@ Measured step-by-step (`dt = 0.002 s`, semi-implicit Euler, isotropic 3D ellipti
 | `phys_tile=2048` | `0.8` | `731.3` | `367.3` | `164,508` | `1,404.9` |
 | `phys_tile=4096` | `1.6` | `484.1` | `367.3` | `208,742` | `1,404.9` |
 | `phys_tile=8192` | `3.2` | `384.0` | `367.3` | `232,813` | `1,404.9` |
-| **Chrono v1.0 Auto-Tune (ELU)** | **`3.2`** | **`359.0`** | **`367.3`** (`13.2 TF/s`) | **`251,851`** (`262K` peak) | **`1,404.9`** |
-| **Chrono v1.0 `RELU_BIAS` (cuBLASLt)** | **`3.2`** | `417.3` | **`309.0`** (**`15.7 TF/s`**) | **`252,452`** | `1,404.9` |
-| **Chrono v1.0 `iGPU_TURBO` (`B=2048`)** | `0.8` | — | — | **`132,337`** | **`406.7`** |
-| **Chrono v1.0 `iGPU_TURBO` (`B=1024`)** | `0.4` | — | — | **`93,119`** | **`256.4`** |
+| **ChronoLogic v1.0 Auto-Tune (ELU)** | **`3.2`** | **`359.0`** | **`367.3`** (`13.2 TF/s`) | **`251,851`** (`262K` peak) | **`1,404.9`** |
+| **ChronoLogic v1.0 `RELU_BIAS` (cuBLASLt)** | **`3.2`** | `417.3` | **`309.0`** (**`15.7 TF/s`**) | **`252,452`** | `1,404.9` |
+| **ChronoLogic v1.0 `iGPU_TURBO` (`B=2048`)** | `0.8` | — | — | **`132,337`** | **`406.7`** |
+| **ChronoLogic v1.0 `iGPU_TURBO` (`B=1024`)** | `0.4` | — | — | **`93,119`** | **`256.4`** |
 
 > **Reproduce on Your GPU:**
 > ```bash
@@ -86,16 +86,16 @@ Measured step-by-step (`dt = 0.002 s`, semi-implicit Euler, isotropic 3D ellipti
 
 ---
 
-## 3. Chrono v2.0.0 Hardware-Roofline Sprint & Dual-Fidelity (`--light` vs. `--accurate`)
+## 3. ChronoLogic v2.0.0 Hardware-Roofline Sprint & Dual-Fidelity (`--light` vs. `--accurate`)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/chart9_chrono_v2_roofline_progression_dark.png">
-  <img alt="Chrono v2.0.0 Hardware-Roofline Optimization Sprint on NVIDIA L4" src="figures/chart9_chrono_v2_roofline_progression.png">
+  <img alt="ChronoLogic v2.0.0 Hardware-Roofline Optimization Sprint on NVIDIA L4" src="figures/chart9_chrono_v2_roofline_progression.png">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/chart8_chrono_v2_light_vs_accurate_dark.png">
-  <img alt="Chrono v2.0.0 --light vs --accurate Throughput &amp; Verified Physics Fidelity" src="figures/chart8_chrono_v2_light_vs_accurate.png">
+  <img alt="ChronoLogic v2.0.0 --light vs --accurate Throughput &amp; Verified Physics Fidelity" src="figures/chart8_chrono_v2_light_vs_accurate.png">
 </picture>
 
 ### NVIDIA L4 (`sm_89`, 58 SMs, 48 MB L2, 300 GB/s GDDR6) Roofline Progression (`decimation=5`, `pg_iters=16`, CUDA Graph ON)
@@ -122,9 +122,9 @@ Zero register spills verified across **all 73 kernels** on `sm_75, sm_80, sm_89,
 
 ---
 
-## 4. Chrono v4.3.0 & `ChronoEngine v0.2.0` — `ChronoBLAS`, Compute, Pure-ISA & Linear-Scaling Benchmarks
+## 4. ChronoLogic v4.3.0 & `ChronoLogic Engine v0.2.0` — `ChronoBLAS`, Compute, Pure-ISA & Linear-Scaling Benchmarks
 
-Every entry below is primary-source verified on live silicon with **`0 bytes` register spills** across **all `136/136` Chrono kernels** (`441/441` HSACO builds across `gfx1032/1035/1103`, **`237` Lean 4 proofs**, **`410/410` pytest PASS**) and **`40/40` standalone `ChronoEngine v0.2.0` kernels** (`120/120` HSACOs, **`317/317` pytest PASS**). `ChronoBLAS` + `nvidia_isa.py` PTX 8.x + `bench_vs_cublas.py` are ready for NVIDIA CUDA GPUs (zero NVIDIA Colab runtime numbers fabricated for `v4.3.0`/`v0.2.0`).
+Every entry below is primary-source verified on live silicon with **`0 bytes` register spills** across **all `136/136` ChronoLogic kernels** (`441/441` HSACO builds across `gfx1032/1035/1103`, **`237` Lean 4 proofs**, **`410/410` pytest PASS**) and **`40/40` standalone `ChronoLogic Engine v0.2.0` kernels** (`120/120` HSACOs, **`317/317` pytest PASS**). `ChronoBLAS` + `nvidia_isa.py` PTX 8.x + `bench_vs_cublas.py` are ready for NVIDIA CUDA GPUs (zero NVIDIA Colab runtime numbers fabricated for `v4.3.0`/`v0.2.0`).
 
 ### 4.0 `v4.3.0` / `v0.2.0` Live RX 6800S (`gfx1032`) `ChronoBLAS`, LBVH, RGB-D & E2E Linearization Suite
 
@@ -155,7 +155,7 @@ Every entry below is primary-source verified on live silicon with **`0 bytes` re
 
 ### 4.1 `ChronoMLOps` Single-Pass Kernels vs. PyTorch (`1× NVIDIA RTX PRO 6000 Blackwell sm_120`, `bench_ml_ops.py`)
 
-| Single-Pass Zero-Copy Kernel | PyTorch Baseline | **ChronoEngine `v0.1.4`** | **Speedup** | Verified Parity |
+| Single-Pass Zero-Copy Kernel | PyTorch Baseline | **ChronoLogic Engine `v0.1.4`** | **Speedup** | Verified Parity |
 |---|---:|---:|---:|---|
 | `unpack_bitplane_bf16` (IEEE-754 RNE) | `0.0915 ms` | **`0.0066 ms`** | **`13.82×`** | `bf16_torch_equal = True` (`0` bit diffs) |
 | `scale_orient_1pass` | `0.0476 ms` | **`0.0075 ms`** | **`6.35×`** | Exact orientation + scale |
@@ -167,7 +167,7 @@ Every entry below is primary-source verified on live silicon with **`0 bytes` re
 
 ### 4.2 Live AMD RX 6800S (`gfx1032`) & CUDA 12.9 (`sm_75..sm_120`) — Pass 15 Linearized Kernels, `ChronoVM` v2 & Pure-ISA Stack
 
-| Workload / Benchmark | Hardware | Before / Baseline | **Chrono `v4.2.4` / `ChronoEngine v0.1.4`** | **Speedup / Metric** | Verified Parity |
+| Workload / Benchmark | Hardware | Before / Baseline | **ChronoLogic `v4.2.4` / `ChronoLogic Engine v0.1.4`** | **Speedup / Metric** | Verified Parity |
 |---|---|---|---|---|---|
 | **Small-`D` (`D=96`) 8-Row Wave32 `dwconv1d_ln`** (`M=552,960`) | RX 6800S (`gfx1032`) | `8.213 ms` (`51.7 GB/s`) | **`2.863 ms` (`148.35 GB/s`)** | **`2.87×` faster** (`0` SMEM barriers) | `max_err = 9.54e-7` |
 | **Small-`D` (`D=96`) 8-Row Wave32 `residual_layernorm`** (`M=552,960`) | RX 6800S (`gfx1032`) | `6.347 ms` (`100.3 GB/s`) | **`3.006 ms` (`211.93 GB/s`)** | **`2.11×` faster** (GDDR6 roofline!) | `max_err = 7.15e-7` |

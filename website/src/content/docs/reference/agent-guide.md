@@ -1,9 +1,9 @@
 ---
 title: "AI Agents & API Reference"
-description: "Machine-readable Python SDK signatures, runtime env vars, ChronoBLAS & ChronoEngine v0.2.0 compute/ISA APIs, and 136/136 cross-backend lockstep invariants."
+description: "Machine-readable Python SDK signatures, runtime env vars, ChronoBLAS & ChronoLogic Engine v0.2.0 compute/ISA APIs, and 136/136 cross-backend lockstep invariants."
 ---
 
-Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migration reference for AI coding agents working with **Chrono (`v4.3.0`)** (standalone compute core mirrored in [`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine) `v0.2.0`).
+Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migration reference for AI coding agents working with **ChronoLogic (`v4.3.0`)** (standalone compute core mirrored in [`phystools/ChronoLogicEngine`](https://github.com/phystools/ChronoLogicEngine) `v0.2.0`).
 
 ---
 
@@ -11,6 +11,7 @@ Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migra
 
 | Path | Role | Invariants |
 |---|---|---|
+| `chronologic/__init__.py` | First-class `chronologic` namespace package (`sys.meta_path` single-module-identity alias over `chrono.*`) | Single module identity (`chronologic.<submod> is chrono.<submod>`), zero eager `torch`, 100% backwards-compatible `import chrono` |
 | `chrono/native/gpu_compat.h` | Cross-backend CUDA/HIP macros (`GPU_GLOBAL`, `GPU_FMAF`, `GPU_SHFL_*`, `GPU_WAVE_SIZE`) | Pure LF (`\n`); compiles on `nvcc`, ROCm `clang++`, and zero-toolchain `hiprtc`/`nvrtc` |
 | `chrono/native/gpu_physics.gpu` | 10 physics kernels: Multi-Free-Body World-Origin Featherstone ABA (`n_free_roots >= 1`), O(1) spatial-grid + dynamic-vs-dynamic narrowphase with full MuJoCo 4.1 `solref`/`solimp`/`friction`/`<pair>`/`<exclude>`/`contype`/`conaffinity`, 4-tier level-synchronous register-resident two-body Delassus SPG (`reg5_pack2`, `reg10_blk32`, `reg10`, `reg21`, `reg32`), fused impulse+Euler epilogue, contact recorder, **D5 `hypersim_reset_ws_mask_f32`** | **0 register spills** across **all 113 kernels** on `sm_75..sm_120` & `gfx1032..1103` (`hypersim_aba_substep_f32` `126 VGPR / 86 SGPR`); explicit `GPU_LAUNCH_BOUNDS`; deferred Branch-Slot `S.IA`/`S.acc` (`-34.4%` VRAM); AoSoA32 `S.vel`/`S.xpos`/`S.xquat`/`S.U_aba[15]`; coalesced 16-float `float4` `S.con_f` (`S.con_i == nullptr`) |
 | `chrono/native/gpu_soft_cloth.gpu` | 11 V3/V4.2 matrix-free GPU Stable Neo-Hookean soft-body & ISA-aerodynamic cloth XPBD kernels (interleaved per-iter contact, V4.1 warp-reduced rigid atomics, **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision** `chrono_cloth_shash_build_f32` + `chrono_cloth_shash_contact_f32`) | **0 register spills** across `sm_75..sm_120` & `gfx1032`; `0 B` LDS; exact 2-way rigid momentum conservation |
@@ -27,7 +28,7 @@ Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migra
 | `chrono/native/gpu_runtime.hpp` | Dynamic `libcuda.so.1`/`nvcuda.dll`, `amdhip64_6.dll`/`libamdhip64.so` (**NEVER** `amdhip64_7.dll`), `cuBLAS`/`cuBLASLt`, L2 cache query + CUDA L2 persistence window, `GpuArchTuning` matrix, 2-stage Windows WDDM `< 6 ms` poll + `flush_stream_nonblocking()` | Zero compile-time CUDA/HIP SDK dependency; zero OpenMP; checks `CHRONO_IGPU_MODE` |
 | `chrono/native/chrono_physics_host.cpp` | Generic physics (`hsim_*`), V3/V4.2 soft/cloth (`csoft_*`, `ccloth_*`), and V4.1 render (`crender_*`) C-ABI | Must mirror `HsModelDev`/`HsStateDev` exact field order; deferred `S.IA`/`S.acc` alloc sized to `max(1, M.n_br_slots)` |
 | `chrono/native/chrono_ppo_host.cpp` | Standalone generic PPO C-ABI (`hstr_ppo_*`, `hstr_*`) + PPO CUDA/HIP Graphs -> `libchrono_ppo_host.so` / `.dll` / `.dylib` | Zero task-specific structs or dependencies |
-| `chrono/native/chrono_ml_host.hpp` | C-ABI for all 16 `ChronoMLOps` kernels (`cml_*`, incl. `cml_hcd_full_pass_gs_f32`, `cml_linear_scan[_bwd]_f32`, `cml_unpack_bitplane_fwht64_bf16`, `cml_set_stream`) + `ChronoVM` (`cvm_*`) | External PyTorch stream binding & zero-copy `.data_ptr()`; 1:1 mirror in `ChronoEngine` |
+| `chrono/native/chrono_ml_host.hpp` | C-ABI for all 16 `ChronoMLOps` kernels (`cml_*`, incl. `cml_hcd_full_pass_gs_f32`, `cml_linear_scan[_bwd]_f32`, `cml_unpack_bitplane_fwht64_bf16`, `cml_set_stream`) + `ChronoVM` (`cvm_*`) | External PyTorch stream binding & zero-copy `.data_ptr()`; 1:1 mirror in `ChronoLogic Engine` |
 | `chrono/native/chrono_dropin_shim.cpp` | Pure-compute drop-in CUDA/HIP replacement (`cu*`, `cuda*` `libcudart`, `hip*`, `cuGraph*`, `cu_module_load_ptx`) -> `chrono_dropin_shim.so/.dll` | Zero graphics APIs; executes raw NVIDIA PTX on AMD via `ptx_to_rdna2` |
 | `chrono/native/chrono_baremetal_linux.hpp` | Zero-dep C++ ELF64 Code Object V5 `.hsaco` KFD loader (`O(1)` symbol map) + clean-room `/dev/kfd` AQL & `/dev/nvidia*` QMD headers | Parses `PT_LOAD` + 64B `AmdhsaKernelDescriptor` with zero external libraries |
 | `chrono/model_extractor.py` | `extract_mujoco_model(mj_model, on_mesh="warn")` -> `ChronoModelData` | Supports `nb <= 128`, **multiple free bodies (`n_free_roots >= 1`)**, hinge/weld joints, sphere/capsule/cylinder/box/plane geoms, explicit `on_mesh`, and full `contype`/`conaffinity`/`<pair>`/`<exclude>`/`friction`/`solref`/`solimp` |
@@ -37,7 +38,7 @@ Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migra
 | `chrono/domain_randomization.py` | `DRConfig`, `DRSample`, `ChronoDR` | Vectorized per-env GPU DR with curriculum strength, `env_mask`, OU wind gusts & latency ring buffers |
 | `chrono/characterization.py` | `RobotCharacterization`, `fit_motor_characterization_from_csv`, `load_robot_model` | Native MJCF/URDF/SDF/USDA loaders + hardware presets + bench CSV motor Sys-ID |
 | `chrono/importers.py` | `from_physx_usd`, `from_newton`, `from_mujoco_warp`, `from_brax`, `convert_from`, `convert_to_mjcf`, `ConversionReport` | Zero-dependency PhysX USD (`DriveAPI`/`PhysxJointAPI`/`PhysicsMaterialAPI`/deg→rad) & Newton/Warp importers |
-| `chrono/convert_cli.py` | `chrono-convert` CLI (`--from auto\|physx\|newton\|urdf\|sdf\|mjcf --out --gen-script --gpu`) | One-command asset conversion + hardware-tuned Chrono training script generation |
+| `chrono/convert_cli.py` | `chronologic-convert` CLI (`--from auto\|physx\|newton\|urdf\|sdf\|mjcf --out --gen-script --gpu`) | One-command asset conversion + hardware-tuned ChronoLogic training script generation |
 | `chrono/soft_body.py`, `chrono/cloth.py`, `chrono/soft_gpu.py` | V3/V4.2 SNH soft bodies (`ChronoSoftBodyGPU`, $O(M \cdot K)$ bitmask coloring) & ISA cloth (`ChronoClothGPU`, $O(V)$ GPU spatial hash & exact $O(V)$ CPU clearance) | `0.0057–0.0296 mm` GPU-vs-FP64 parity; `0/8,640` inverted tets |
 | `chrono/render.py`, `chrono/policies.py` | V4.1 `ChronoRendererGPU`, `CameraSpec`, `VisualDRConfig`, 2D semantic bboxes, VLM scene graphs, `ChronoRenderVecEnv`, `ActionChunkingWrapper`, `VLAAdapter`, `VLMPlannerAdapter`, `DiffusionPolicyAdapter`, `LeRobotEpisodeWriter` | `0.000000 m` depth MAE vs CPU reference; zero hard `torch` import at top |
 | `chrono/torch_bridge.py`, `chrono/model_zoo.py` | Zero-copy `__cuda_array_interface__` views (`renderer_to_torch_views`, `physics_to_torch_views`), `gpu_preprocess_rgbd`, `ChronoGPUReplayBuffer`, `CompiledPolicyAccelerator`, `foreach_lerp_ema`, `fp32_loss_outside_autocast`, and 6 Non-PPO model families | `6/6` CUDA Graphs captured on Blackwell; lazy `torch` import preserved |
@@ -48,9 +49,9 @@ Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migra
 | `chrono/ppo.py` | `ChronoPPO(obs_dim, act_dim, critic_dim=..., hidden_dims=(h0,h1,h2), ...)` | Accepts NumPy arrays OR zero-copy PyTorch CUDA/HIP tensors (`.data_ptr()`) |
 | `chrono/ddp.py` | `fedavg_state_dicts` + `chan_merge_normalizers` (exact float64 incremental Chan merge) | Prevents exponential count drift across multi-GPU DDP workers |
 | `chrono/autotune.py` | `detect_gpu_profile()`, `resolve_gpu_module()`, `shared_lib_path()` | Auto-selects best native binary per backend/arch (incl. 12-CU APU tile gate) |
-| `chrono/build_cli.py` | `chrono-build` (`build_native()`, `detect_build_backend()`) | One-command native CUDA / ROCm / Apple Metal builder |
+| `chrono/build_cli.py` | `chronologic-build` (`build_native()`, `detect_build_backend()`) | One-command native CUDA / ROCm / Apple Metal builder |
 | `chrono/gym_env.py` | `ChronoVecEnv`, `make_env()`, `BUILTIN_ROBOTS` (`quadruped`, `fixed_arm`) | Gymnasium-compatible vectorized GPU env with `--light`/`--accurate` & `ChronoDR` |
-| `chrono/studio.py` | Zero-dep local web GUI & CLI (`chrono-studio`) for MJCF inspection, pipeline translation, checkpoint conversion, and sim2sim staging | Stdlib `http.server` only; binds `127.0.0.1` |
+| `chrono/studio.py` | Zero-dep local web GUI & CLI (`chronologic-studio`) for MJCF inspection, pipeline translation, checkpoint conversion, and sim2sim staging | Stdlib `http.server` only; binds `127.0.0.1` |
 
 ---
 
@@ -58,7 +59,7 @@ Machine-readable architectural, C-ABI, Python SDK, lockstep invariant, and migra
 
 ### Generic GPU Physics (`ChronoPhysics`)
 ```python
-from chrono import ChronoPhysics, extract_mujoco_model
+from chronologic import ChronoPhysics, extract_mujoco_model  # `from chrono import ...` stays 100% compatible
 
 hm = extract_mujoco_model(mj_model)                 # mujoco.MjModel -> ChronoModelData
 sim = ChronoPhysics(hm, B=4096, backend="auto", device_id=-1)
@@ -70,7 +71,7 @@ sim.close()
 
 ### Standalone GPU PPO (`ChronoPPO`)
 ```python
-from chrono import ChronoPPO
+from chronologic import ChronoPPO
 
 ppo = ChronoPPO(
     obs_dim=48, act_dim=12, critic_dim=48,
@@ -119,7 +120,7 @@ Whenever an agent edits any `.gpu`, `.metal`, `.hpp`, or `.cpp` file in `chrono/
    - `metal/chrono_metal_common.h` + `metal/*.metal` (ZERO C++ lambdas, ZERO `double`!)
    - `metal_backend.mm` (`lookup_kernel_arg_spec` exact `'P'/'Q'/'U'/'B'` string!)
    - `chrono_physics_host.cpp`, `chrono_ppo_host.cpp`, `chrono_ml_host.hpp`, and `chrono_vm_host.hpp` (`HsModelDev` / `HsStateDev` exact field order!)
-   - Shared native files mirrored byte-for-byte in `phystools/ChronoEngine`
+   - Shared native files mirrored byte-for-byte in `phystools/ChronoLogicEngine`
 3. **Register Spill Audit:** Compile `chrono_all.gpu` & `gpu_blas.gpu` with `-Xptxas=-v` across `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` and verify **`0 bytes spill`** across **all 136/136 kernels** (and `python tests/audit_hsaco_spills.py --all` = `441/441` `0 B` spill on `gfx1032..1103`).
 4. **Build:**
    - CUDA: `bash chrono/native/build_cuda.sh`
@@ -131,14 +132,14 @@ Whenever an agent edits any `.gpu`, `.metal`, `.hpp`, or `.cpp` file in `chrono/
    - `python tests/audit_hsaco_spills.py --all` (**441/441** = `0 B` spills on `gfx1032`, `gfx1035`, `gfx1103`)
    - `cd proofs/lean4 && lake build` (**237** machine-checked Lean 4 theorems, 0 `sorry` / `admit`)
    - `pytest tests/test_chrono_v424_mjcf_and_contacts.py tests/test_chrono_v2_features.py tests/test_chrono_v3_soft_cloth.py tests/test_chrono_v4_render_vla.py tests/test_chrono_v41_models_and_opt.py tests/test_v42_ml_ops.py tests/test_chrono_vm.py tests/test_chrono_isa.py tests/test_ptx_to_rdna2.py tests/test_nvidia_isa.py tests/test_dropin_and_queues.py -v`
-   - `python tests/test_chrono_sdk.py --backend <cuda|rocm|metal>` & `python benchmarks/mujoco_accuracy_table.py` (Multi-free-body, full MuJoCo contact parity, Quadruped + FixedArm parity, Standalone PPO convergence, DDP Chan merge, checkpoint exactness, Chrono Studio smoke tests).
+   - `python tests/test_chrono_sdk.py --backend <cuda|rocm|metal>` & `python benchmarks/mujoco_accuracy_table.py` (Multi-free-body, full MuJoCo contact parity, Quadruped + FixedArm parity, Standalone PPO convergence, DDP Chan merge, checkpoint exactness, ChronoLogic Studio smoke tests).
 
 ---
 
 ## 5. Automated Pipeline Porting Checklist (Agent Recipe)
 
-When asked to port a user's PhysX / Isaac Sim / Newton / Warp / MuJoCo / `rsl_rl` / `mjlab` / Brax project into Chrono:
-1. Convert non-MJCF assets immediately with `from_physx_usd` / `from_newton` / `convert_from` (or `chrono-convert <asset> --out <out.xml> --gen-script train_chrono.py`) and inspect via `chrono-studio --inspect <model>` to verify `nb <= 128`, joint types (`free`, `hinge`, `weld`), and primitive collision geoms (replace convex `mesh` collision geoms with primitive proxies `box`/`capsule`/`sphere`/`cylinder` if present).
+When asked to port a user's PhysX / Isaac Sim / Newton / Warp / MuJoCo / `rsl_rl` / `mjlab` / Brax project into ChronoLogic:
+1. Convert non-MJCF assets immediately with `from_physx_usd` / `from_newton` / `convert_from` (or `chronologic-convert <asset> --out <out.xml> --gen-script train_chrono.py`) and inspect via `chronologic-studio --inspect <model>` to verify `nb <= 128`, joint types (`free`, `hinge`, `weld`), and primitive collision geoms (replace convex `mesh` collision geoms with primitive proxies `box`/`capsule`/`sphere`/`cylinder` if present).
 2. Map the environment loop:
    - **Fastest (zero-copy GPU):** Keep env obs/reward on GPU (PyTorch/Warp/custom `.gpu` kernel) and pass GPU tensors directly to `ChronoPPO.act()` / `ChronoPPO.update()`.
    - **Drop-in Hybrid:** Replace `mujoco.mj_step` loops with `ChronoPhysics(extract_mujoco_model(m), B=B)` and replace `rsl_rl` `OnPolicyRunner` PPO loop with `ChronoPPO` (same `model_*.pt` format!).

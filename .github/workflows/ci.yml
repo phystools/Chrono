@@ -1,4 +1,4 @@
-name: Chrono CI
+name: ChronoLogic CI
 
 on:
   push:
@@ -23,12 +23,12 @@ jobs:
           g++ -shared -fPIC -O3 -s -std=c++20 chrono/native/chrono_dropin_shim.cpp -ldl -lpthread -o chrono/native/libchrono_dropin_shim.so
           g++ -shared -fPIC -O3 -s -std=c++20 chrono/native/chrono_physics_host.cpp -ldl -lpthread -o chrono/native/libchrono_physics_host.so
           ls -lh chrono/native/libchrono_dropin_shim.so chrono/native/libchrono_physics_host.so
-      - name: Verify Python package syntax, SDK & v2.0-v4.2 CPU tests
+      - name: Verify Python package syntax, SDK & v2.0-v4.3 CPU tests
         run: |
-          python -m compileall -q chrono benchmarks examples tests
+          python -m compileall -q chronologic chrono benchmarks examples tests
           python tests/test_chrono_sdk.py --cpu-only
           python tests/test_chrono_v2_features.py
-          python -m pytest tests/test_v42_ml_ops.py tests/test_chrono_vm.py tests/test_chrono_isa.py tests/test_dropin_and_queues.py tests/test_chrono_v41_models_and_opt.py -q
+          python -m pytest tests/test_chronologic_alias.py tests/test_v42_ml_ops.py tests/test_chrono_vm.py tests/test_chrono_isa.py tests/test_dropin_and_queues.py tests/test_chrono_v41_models_and_opt.py -q
 
   lean4-formal-proofs:
     runs-on: ubuntu-latest

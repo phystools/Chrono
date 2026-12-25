@@ -1,12 +1,12 @@
-# Chrono v4.3.0 — Machine-Checked Lean 4 Physics Proofs
+# ChronoLogic v4.3.0 — Machine-Checked Lean 4 Physics Proofs
 
-Self-contained, zero-dependency **Lean 4** formal verification suite (**`237` verified public theorems across 10 modules, `0 sorry`, `0 admit`**) verifying the mathematical and physical invariants of Chrono's `--accurate` contact solver, MuJoCo 4.1 `solref`/`solimp` & two-body Delassus Schur-complement laws, viscoelastic compliance, level-synchronous concurrent-branch Delassus tree elimination, atmosphere/aerodynamics, electromechanical motors, lossless 32-bit GPU contact bit-packing, V3 Stable Neo-Hookean hyperelasticity/XPBD/deformable-contact/aero-gather, and V4 pinhole optics/BVH/Reinhard/convex action chunking.
+Self-contained, zero-dependency **Lean 4** formal verification suite (**`237` verified public theorems across 10 modules, `0 sorry`, `0 admit`**) verifying the mathematical and physical invariants of ChronoLogic's `--accurate` contact solver, MuJoCo 4.1 `solref`/`solimp` & two-body Delassus Schur-complement laws, viscoelastic compliance, level-synchronous concurrent-branch Delassus tree elimination, atmosphere/aerodynamics, electromechanical motors, lossless 32-bit GPU contact bit-packing, V3 Stable Neo-Hookean hyperelasticity/XPBD/deformable-contact/aero-gather, and V4 pinhole optics/BVH/Reinhard/convex action chunking.
 
 Because `ChronoProofs` builds purely on Lean 4's core `Init` and `Std.Tactic.BVDecide` (zero Mathlib download), `lake build` compiles from scratch in ~3 seconds locally and in GitHub Actions CI.
 
 ## Verified Theorem Inventory (`237` Total Public Theorems Across 10 Modules, `0 sorry`)
 
-*(Modules below highlight V2.0 rigid-body core; see also `Algebra.lean` (80), `Hyperelasticity.lean` (25), `XPBDConvergence.lean` (13), `DeformableContact.lean` (22), `Render2Sim2Real.lean` (24), and `MuJoCoContactLaw.lean` (9) for the complete `222`-theorem suite.)*
+*(Modules below highlight V2.0 rigid-body core; see also `Algebra.lean`, `Hyperelasticity.lean`, `XPBDConvergence.lean`, `DeformableContact.lean`, `Render2Sim2Real.lean`, and `MuJoCoContactLaw.lean` for the complete `237`-theorem suite.)*
 
 ### `ChronoProofs/ContactCone.lean` (`15` Theorems)
 - **3D Coulomb Cone (`hs_proj_cone_3`):**
@@ -31,7 +31,7 @@ Because `ChronoProofs` builds purely on Lean 4's core `Init` and `Std.Tactic.BVD
 - `huntCrossley_nonneg` — Zero adhesive pull during rapid contact rebound ($f_n \ge 0$).
 - `huntCrossley_zero_separated` — Zero normal force when separated ($\delta \le 0 \implies f_n = 0$).
 - `huntCrossley_dissipative` — Hysteresis energy dissipation ($f_n(\delta, -v) \le f_n(\delta, +v)$).
-- `delassus_regularized_spd` — Strict positive-definiteness of $A = W + \operatorname{diag}(\text{cfm})$ for any $W \succeq 0$ and $\text{cfm} > 0$, guaranteeing a unique global minimizer for Chrono's SPG solver.
+- `delassus_regularized_spd` — Strict positive-definiteness of $A = W + \operatorname{diag}(\text{cfm})$ for any $W \succeq 0$ and $\text{cfm} > 0$, guaranteeing a unique global minimizer for ChronoLogic's SPG solver.
 
 ### `ChronoProofs/AtmosphereAndMotor.lean` (`10` Theorems)
 - **ISA Atmosphere & Aerodynamics:**
@@ -54,7 +54,7 @@ Because `ChronoProofs` builds purely on Lean 4's core `Init` and `Std.Tactic.BVD
   - `KinematicTree.equal_depth_not_ancestor` — Two distinct bodies `u ≠ v` at equal tree depth cannot be ancestors of one another.
   - `KinematicTree.equal_depth_disjoint_subtrees` — Distinct bodies at equal depth have completely disjoint subtrees (`∀ x, IsAncestor u x → ¬ IsAncestor v x`), guaranteeing zero cross-branch coupling or race conditions.
   - `KinematicTree.levelSweep_reaches_root` — Exact termination in at most `max_depth` level-synchronous barriers (`3` instead of `12` on a 4-legged quadruped).
-  - `levelSync_rank1_exact` — Exact algebraic equivalence between serial single-body elimination and Chrono's concurrent `__match_any_sync`-gated rank-1 update (`body i = body j`).
+  - `levelSync_rank1_exact` — Exact algebraic equivalence between serial single-body elimination and ChronoLogic's concurrent `__match_any_sync`-gated rank-1 update (`body i = body j`).
 
 ## Build & Verify
 

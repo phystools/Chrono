@@ -3,7 +3,7 @@ title: V3 Soft Bodies & Cloth
 description: Lean-verified matrix-free batched GPU Stable Neo-Hookean soft bodies, ISA-aerodynamic cloth, two-way rigid coupling, and V2.1 many-contact scaling.
 ---
 
-Chrono V3 (upgraded in `v4.3.0`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies** (`32× R → 1.57×` SMEM soft-contact cull), **ISA-aerodynamic dihedral cloth** (`1.14×` deterministic aero gather), **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **237 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
+ChronoLogic V3 (upgraded in `v4.3.0`) extends ChronoLogic's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies** (`32× R → 1.57×` SMEM soft-contact cull), **ISA-aerodynamic dihedral cloth** (`1.14×` deterministic aero gather), **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **237 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
 
 ## Key Capabilities
 
@@ -13,7 +13,7 @@ Chrono V3 (upgraded in `v4.3.0`) extends Chrono's single-source multi-vendor GPU
    - Supports optional smooth IPC floor barrier repulsion, Rayleigh damping, and Lean-verified $C^1$ Stribeck floor friction.
 2. **ISA-Aerodynamic Isometric Dihedral Cloth (`ChronoClothGPU`, `ClothReferenceSolver`):**
    - Graph-colored XPBD stretch constraints with Rayleigh damping + exact Müller (2007) isometric dihedral bending (`55–63` regs on CUDA, `61` VGPRs on RDNA2, `0B` spill).
-   - Coupled directly to Chrono's **ISA atmosphere (`compute_isa_air_density`)** for dissipative aerodynamic drag & tangential lift, plus **exact $O(V)$ 27-neighbor spatial-hash GPU self-collision** (`chrono_cloth_shash_build_f32` + `chrono_cloth_shash_contact_f32`, `0 B` spill/LDS) with 1-ring CSR exclusion.
+   - Coupled directly to ChronoLogic's **ISA atmosphere (`compute_isa_air_density`)** for dissipative aerodynamic drag & tangential lift, plus **exact $O(V)$ 27-neighbor spatial-hash GPU self-collision** (`chrono_cloth_shash_build_f32` + `chrono_cloth_shash_contact_f32`, `0 B` spill/LDS) with 1-ring CSR exclusion.
 3. **Exact Two-Way Rigid-Deformable Coupling (`RigidPrimitive`):**
    - Analytical sphere, box, and capsule SDF primitives with $C^1$ Stribeck friction cones and atomic 6D wrench accumulation conserving linear & angular momentum.
 4. **PhysX Deformable USD & Newton/Warp Soft-Body Importers:**
@@ -23,7 +23,7 @@ Chrono V3 (upgraded in `v4.3.0`) extends Chrono's single-source multi-vendor GPU
 
 ```python
 import numpy as np
-from chrono import (
+from chronologic import (
     AtmosphereConfig, ChronoClothGPU, ChronoSoftBodyGPU,
     ClothMaterial, RigidPrimitive, SoftBodyMaterial,
     make_cloth_grid, make_tet_box,
@@ -67,9 +67,9 @@ cl.close()
 
 Interleaved per-iteration XPBD contact projection yields **`0/8,640` residual inverted tets (`end J = +0.279`, `99.4%` volume retained)** on a 64-obstacle peg bed, **`0 → 0` inversions** across `40–1,715` tets, **`7.5×` fewer peak inversions** under 80% hydraulic press crush (`28 → 0`), and **`2.24×` lower cloth edge strain (`17.66%`)**:
 
-![Chrono V3 4x5 3D Shaded Soft-Body & Cloth Stress Filmstrip](/Chrono/figures/v3_soft_body_stress_filmstrip.png)
+![ChronoLogic V3 4x5 3D Shaded Soft-Body & Cloth Stress Filmstrip](/ChronoLogic/figures/v3_soft_body_stress_filmstrip.png)
 
-![Chrono V3 Complexity & Contact-Count Stress Telemetry Dashboard](/Chrono/figures/v3_complexity_and_contact_scaling.png)
+![ChronoLogic V3 Complexity & Contact-Count Stress Telemetry Dashboard](/ChronoLogic/figures/v3_complexity_and_contact_scaling.png)
 
 ### Batched V3 Soft-Body & Cloth Throughput (`substeps=4, iters=4`)
 
@@ -101,6 +101,6 @@ In **`v4.2.2–v4.2.3`**, nonlinear bottlenecks in deformable mesh setup, GPU cl
 | **CPU `ClothReferenceSolver.min_nonadjacent_clearance()`** | $O(V^2) \to O(V)$ adaptive 27-neighbor spatial hash w/ exact `min_d2 <= h^2` certificate | `10×10`: `27.08 → 1.40 ms` (`19.4×`); `20×20`: `414.82 → 10.25 ms` (`40.5×`); **`32×32` (`V=1,089`): `2,705.0 → 20.82 ms` (`129.9×` faster!)** | **`abs_err = 0.0`** (bit-exact) |
 | **Greedy Constraint Graph Coloring (`color_constraints_greedy`)** | $O(M \cdot K \cdot \Delta^2) \to O(M \cdot K)$ bitmask OR + `(~used) & (used + 1)` | `2,560` tets `13.65 → 4.48 ms` (`3.05×`); `8,640` tets `49.71 → 15.67 ms` (`3.17×`); **`20,480` tets `166.71 → 45.74 ms` (`3.64×` faster!)** | **`exact_color_match = True`** |
 
-## Shipped in V4.3.0: Stackless LBVH Render2Sim2Real, `ChronoBLAS` & `ChronoEngine v0.2.0`
+## Shipped in V4.3.0: Stackless LBVH Render2Sim2Real, `ChronoBLAS` & `ChronoLogic Engine v0.2.0`
 
-Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.3.0 stack: **[Render2Sim2Real & 6-Family Model Zoo](/Chrono/guides/v4-render2sim2real/)** (`7.46×` stackless LBVH mesh raycasting, `111.9×` GPU 3D bboxes, `40.3×` zero-copy `sync_geoms_to_ptr`, `0.30–0.73 ms` RB-SOR depth diffusion) and **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)** (`v0.2.0`, `40/40` zero-spill kernels, `9`-kernel `ChronoBLAS`, `317/317` pytest PASS).
+Deformable soft bodies and cloth integrate directly with ChronoLogic's shipped V4.3.0 stack: **[Render2Sim2Real & 6-Family Model Zoo](/ChronoLogic/guides/v4-render2sim2real/)** (`7.46×` stackless LBVH mesh raycasting, `111.9×` GPU 3D bboxes, `40.3×` zero-copy `sync_geoms_to_ptr`, `0.30–0.73 ms` RB-SOR depth diffusion) and **[`phystools/ChronoLogicEngine`](https://github.com/phystools/ChronoLogicEngine)** (`v0.2.0`, `40/40` zero-spill kernels, `9`-kernel `ChronoBLAS`, `317/317` pytest PASS).

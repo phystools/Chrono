@@ -3,15 +3,15 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "phystools-chrono"
+name = "chronologic"
 version = "4.3.0"
-description = "Chrono — Hardware-Roofline Multi-Vendor GPU Physics, PBR Render2Sim2Real & Zero-Copy Single-Pass ML/AI Compute Engine (CUDA, ROCm, Apple Metal, CPU iGPUs)"
+description = "ChronoLogic — Hardware-Roofline Multi-Vendor GPU Physics, PBR Render2Sim2Real & Zero-Copy Single-Pass ML/AI Compute Engine (CUDA, ROCm, Apple Metal, CPU iGPUs)"
 readme = "README.md"
 license = "LicenseRef-MITNC-1.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "phystools" }]
-keywords = ["robotics", "physics-simulation", "mujoco", "physx", "newton", "isaac-sim", "soft-body-physics", "cloth-simulation", "render2sim2real", "vla", "vlm", "diffusion-policy", "embodied-ai", "reinforcement-learning", "sim2real", "domain-randomization", "lean4", "gpu", "cuda", "rocm", "metal", "ppo"]
+keywords = ["chronologic", "robotics", "physics-simulation", "mujoco", "physx", "newton", "isaac-sim", "soft-body-physics", "cloth-simulation", "render2sim2real", "vla", "vlm", "diffusion-policy", "embodied-ai", "reinforcement-learning", "sim2real", "domain-randomization", "lean4", "gpu", "cuda", "rocm", "metal", "ppo"]
 dependencies = [
     "numpy>=1.24",
 ]
@@ -24,19 +24,23 @@ onnx = ["torch>=2.1", "onnx>=1.15"]
 benchmark = ["mujoco>=4.1.0", "mujoco-warp>=4.1.0", "torch>=2.1"]
 
 [project.urls]
-Homepage = "https://phystools.github.io/Chrono/"
-Repository = "https://github.com/phystools/Chrono"
-Documentation = "https://phystools.github.io/Chrono/"
-Issues = "https://github.com/phystools/Chrono/issues"
+Homepage = "https://phystools.github.io/ChronoLogic/"
+Repository = "https://github.com/phystools/ChronoLogic"
+Documentation = "https://phystools.github.io/ChronoLogic/"
+Issues = "https://github.com/phystools/ChronoLogic/issues"
 
 [project.scripts]
+chronologic-build = "chrono.build_cli:main"
+chronologic-convert = "chrono.convert_cli:main"
+chronologic-studio = "chrono.studio:main"
+chronologic-bench = "benchmarks.run_roofline_suite:main"
 chrono-build = "chrono.build_cli:main"
 chrono-convert = "chrono.convert_cli:main"
 chrono-studio = "chrono.studio:main"
 chrono-bench = "benchmarks.run_roofline_suite:main"
 
 [tool.setuptools.packages.find]
-include = ["chrono*", "benchmarks*"]
+include = ["chronologic*", "chrono*", "benchmarks*"]
 
 [tool.setuptools.package-data]
 "chrono" = ["native/*", "native/metal/*"]
