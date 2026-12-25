@@ -1,6 +1,6 @@
 ---
 title: V4 & V4.1 Render2Sim2Real, 6-Family Model Zoo & VLM Eval
-description: Headless batched GPU PBR Render2Sim2Real (2.32M FPS Blackwell), zero-copy PyTorch CUDA bridge, 6-family Non-PPO Model Zoo, 213 Lean 4 proofs, and live Qwen2.5-VL-7B photorealistic evaluations.
+description: Headless batched GPU PBR Render2Sim2Real (2.32M FPS Blackwell), zero-copy PyTorch CUDA bridge, 6-family Non-PPO Model Zoo, 222 Lean 4 proofs, and live Qwen2.5-VL-7B photorealistic evaluations.
 ---
 
 **Chrono V4 & V4.1** (`v4.1.0-alpha.1`) expand Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a full **Render2Sim2Real** visual simulator and **zero-copy GPU-accelerated embodied-AI** platform for **ACT**, **1-Step/2-Step Shortcut Consistency Flow & DDIM Diffusion**, **Vision-Language-Action (VLA)** models, **Latent World Models + GPU-Batched MPPI**, **FastTD3/SAC**, **Flash-SDPA Decision Transformers**, **live open-weights VLMs (`Qwen2.5-VL-7B-Instruct`)**, and **LeRobot** dataset export.
@@ -59,18 +59,18 @@ policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n
 
 ![Chrono V4.1 GPU Render2Sim2Real Speedup & 6-Family Non-PPO Model Acceleration](/Chrono/figures/v41_model_acceleration_bench.png)
 
-- **Parity & Test Suite (`39/39 PASSED`):** `39 passed, 0 failed, 0 skipped, 0 warnings` across V3 (7) + V4 (15) + V4.1 (17) tests on AMD RX 6800S ROCm, A100-SXM4-80GB, and RTX PRO 6000 Blackwell (`sm_120`); **`87/87`** zero-spill kernels across `sm_75..sm_120` & `gfx1032`; **`213`** zero-`sorry` Lean 4 theorems.
+- **Parity & Test Suite (`39/39 PASSED`):** `39 passed, 0 failed, 0 skipped, 0 warnings` across V3 (7) + V4 (15) + V4.1 (17) tests on AMD RX 6800S ROCm, A100-SXM4-80GB, and RTX PRO 6000 Blackwell (`sm_120`); **`113/113`** zero-spill kernels across `sm_75..sm_120` & `gfx1032..1103`; **`222`** zero-`sorry` Lean 4 theorems.
 
-### Batched GPU Render2Sim2Real: V4.0 A100 vs. V4.1 A100 vs. V4.1 Blackwell (`sm_120`)
+### Batched GPU Render2Sim2Real: V4.0 A100 vs. V4.1 A100 & Standalone V4.1 Blackwell (`sm_120`)
 
-| Workload (`Res`, `Cams`, `B`) | V4.0 A100-40GB | V4.1 A100-80GB | A100 V4.0 → V4.1 | **V4.1 Blackwell RTX PRO 6000** | Blackwell vs. V4.0 A100 |
-|---|---:|---:|---:|---:|---:|
-| `64×64`, `C=1`, `B=1,024` Rigid | `704,671 FPS` | `692,718 FPS` | `-1.7%` *(+GGX)* | **`2,320,899 FPS` (`9.51 GPix/s`)** | **`3.29×`** |
-| `64×64`, `C=1`, `B=1,024` **Rigid+Mesh512** | `332,048 FPS` | **`405,151 FPS`** | **`+22.0%`** | **`1,193,445 FPS` (`4.89 GPix/s`)** | **`3.59×`** |
-| `64×64`, `C=2`, `B=512` Rigid (Peak) | `747,138 FPS` | `733,838 FPS` | `-1.8%` *(+GGX)* | **`2,322,559 FPS` (`9.51 GPix/s`)** | **`3.11×`** |
-| `64×64`, `C=2`, `B=1,024` **Rigid+Mesh512** | `376,851 FPS` | **`443,070 FPS`** | **`+17.6%`** | **`1,350,315 FPS` (`5.53 GPix/s`)** | **`3.58×`** |
-| `128×128`, `C=2`, `B=1,024` Rigid | `188,542 FPS` | `184,783 FPS` | `-2.0%` *(+GGX)* | **`607,250 FPS` (`9.95 GPix/s`)** | **`3.22×`** |
-| `128×128`, `C=2`, `B=1,024` **Rigid+Mesh512** | `117,668 FPS` | **`131,584 FPS`** | **`+11.8%`** | **`416,218 FPS` (`6.82 GPix/s`)** | **`3.54×`** |
+| Workload (`Res`, `Cams`, `B`) | V4.0 A100-40GB | V4.1 A100-80GB | Same-Silicon A100 V4.0 → V4.1 | **V4.1 Blackwell RTX PRO 6000 (Standalone)** |
+|---|---:|---:|---:|---:|
+| `64×64`, `C=1`, `B=1,024` Rigid | `704,671 FPS` | `692,718 FPS` | `-1.7%` *(+GGX)* | **`2,320,899 FPS` (`9.51 GPix/s`)** |
+| `64×64`, `C=1`, `B=1,024` **Rigid+Mesh512** | `332,048 FPS` | **`405,151 FPS`** | **`+22.0%`** | **`1,193,445 FPS` (`4.89 GPix/s`)** |
+| `64×64`, `C=2`, `B=512` Rigid (Peak) | `747,138 FPS` | `733,838 FPS` | `-1.8%` *(+GGX)* | **`2,322,559 FPS` (`9.51 GPix/s`)** |
+| `64×64`, `C=2`, `B=1,024` **Rigid+Mesh512** | `376,851 FPS` | **`443,070 FPS`** | **`+17.6%`** | **`1,350,315 FPS` (`5.53 GPix/s`)** |
+| `128×128`, `C=2`, `B=1,024` Rigid | `188,542 FPS` | `184,783 FPS` | `-2.0%` *(+GGX)* | **`607,250 FPS` (`9.95 GPix/s`)** |
+| `128×128`, `C=2`, `B=1,024` **Rigid+Mesh512** | `117,668 FPS` | **`131,584 FPS`** | **`+11.8%`** | **`416,218 FPS` (`6.82 GPix/s`)** |
 
 ### Six-Family Non-PPO Acceleration (`Blackwell RTX PRO 6000` & `A100-80GB`, `B=256`)
 

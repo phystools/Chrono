@@ -227,10 +227,15 @@ class ChronoVecEnv:
         self._ctrl = np.zeros((self.num_envs, self.act_dim), dtype=np.float32)
 
     def _default_qpos0(self) -> np.ndarray:
+        if getattr(self.md, "qpos0", None) is not None and self.md.qpos0.size == self.md.nq:
+            return self.md.qpos0.astype(np.float32).copy()
         q0 = np.zeros((self.md.nq,), dtype=np.float32)
-        if self.md.nq >= 7 and self.md.nb > 0 and int(self.md.body_jnt_type[0]) == 0:
-            q0[0:3] = self.md.body_pos[0:3]
-            q0[3:7] = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        for bi in range(self.md.nb):
+            if int(self.md.body_jnt_type[bi]) == 0:
+                qa = int(self.md.body_qpos_adr[bi])
+                if qa >= 0 and qa + 7 <= self.md.nq:
+                    q0[qa : qa + 3] = self.md.body_pos[bi]
+                    q0[qa + 3 : qa + 7] = self.md.body_quat[bi]
         return q0
 
     def _build_obs(self, st: dict[str, np.ndarray]) -> np.ndarray:

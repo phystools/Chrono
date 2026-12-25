@@ -7,6 +7,7 @@ import ChronoProofs.Hyperelasticity
 import ChronoProofs.XPBDConvergence
 import ChronoProofs.DeformableContact
 import ChronoProofs.Render2Sim2Real
+import ChronoProofs.MuJoCoContactLaw
 
 /-!
 # ChronoProofs — Root Formal Verification Module for Chrono v2.0 / V3 / V4

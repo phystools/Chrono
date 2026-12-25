@@ -3,7 +3,7 @@ title: V3 Soft Bodies & Cloth
 description: Lean-verified matrix-free batched GPU Stable Neo-Hookean soft bodies, ISA-aerodynamic cloth, two-way rigid coupling, and V2.1 many-contact scaling.
 ---
 
-Chrono V3 (upgraded in `v4.2.3`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies**, **ISA-aerodynamic dihedral cloth**, **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **213 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
+Chrono V3 (upgraded in `v4.2.4`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies**, **ISA-aerodynamic dihedral cloth**, **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **222 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
 
 ## Key Capabilities
 
@@ -101,6 +101,6 @@ In **`v4.2.2–v4.2.3`**, nonlinear bottlenecks in deformable mesh setup, GPU cl
 | **CPU `ClothReferenceSolver.min_nonadjacent_clearance()`** | $O(V^2) \to O(V)$ adaptive 27-neighbor spatial hash w/ exact `min_d2 <= h^2` certificate | `10×10`: `27.08 → 1.40 ms` (`19.4×`); `20×20`: `414.82 → 10.25 ms` (`40.5×`); **`32×32` (`V=1,089`): `2,705.0 → 20.82 ms` (`129.9×` faster!)** | **`abs_err = 0.0`** (bit-exact) |
 | **Greedy Constraint Graph Coloring (`color_constraints_greedy`)** | $O(M \cdot K \cdot \Delta^2) \to O(M \cdot K)$ bitmask OR + `(~used) & (used + 1)` | `2,560` tets `13.65 → 4.48 ms` (`3.05×`); `8,640` tets `49.71 → 15.67 ms` (`3.17×`); **`20,480` tets `166.71 → 45.74 ms` (`3.64×` faster!)** | **`exact_color_match = True`** |
 
-## Shipped in V4.1 & V4.2.3: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoEngine v0.1.3`
+## Shipped in V4.1 & V4.2.4: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoEngine v0.1.4`
 
-Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.1 & V4.2.3 stack: **[V4 & V4.1 Render2Sim2Real & 6-Family Model Zoo](/Chrono/guides/v4-render2sim2real/)** (`1,350,315 FPS` `+512`-tri deformable mesh rendering on RTX PRO 6000 Blackwell via non-blocking GPU-event D2D sync + live `Qwen2.5-VL-7B` deformable physics QA) and **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)** (`24/24` zero-spill ML/VM/CUDA-SASS/PTX→RDNA2 compute core).
+Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.1 & V4.2.4 stack: **[V4 & V4.1 Render2Sim2Real & 6-Family Model Zoo](/Chrono/guides/v4-render2sim2real/)** (`1,350,315 FPS` `+512`-tri deformable mesh rendering on RTX PRO 6000 Blackwell via non-blocking GPU-event D2D sync + live `Qwen2.5-VL-7B` deformable physics QA) and **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)** (`24/24` zero-spill ML/VM/CUDA-SASS/PTX→RDNA2 compute core).

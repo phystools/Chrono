@@ -1,6 +1,6 @@
 # Chrono V3 — Lean-Verified Matrix-Free GPU Soft Bodies & Cloth
 
-Chrono V3 (upgraded in `v4.2.3`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies**, **ISA-aerodynamic dihedral cloth**, **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **213 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
+Chrono V3 (upgraded in `v4.2.4`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies**, **ISA-aerodynamic dihedral cloth**, **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **222 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
 
 ---
 
@@ -141,8 +141,8 @@ In **`v4.2.2–v4.2.3`**, every remaining nonlinear bottleneck in deformable mes
 
 ---
 
-## Shipped in V4.1 & V4.2.3: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoEngine v0.1.3`
+## Shipped in V4.1 & V4.2.4: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoEngine v0.1.4`
 
-Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.1 & V4.2.3 stack:
+Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.1 & V4.2.4 stack:
 - **Zero-Copy PBR Mesh Rendering ([V4 & V4.1 Guide](V4_RENDER2SIM2REAL_AND_VLA.md)):** Non-blocking GPU-event D2D vertex sync feeds live V3 soft-body & cloth meshes straight into `ChronoRendererGPU` (`1,350,315 FPS` `+512`-tri deformable mesh on RTX PRO 6000 Blackwell, `0 B` SMEM mesh pass) and live `Qwen2.5-VL-7B` deformable physics QA.
-- **Zero-Copy 6-Family Non-PPO Zoo & `ChronoEngine v0.1.3`:** Train ACT, 1-Step Consistency Flow, VLAs, World Models + GPU-MPPI, FastTD3/SAC, and Decision Transformers directly over GPU state, or use `ChronoEngine`'s standalone `24/24` zero-spill ML/VM/CUDA-SASS/PTX→RDNA2 compute core.
+- **Zero-Copy 6-Family Non-PPO Zoo & `ChronoEngine v0.1.4`:** Train ACT, 1-Step Consistency Flow, VLAs, World Models + GPU-MPPI, FastTD3/SAC, and Decision Transformers directly over GPU state, or use `ChronoEngine`'s standalone `24/24` zero-spill ML/VM/CUDA-SASS/PTX→RDNA2 compute core.

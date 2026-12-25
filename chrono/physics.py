@@ -133,6 +133,25 @@ class ChronoPhysics:
         if hasattr(d, "hsim_upload_jnt_tau_lim"):
             d.hsim_upload_jnt_tau_lim.argtypes = [c_void_p, c_void_p]
             d.hsim_upload_jnt_tau_lim.restype = c_int
+        if hasattr(d, "hsim_upload_v424_contacts"):
+            d.hsim_upload_v424_contacts.argtypes = [
+                c_void_p,
+                c_int32,
+                c_void_p, c_void_p, c_void_p, c_void_p,
+                c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
+                c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
+                c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
+                c_int32,
+                c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
+                c_int32,
+                c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
+            ]
+            d.hsim_upload_v424_contacts.restype = c_int
+        if hasattr(d, "hsim_get_contacts"):
+            d.hsim_get_contacts.argtypes = [
+                c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, c_void_p,
+            ]
+            d.hsim_get_contacts.restype = c_int
         if hasattr(d, "hsim_set_physics_v2"):
             d.hsim_set_physics_v2.argtypes = [
                 c_void_p,
@@ -249,6 +268,60 @@ class ChronoPhysics:
         if md.jnt_tau_lim is not None and hasattr(self._dll, "hsim_upload_jnt_tau_lim"):
             rc_j = self._dll.hsim_upload_jnt_tau_lim(self._h, _keep_ptr(keep, md.jnt_tau_lim, np.float32))
             assert rc_j == 0, "hsim_upload_jnt_tau_lim failed"
+        if hasattr(self._dll, "hsim_upload_v424_contacts"):
+            n_fr = int(getattr(md, "n_free_roots", 0))
+            if n_fr == 0 and md.nb > 0 and int(md.body_jnt_type[0]) == 0:
+                n_fr = 1
+            fr_body = getattr(md, "free_root_body", None)
+            if fr_body is None and n_fr > 0:
+                fr_body = np.where(md.body_jnt_type == 0)[0].astype(np.int32)
+            b_ridx = getattr(md, "body_root_idx", None)
+            if b_ridx is None:
+                b_ridx = np.zeros((md.nb,), dtype=np.int32) if n_fr == 1 else np.full((md.nb,), -1, dtype=np.int32)
+            rc_c = self._dll.hsim_upload_v424_contacts(
+                self._h,
+                int(n_fr),
+                _keep_ptr(keep, getattr(md, "body_qpos_adr", None), np.int32),
+                _keep_ptr(keep, getattr(md, "body_dof_adr", None), np.int32),
+                _keep_ptr(keep, b_ridx, np.int32),
+                _keep_ptr(keep, fr_body if (fr_body is not None and fr_body.size > 0) else None, np.int32),
+                _keep_ptr(keep, getattr(md, "rg_floor_active", None), np.int32),
+                _keep_ptr(keep, getattr(md, "rg_floor_mu", None), np.float32),
+                _keep_ptr(keep, getattr(md, "rg_floor_solref", None), np.float32),
+                _keep_ptr(keep, getattr(md, "rg_floor_solimp", None), np.float32),
+                _keep_ptr(keep, getattr(md, "rg_floor_margin", None), np.float32),
+                _keep_ptr(keep, getattr(md, "rg_contype", None), np.int32),
+                _keep_ptr(keep, getattr(md, "rg_conaffinity", None), np.int32),
+                _keep_ptr(keep, getattr(md, "rg_friction", None), np.float32),
+                _keep_ptr(keep, getattr(md, "rg_solref", None), np.float32),
+                _keep_ptr(keep, getattr(md, "rg_solimp", None), np.float32),
+                _keep_ptr(keep, getattr(md, "rg_margin", None), np.float32),
+                _keep_ptr(keep, getattr(md, "rg_priority", None), np.int32),
+                _keep_ptr(keep, getattr(md, "rg_solmix", None), np.float32),
+                _keep_ptr(keep, getattr(md, "wg_contype", None) if md.n_wall_geom > 0 else None, np.int32),
+                _keep_ptr(keep, getattr(md, "wg_conaffinity", None) if md.n_wall_geom > 0 else None, np.int32),
+                _keep_ptr(keep, getattr(md, "wg_mu_arr", None) if md.n_wall_geom > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "wg_solref", None) if md.n_wall_geom > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "wg_solimp", None) if md.n_wall_geom > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "wg_margin", None) if md.n_wall_geom > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "wg_priority", None) if md.n_wall_geom > 0 else None, np.int32),
+                _keep_ptr(keep, getattr(md, "wg_solmix", None) if md.n_wall_geom > 0 else None, np.float32),
+                int(getattr(md, "n_dyn_pairs", 0)),
+                _keep_ptr(keep, getattr(md, "dp_g1", None) if getattr(md, "n_dyn_pairs", 0) > 0 else None, np.int32),
+                _keep_ptr(keep, getattr(md, "dp_g2", None) if getattr(md, "n_dyn_pairs", 0) > 0 else None, np.int32),
+                _keep_ptr(keep, getattr(md, "dp_mu", None) if getattr(md, "n_dyn_pairs", 0) > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "dp_solref", None) if getattr(md, "n_dyn_pairs", 0) > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "dp_solimp", None) if getattr(md, "n_dyn_pairs", 0) > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "dp_margin", None) if getattr(md, "n_dyn_pairs", 0) > 0 else None, np.float32),
+                int(getattr(md, "n_rw_pairs", 0)),
+                _keep_ptr(keep, getattr(md, "rw_rg", None) if getattr(md, "n_rw_pairs", 0) > 0 else None, np.int32),
+                _keep_ptr(keep, getattr(md, "rw_wg", None) if getattr(md, "n_rw_pairs", 0) > 0 else None, np.int32),
+                _keep_ptr(keep, getattr(md, "rw_mu", None) if getattr(md, "n_rw_pairs", 0) > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "rw_solref", None) if getattr(md, "n_rw_pairs", 0) > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "rw_solimp", None) if getattr(md, "n_rw_pairs", 0) > 0 else None, np.float32),
+                _keep_ptr(keep, getattr(md, "rw_margin", None) if getattr(md, "n_rw_pairs", 0) > 0 else None, np.float32),
+            )
+            assert rc_c == 0, "hsim_upload_v424_contacts failed"
 
     def set_physics_config(self, cfg: PhysicsConfig) -> None:
         """Apply Chrono v2.0 `--light` / `--accurate` atmosphere, contact & motor settings on GPU."""
@@ -380,6 +453,46 @@ class ChronoPhysics:
             c_void_p(out["ncon"].ctypes.data),
         )
         assert rc == 0
+        return out
+
+    def get_contacts(self, env_idx: int | None = None) -> dict[str, np.ndarray | int]:
+        """Read back active per-env contact manifolds `(pos, normal, depth, force, bodies)` from GPU.
+
+        When `env_idx` is `None`, returns batched arrays of shape `(B, 32, ...)`.
+        When `env_idx` is an integer, returns single-env arrays sliced to `[:ncon]` with scalar `int` `ncon`.
+        """
+        if not hasattr(self._dll, "hsim_get_contacts"):
+            raise NotImplementedError("chrono_physics_host does not export hsim_get_contacts; rebuild native library")
+        B = self.B
+        out = {
+            "ncon": np.empty((B,), dtype=np.int32),
+            "pos": np.empty((B, 32, 3), dtype=np.float32),
+            "normal": np.empty((B, 32, 3), dtype=np.float32),
+            "depth": np.empty((B, 32), dtype=np.float32),
+            "force": np.empty((B, 32, 3), dtype=np.float32),
+            "bodies": np.empty((B, 32, 2), dtype=np.int32),
+        }
+        rc = self._dll.hsim_get_contacts(
+            self._h,
+            c_void_p(out["ncon"].ctypes.data),
+            c_void_p(out["pos"].ctypes.data),
+            c_void_p(out["normal"].ctypes.data),
+            c_void_p(out["depth"].ctypes.data),
+            c_void_p(out["force"].ctypes.data),
+            c_void_p(out["bodies"].ctypes.data),
+        )
+        assert rc == 0
+        if env_idx is not None:
+            e = int(env_idx)
+            nc = int(out["ncon"][e])
+            return {
+                "ncon": nc,
+                "pos": out["pos"][e, :nc].copy(),
+                "normal": out["normal"][e, :nc].copy(),
+                "depth": out["depth"][e, :nc].copy(),
+                "force": out["force"][e, :nc].copy(),
+                "bodies": out["bodies"][e, :nc].copy(),
+            }
         return out
 
     @property

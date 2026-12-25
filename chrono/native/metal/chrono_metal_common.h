@@ -43,6 +43,7 @@ using namespace metal;
 #define HS_ENV_NONE       (-1)
 #define HS_ENV_FLOOR      (-2)
 #define HS_ENV_WALL       (-3)
+#define HS_ENV_DYN        (-4)
 
 #define HS_PART_FINGERTIP 1
 #define HS_PART_WRIST     6
@@ -442,6 +443,54 @@ struct HsModelDev {
     const device float* motor_thermal_scale;
     const device float* motor_coulomb_fric;
     const device float* motor_backlash;
+
+    // Chrono v4.2.4 Multi-Free-Body + Full MuJoCo Contact Parameters
+    int                 n_free_roots;
+    int                 n_dyn_pairs;
+    int                 n_rw_pairs;
+    int                 _pad_v424;
+    const device int*   body_qpos_adr;
+    const device int*   body_dof_adr;
+    const device int*   body_root_idx;
+    const device int*   free_root_body;
+
+    const device int*   rg_floor_active;
+    const device float* rg_floor_mu;
+    const device float* rg_floor_solref;
+    const device float* rg_floor_solimp;
+    const device float* rg_floor_margin;
+
+    const device int*   rg_contype;
+    const device int*   rg_conaffinity;
+    const device float* rg_friction;
+    const device float* rg_solref;
+    const device float* rg_solimp;
+    const device float* rg_margin;
+    const device int*   rg_priority;
+    const device float* rg_solmix;
+
+    const device int*   wg_contype;
+    const device int*   wg_conaffinity;
+    const device float* wg_mu_arr;
+    const device float* wg_solref;
+    const device float* wg_solimp;
+    const device float* wg_margin;
+    const device int*   wg_priority;
+    const device float* wg_solmix;
+
+    const device int*   dp_g1;
+    const device int*   dp_g2;
+    const device float* dp_mu;
+    const device float* dp_solref;
+    const device float* dp_solimp;
+    const device float* dp_margin;
+
+    const device int*   rw_rg;
+    const device int*   rw_wg;
+    const device float* rw_mu;
+    const device float* rw_solref;
+    const device float* rw_solimp;
+    const device float* rw_margin;
 };
 
 struct HsStateDev {
@@ -565,10 +614,93 @@ struct HsParamBatch {
 
 #define SOA(ptr, idx, B, e) ((ptr)[static_cast<ulong>(idx) * static_cast<ulong>(B) + static_cast<ulong>(e)])
 #define PHYS32(ptr, idx, stride_f, e) ((ptr)[((static_cast<ulong>((e) >> 5) * static_cast<ulong>(stride_f) + static_cast<ulong>(idx)) << 5) + ((e) & 31u)])
-// Chrono compact 128-bit float4 (48B, 12-float) per-env contact workspace + warm-start
-#define CON_F12(S, fld, c, e) ((S).con_f[(static_cast<ulong>(e) * HS_MAX_CON + static_cast<ulong>(c)) * 12ul + static_cast<ulong>(fld)])
+// Chrono compact 128-bit float4 (64B cache-line aligned, 16-float) per-env contact workspace + warm-start
+#define CON_F16(S, fld, c, e) ((S).con_f[(static_cast<ulong>(e) * HS_MAX_CON + static_cast<ulong>(c)) * 16ul + static_cast<ulong>(fld)])
 #define WS_KEY(S, c, e) ((S).ws_key[static_cast<ulong>(e) * HS_MAX_CON + static_cast<ulong>(c)])
 #define WS_LAM(S, fld, c, e) ((S).ws_lam[(static_cast<ulong>(e) * HS_MAX_CON + static_cast<ulong>(c)) * 3ul + static_cast<ulong>(fld)])
+
+inline float4 hs_make_c3_mujoco_mtl(
+    int b2_g2, float sr0, float sr1,
+    float d0, float dw, float width, float mid, float power,
+    float dt, float depth)
+{
+    d0 = hs_clampf(d0, 1e-4f, 0.9999f);
+    dw = hs_clampf(dw, 1e-4f, 0.9999f);
+    mid = hs_clampf(mid, 1e-4f, 0.9999f);
+    if (power < 1.0f) power = 1.0f;
+    float imp;
+    if (width <= 1e-9f || depth >= width) {
+        imp = dw;
+    } else if (depth <= 0.0f) {
+        imp = d0;
+    } else {
+        float x = depth / width;
+        float y;
+        if (power == 1.0f) {
+            y = x;
+        } else if (power == 2.0f) {
+            if (x <= mid) {
+                y = (x * x) / mid;
+            } else {
+                float xm = 1.0f - x;
+                y = 1.0f - (xm * xm) / (1.0f - mid);
+            }
+        } else {
+            if (x <= mid) {
+                y = pow(x, power) / pow(mid, power - 1.0f);
+            } else {
+                y = 1.0f - pow(1.0f - x, power) / pow(1.0f - mid, power - 1.0f);
+            }
+        }
+        imp = d0 + y * (dw - d0);
+    }
+    imp = hs_clampf(imp, 1e-4f, 0.9999f);
+    float dmax = fmax(d0, dw);
+    float K_eff, B_eff;
+    if (sr0 > 0.0f && sr1 > 0.0f) {
+        float tc = fmax(sr0, 2.0f * dt);
+        float inv_d_tc = 1.0f / (dmax * tc);
+        B_eff = 2.0f * inv_d_tc;
+        float inv_dr = 1.0f / fmax(sr1, 1e-4f);
+        K_eff = (inv_d_tc * inv_d_tc) * (inv_dr * inv_dr) * imp;
+    } else {
+        K_eff = (sr0 <= 0.0f) ? ((-sr0 / (dmax * dmax)) * imp) : 0.0f;
+        B_eff = (sr1 <= 0.0f) ? (-sr1 / dmax) : 0.0f;
+    }
+    return float4(as_type<float>(b2_g2), K_eff, B_eff, imp);
+}
+
+inline float4 hs_make_c3_legacy_mtl(int b2_g2) {
+    return float4(as_type<float>(b2_g2), 0.0f, 0.0f, 0.0f);
+}
+
+inline int hs_pack_b2g2_mtl(int b2, int g2) {
+    return (b2 < 0) ? -1 : ((b2 & 0xFFFF) | ((g2 & 0xFFFF) << 16));
+}
+
+inline void sym6_cholesky_solve_L_root_mtl(
+    const device float* L_root, uint e, int r, int nr, thread const float b[6], thread float x[6])
+{
+    int nr_eff = (nr > 0) ? nr : 1;
+    const device float* L_e = L_root
+        + (((static_cast<ulong>(e >> 5) * static_cast<ulong>(nr_eff) + static_cast<ulong>(r)) * 21ul) << 5)
+        + static_cast<ulong>(e & 31u) * 21ul;
+    float y[6];
+    for (int i = 0; i < 6; ++i) {
+        float s = b[i];
+        for (int k = 0; k < i; ++k) {
+            s = fma(-L_e[sym6_idx(k, i)], y[k], s);
+        }
+        y[i] = s * L_e[sym6_idx(i, i)];
+    }
+    for (int i = 5; i >= 0; --i) {
+        float s = y[i];
+        for (int k = i + 1; k < 6; ++k) {
+            s = fma(-L_e[sym6_idx(i, k)], x[k], s);
+        }
+        x[i] = s * L_e[sym6_idx(i, i)];
+    }
+}
 
 inline uint hs_pack_ci_mtl(int b, int g, int etag) {
     return ((static_cast<uint>(b) & 0x3FFu) << 22)

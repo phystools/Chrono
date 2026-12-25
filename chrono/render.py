@@ -597,10 +597,16 @@ def pack_geoms_for_render(
     if isinstance(source, ChronoModelData):
         md = source
         if qpos is None:
-            q = np.zeros((B, md.nq), dtype=np.float64)
-            if md.nq >= 7 and md.nb > 0 and int(md.body_jnt_type[0]) == 0:
-                q[:, 0:3] = md.body_pos[0]
-                q[:, 3:7] = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+            if getattr(md, "qpos0", None) is not None and md.qpos0.size == md.nq:
+                q = np.broadcast_to(md.qpos0.astype(np.float64)[None, :], (B, md.nq)).copy()
+            else:
+                q = np.zeros((B, md.nq), dtype=np.float64)
+                for bi in range(md.nb):
+                    if int(md.body_jnt_type[bi]) == 0:
+                        qa = int(md.body_qpos_adr[bi])
+                        if qa >= 0 and qa + 7 <= md.nq:
+                            q[:, qa : qa + 3] = md.body_pos[bi]
+                            q[:, qa + 3 : qa + 7] = md.body_quat[bi]
         else:
             q = np.asarray(qpos, dtype=np.float64)
             if q.ndim == 1:

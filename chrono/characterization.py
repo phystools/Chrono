@@ -595,6 +595,7 @@ def load_robot_model(
     characterization: RobotCharacterization | str | Path | None = None,
     floating_base: bool = True,
     add_floor: bool = True,
+    on_mesh: str = "warn",
 ) -> tuple[ChronoModelData, PhysicsConfig | None]:
     """Universal Chrono v2.0 robot loader supporting `.xml` (MJCF), `.urdf`, `.sdf`, and `.usda`.
 
@@ -604,13 +605,13 @@ def load_robot_model(
     p = Path(path)
     ext = p.suffix.lower()
     if ext == ".xml":
-        md = extract_mujoco_model(p)
+        md = extract_mujoco_model(p, on_mesh=on_mesh)  # type: ignore[arg-type]
     elif ext == ".urdf":
-        md = extract_mujoco_model(urdf_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor))
+        md = extract_mujoco_model(urdf_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor), on_mesh=on_mesh)  # type: ignore[arg-type]
     elif ext == ".sdf":
-        md = extract_mujoco_model(sdf_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor))
+        md = extract_mujoco_model(sdf_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor), on_mesh=on_mesh)  # type: ignore[arg-type]
     elif ext in (".usda", ".usd", ".usdc"):
-        md = extract_mujoco_model(usda_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor))
+        md = extract_mujoco_model(usda_to_mjcf_xml(p, floating_base=floating_base, add_floor=add_floor), on_mesh=on_mesh)  # type: ignore[arg-type]
     else:
         raise ValueError(f"Unsupported robot format '{ext}' (expected .xml, .urdf, .sdf, or .usda/.usd/.usdc)")
 

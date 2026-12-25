@@ -140,6 +140,54 @@ struct HsModelDev {
     const float*   motor_thermal_scale;
     const float*   motor_coulomb_fric;
     const float*   motor_backlash;
+
+    // Chrono v4.2.4 Multi-Free-Body + Full MuJoCo Contact Parameters
+    int32_t        n_free_roots;
+    int32_t        n_dyn_pairs;
+    int32_t        n_rw_pairs;
+    int32_t        _pad_v424;
+    const int32_t* body_qpos_adr;
+    const int32_t* body_dof_adr;
+    const int32_t* body_root_idx;
+    const int32_t* free_root_body;
+
+    const int32_t* rg_floor_active;
+    const float*   rg_floor_mu;
+    const float*   rg_floor_solref;
+    const float*   rg_floor_solimp;
+    const float*   rg_floor_margin;
+
+    const int32_t* rg_contype;
+    const int32_t* rg_conaffinity;
+    const float*   rg_friction;
+    const float*   rg_solref;
+    const float*   rg_solimp;
+    const float*   rg_margin;
+    const int32_t* rg_priority;
+    const float*   rg_solmix;
+
+    const int32_t* wg_contype;
+    const int32_t* wg_conaffinity;
+    const float*   wg_mu_arr;
+    const float*   wg_solref;
+    const float*   wg_solimp;
+    const float*   wg_margin;
+    const int32_t* wg_priority;
+    const float*   wg_solmix;
+
+    const int32_t* dp_g1;
+    const int32_t* dp_g2;
+    const float*   dp_mu;
+    const float*   dp_solref;
+    const float*   dp_solimp;
+    const float*   dp_margin;
+
+    const int32_t* rw_rg;
+    const int32_t* rw_wg;
+    const float*   rw_mu;
+    const float*   rw_solref;
+    const float*   rw_solimp;
+    const float*   rw_margin;
 };
 
 // Must match `HsStateDev` in `gpu_physics.gpu` layout byte-for-byte!
@@ -238,6 +286,7 @@ struct HyperSimCtx {
     int32_t nv = HS_NV;
     int32_t nu = HS_NU;
     size_t  cap_br_slots = 0u;
+    size_t  cap_free_roots = 1u;
     HsModelDev M{};
     HsStateDev S{};
     HsModelDev* d_M = nullptr;
@@ -462,7 +511,7 @@ HS_EXPORT void* hsim_create_generic(
         alloc_dev(ctx, S.max_pen, Bs) &&
         alloc_dev(ctx, S.ncon, Bs) &&
         alloc_dev(ctx, S.con_i, 0, false) &&
-        alloc_dev(ctx, S.con_f, static_cast<size_t>(12 * HS_MAX_CON) * Bs_pad, false) &&
+        alloc_dev(ctx, S.con_f, static_cast<size_t>(16 * HS_MAX_CON) * Bs_pad, false) &&
         alloc_dev(ctx, S.ws_nc, Bs, true) &&
         alloc_dev(ctx, S.ws_key, static_cast<size_t>(HS_MAX_CON) * Bs_pad, false) &&
         alloc_dev(ctx, S.ws_lam, static_cast<size_t>(3 * HS_MAX_CON) * Bs_pad, false) &&
@@ -666,8 +715,11 @@ HS_EXPORT int hsim_upload_model(
             }
         }
         for (int bb = 0; bb < nb; ++bb) {
-            bool is_br = (bb == 0) || ((bb < 64) ? (((M.br_lo >> bb) & 1ULL) != 0ULL) : (((M.br_hi >> (bb - 64)) & 1ULL) != 0ULL));
-            if (is_br) br_slots[bb] = n_br++;
+            bool is_br = (bb == 0) || (body_parent[bb] < 0) || ((bb < 64) ? (((M.br_lo >> bb) & 1ULL) != 0ULL) : (((M.br_hi >> (bb - 64)) & 1ULL) != 0ULL));
+            if (is_br) {
+                if (bb < 64) M.br_lo |= (1ULL << bb); else M.br_hi |= (1ULL << (bb - 64));
+                br_slots[bb] = n_br++;
+            }
         }
     } else {
         for (int bb = 0; bb < nb; ++bb) br_slots[bb] = bb;
@@ -691,6 +743,48 @@ HS_EXPORT int hsim_upload_model(
     M.motor_thermal_scale = nullptr;
     M.motor_coulomb_fric = nullptr;
     M.motor_backlash = nullptr;
+    // Reset v4.2.4 multi-free-body & full MuJoCo contact fields cleanly on re-upload
+    M.n_free_roots = 0;
+    M.n_dyn_pairs = 0;
+    M.n_rw_pairs = 0;
+    M._pad_v424 = 0;
+    M.body_qpos_adr = nullptr;
+    M.body_dof_adr = nullptr;
+    M.body_root_idx = nullptr;
+    M.free_root_body = nullptr;
+    M.rg_floor_active = nullptr;
+    M.rg_floor_mu = nullptr;
+    M.rg_floor_solref = nullptr;
+    M.rg_floor_solimp = nullptr;
+    M.rg_floor_margin = nullptr;
+    M.rg_contype = nullptr;
+    M.rg_conaffinity = nullptr;
+    M.rg_friction = nullptr;
+    M.rg_solref = nullptr;
+    M.rg_solimp = nullptr;
+    M.rg_margin = nullptr;
+    M.rg_priority = nullptr;
+    M.rg_solmix = nullptr;
+    M.wg_contype = nullptr;
+    M.wg_conaffinity = nullptr;
+    M.wg_mu_arr = nullptr;
+    M.wg_solref = nullptr;
+    M.wg_solimp = nullptr;
+    M.wg_margin = nullptr;
+    M.wg_priority = nullptr;
+    M.wg_solmix = nullptr;
+    M.dp_g1 = nullptr;
+    M.dp_g2 = nullptr;
+    M.dp_mu = nullptr;
+    M.dp_solref = nullptr;
+    M.dp_solimp = nullptr;
+    M.dp_margin = nullptr;
+    M.rw_rg = nullptr;
+    M.rw_wg = nullptr;
+    M.rw_mu = nullptr;
+    M.rw_solref = nullptr;
+    M.rw_solimp = nullptr;
+    M.rw_margin = nullptr;
     // Precompute per-body aerodynamic cross-section areas from collision geoms
     std::vector<float> aero_area(static_cast<size_t>(nb), 0.008f);
     if (rg_body && rg_type && rg_size && n_rob_geom > 0) {
@@ -866,6 +960,115 @@ HS_EXPORT int hsim_upload_jnt_tau_lim(void* handle, const float* jnt_tau_lim) {
     }
     size_t nu_sz = static_cast<size_t>(ctx->nu > 0 ? ctx->nu : 0);
     if (!upload_const(ctx, M.jnt_tau_lim, jnt_tau_lim, nu_sz)) return -1;
+    return ctx->gpu->memcpy_h2d(ctx->d_M, &ctx->M, sizeof(HsModelDev)) ? 0 : -1;
+}
+
+HS_EXPORT int hsim_upload_v424_contacts(
+    void* handle,
+    int32_t n_free_roots,
+    const int32_t* body_qpos_adr,
+    const int32_t* body_dof_adr,
+    const int32_t* body_root_idx,
+    const int32_t* free_root_body,
+    const int32_t* rg_floor_active,
+    const float*   rg_floor_mu,
+    const float*   rg_floor_solref,
+    const float*   rg_floor_solimp,
+    const float*   rg_floor_margin,
+    const int32_t* rg_contype,
+    const int32_t* rg_conaffinity,
+    const float*   rg_friction,
+    const float*   rg_solref,
+    const float*   rg_solimp,
+    const float*   rg_margin,
+    const int32_t* rg_priority,
+    const float*   rg_solmix,
+    const int32_t* wg_contype,
+    const int32_t* wg_conaffinity,
+    const float*   wg_mu_arr,
+    const float*   wg_solref,
+    const float*   wg_solimp,
+    const float*   wg_margin,
+    const int32_t* wg_priority,
+    const float*   wg_solmix,
+    int32_t        n_dyn_pairs,
+    const int32_t* dp_g1,
+    const int32_t* dp_g2,
+    const float*   dp_mu,
+    const float*   dp_solref,
+    const float*   dp_solimp,
+    const float*   dp_margin,
+    int32_t        n_rw_pairs,
+    const int32_t* rw_rg,
+    const int32_t* rw_wg,
+    const float*   rw_mu,
+    const float*   rw_solref,
+    const float*   rw_solimp,
+    const float*   rw_margin)
+{
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx) return -1;
+    invalidate_step_graph(ctx);
+    auto& M = ctx->M;
+    const size_t nb = static_cast<size_t>(M.nb > 0 ? M.nb : 0);
+    const size_t nrg = static_cast<size_t>(M.n_rob_geom > 0 ? M.n_rob_geom : 0);
+    const size_t nwg = static_cast<size_t>(M.n_wall_geom > 0 ? M.n_wall_geom : 0);
+    const size_t nfr = static_cast<size_t>(n_free_roots > 0 ? n_free_roots : 0);
+    const size_t ndp = static_cast<size_t>(n_dyn_pairs > 0 ? n_dyn_pairs : 0);
+    const size_t nrw = static_cast<size_t>(n_rw_pairs > 0 ? n_rw_pairs : 0);
+
+    M.n_free_roots = n_free_roots;
+    M.n_dyn_pairs  = n_dyn_pairs;
+    M.n_rw_pairs   = n_rw_pairs;
+    M._pad_v424    = 0;
+
+    bool ok =
+        upload_const(ctx, M.body_qpos_adr, body_qpos_adr, nb) &&
+        upload_const(ctx, M.body_dof_adr, body_dof_adr, nb) &&
+        upload_const(ctx, M.body_root_idx, body_root_idx, nb) &&
+        upload_const(ctx, M.free_root_body, free_root_body, nfr) &&
+        upload_const(ctx, M.rg_floor_active, rg_floor_active, nrg) &&
+        upload_const(ctx, M.rg_floor_mu, rg_floor_mu, nrg) &&
+        upload_const(ctx, M.rg_floor_solref, rg_floor_solref, nrg * 2u) &&
+        upload_const(ctx, M.rg_floor_solimp, rg_floor_solimp, nrg * 5u) &&
+        upload_const(ctx, M.rg_floor_margin, rg_floor_margin, nrg) &&
+        upload_const(ctx, M.rg_contype, rg_contype, nrg) &&
+        upload_const(ctx, M.rg_conaffinity, rg_conaffinity, nrg) &&
+        upload_const(ctx, M.rg_friction, rg_friction, nrg * 3u) &&
+        upload_const(ctx, M.rg_solref, rg_solref, nrg * 2u) &&
+        upload_const(ctx, M.rg_solimp, rg_solimp, nrg * 5u) &&
+        upload_const(ctx, M.rg_margin, rg_margin, nrg) &&
+        upload_const(ctx, M.rg_priority, rg_priority, nrg) &&
+        upload_const(ctx, M.rg_solmix, rg_solmix, nrg) &&
+        upload_const(ctx, M.wg_contype, wg_contype, nwg) &&
+        upload_const(ctx, M.wg_conaffinity, wg_conaffinity, nwg) &&
+        upload_const(ctx, M.wg_mu_arr, wg_mu_arr, nwg) &&
+        upload_const(ctx, M.wg_solref, wg_solref, nwg * 2u) &&
+        upload_const(ctx, M.wg_solimp, wg_solimp, nwg * 5u) &&
+        upload_const(ctx, M.wg_margin, wg_margin, nwg) &&
+        upload_const(ctx, M.wg_priority, wg_priority, nwg) &&
+        upload_const(ctx, M.wg_solmix, wg_solmix, nwg) &&
+        upload_const(ctx, M.dp_g1, dp_g1, ndp) &&
+        upload_const(ctx, M.dp_g2, dp_g2, ndp) &&
+        upload_const(ctx, M.dp_mu, dp_mu, ndp) &&
+        upload_const(ctx, M.dp_solref, dp_solref, ndp * 2u) &&
+        upload_const(ctx, M.dp_solimp, dp_solimp, ndp * 5u) &&
+        upload_const(ctx, M.dp_margin, dp_margin, ndp) &&
+        upload_const(ctx, M.rw_rg, rw_rg, nrw) &&
+        upload_const(ctx, M.rw_wg, rw_wg, nrw) &&
+        upload_const(ctx, M.rw_mu, rw_mu, nrw) &&
+        upload_const(ctx, M.rw_solref, rw_solref, nrw * 2u) &&
+        upload_const(ctx, M.rw_solimp, rw_solimp, nrw * 5u) &&
+        upload_const(ctx, M.rw_margin, rw_margin, nrw);
+    if (!ok) return -1;
+
+    const size_t need_roots = (nfr > 1u) ? nfr : 1u;
+    if (need_roots > ctx->cap_free_roots) {
+        const size_t Bs_pad = ((static_cast<size_t>(ctx->B) + 31u) / 32u) * 32u;
+        if (!realloc_dev(ctx, ctx->S.L_root, need_roots * 21u * Bs_pad, false)) return -1;
+        ctx->cap_free_roots = need_roots;
+        if (!ctx->gpu->memcpy_h2d(ctx->d_S, &ctx->S, sizeof(HsStateDev))) return -1;
+    }
     return ctx->gpu->memcpy_h2d(ctx->d_M, &ctx->M, sizeof(HsModelDev)) ? 0 : -1;
 }
 
@@ -1188,6 +1391,81 @@ HS_EXPORT int hsim_get_state(
     if (!fetch(ctx->S.limb_dorsal, limb_dorsal_aos, 2)) return -1;
     if (max_pen_out && !ctx->gpu->memcpy_d2h(max_pen_out, ctx->S.max_pen, B * sizeof(float))) return -1;
     if (ncon_out && !ctx->gpu->memcpy_d2h(ncon_out, ctx->S.ncon, B * sizeof(int32_t))) return -1;
+    return 0;
+}
+
+HS_EXPORT int hsim_get_contacts(
+    void* handle,
+    int32_t* out_ncon_b,        // [B]
+    float*   out_pos_bc3,       // nullable [B, 32, 3]
+    float*   out_normal_bc3,    // nullable [B, 32, 3]
+    float*   out_depth_bc,      // nullable [B, 32]
+    float*   out_force_bc3,     // nullable [B, 32, 3] (world force = impulse / dt)
+    int32_t* out_bodies_bc2)    // nullable [B, 32, 2] (b1, b2 or -1)
+{
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx || !out_ncon_b) return -1;
+    ctx->gpu->sync_stream(ctx->stream);
+    const uint32_t B = ctx->B;
+    const size_t Bs_pad = ((static_cast<size_t>(B) + 31u) / 32u) * 32u;
+    if (!ctx->gpu->memcpy_d2h(out_ncon_b, ctx->S.ncon, static_cast<size_t>(B) * sizeof(int32_t))) return -1;
+    std::vector<float> raw(static_cast<size_t>(16 * HS_MAX_CON) * Bs_pad);
+    if (!ctx->gpu->memcpy_d2h(raw.data(), ctx->S.con_f, raw.size() * sizeof(float))) return -1;
+
+    const float inv_dt = (ctx->M.dt > 1e-9f) ? (1.0f / ctx->M.dt) : 1.0f;
+    for (uint32_t e = 0; e < B; ++e) {
+        const int nc = std::max(0, std::min(out_ncon_b[e], HS_MAX_CON));
+        const size_t w32 = static_cast<size_t>(e >> 5);
+        const size_t l32 = static_cast<size_t>(e & 31u);
+        for (int c = 0; c < HS_MAX_CON; ++c) {
+            const size_t idx_bc = static_cast<size_t>(e) * HS_MAX_CON + static_cast<size_t>(c);
+            if (c >= nc) {
+                if (out_pos_bc3)    { out_pos_bc3[idx_bc*3+0] = 0.0f; out_pos_bc3[idx_bc*3+1] = 0.0f; out_pos_bc3[idx_bc*3+2] = 0.0f; }
+                if (out_normal_bc3) { out_normal_bc3[idx_bc*3+0] = 0.0f; out_normal_bc3[idx_bc*3+1] = 0.0f; out_normal_bc3[idx_bc*3+2] = 0.0f; }
+                if (out_depth_bc)   { out_depth_bc[idx_bc] = 0.0f; }
+                if (out_force_bc3)  { out_force_bc3[idx_bc*3+0] = 0.0f; out_force_bc3[idx_bc*3+1] = 0.0f; out_force_bc3[idx_bc*3+2] = 0.0f; }
+                if (out_bodies_bc2) { out_bodies_bc2[idx_bc*2+0] = -1; out_bodies_bc2[idx_bc*2+1] = -1; }
+                continue;
+            }
+            const float* cf = raw.data() + (((w32 * HS_MAX_CON + static_cast<size_t>(c)) << 5) + l32) * 16u;
+            const float nx = cf[4], ny = cf[5], nz = cf[6];
+            if (out_pos_bc3) {
+                out_pos_bc3[idx_bc*3+0] = cf[0];
+                out_pos_bc3[idx_bc*3+1] = cf[1];
+                out_pos_bc3[idx_bc*3+2] = cf[2];
+            }
+            if (out_normal_bc3) {
+                out_normal_bc3[idx_bc*3+0] = nx;
+                out_normal_bc3[idx_bc*3+1] = ny;
+                out_normal_bc3[idx_bc*3+2] = nz;
+            }
+            if (out_depth_bc) out_depth_bc[idx_bc] = cf[3];
+            if (out_force_bc3) {
+                const float rx = (std::fabs(nz) < 0.9f) ? 0.0f : 1.0f;
+                const float rz = (std::fabs(nz) < 0.9f) ? 1.0f : 0.0f;
+                float t1x = -rz * ny;
+                float t1y = rz * nx - rx * nz;
+                float t1z = rx * ny;
+                float inv = 1.0f / std::sqrt(std::max(t1x*t1x + t1y*t1y + t1z*t1z, 1e-12f));
+                t1x *= inv; t1y *= inv; t1z *= inv;
+                float t2x = ny * t1z - nz * t1y;
+                float t2y = nz * t1x - nx * t1z;
+                float t2z = nx * t1y - ny * t1x;
+                const float ln = cf[9], lt1 = cf[10], lt2 = cf[11];
+                out_force_bc3[idx_bc*3+0] = (nx * ln + t1x * lt1 + t2x * lt2) * inv_dt;
+                out_force_bc3[idx_bc*3+1] = (ny * ln + t1y * lt1 + t2y * lt2) * inv_dt;
+                out_force_bc3[idx_bc*3+2] = (nz * ln + t1z * lt1 + t2z * lt2) * inv_dt;
+            }
+            if (out_bodies_bc2) {
+                uint32_t pk = 0u;
+                std::memcpy(&pk, &cf[8], sizeof(uint32_t));
+                int32_t b2g2 = -1;
+                std::memcpy(&b2g2, &cf[12], sizeof(int32_t));
+                out_bodies_bc2[idx_bc*2+0] = static_cast<int32_t>((pk >> 22) & 0x3FFu);
+                out_bodies_bc2[idx_bc*2+1] = (b2g2 >= 0) ? (b2g2 & 0xFFFF) : -1;
+            }
+        }
+    }
     return 0;
 }
 

@@ -838,10 +838,99 @@ class CompiledPolicyAccelerator:
         }
 
 
+# ---------------------------------------------------------------------------
+# Fused O(1) Foreach EMA & FP32 Loss-Outside-Autocast Helpers (Zero Eager Torch)
+# ---------------------------------------------------------------------------
+
+def foreach_lerp_ema(
+    ema_params: Sequence[Any],
+    src_params: Sequence[Any],
+    decay: float,
+) -> int:
+    """Update EMA target parameters in-place with O(1) multi-tensor kernel launch overhead.
+
+    Computes `ema_p <- decay * ema_p + (1 - decay) * src_p` for all matching pairs
+    using `torch._foreach_lerp_` grouped by `(device, dtype)` (eliminating per-parameter
+    Python/WDDM dispatch storms during training), with a clean per-tensor fallback.
+    Returns the number of updated tensors.
+    """
+    torch = _require_torch()
+    d = float(decay)
+    if not (0.0 <= d <= 1.0):
+        raise ValueError(f"EMA decay must be in [0, 1], got {d}")
+    weight = 1.0 - d
+    ema_list = list(ema_params)
+    src_list = list(src_params)
+    if len(ema_list) != len(src_list):
+        raise ValueError(f"EMA parameter length mismatch: {len(ema_list)} vs {len(src_list)}")
+    if not ema_list:
+        return 0
+
+    with torch.no_grad():
+        groups: dict[tuple[str, Any], tuple[list[Any], list[Any]]] = {}
+        for ep, sp in zip(ema_list, src_list):
+            if ep.shape != sp.shape:
+                raise ValueError(f"EMA shape mismatch: {tuple(ep.shape)} vs {tuple(sp.shape)}")
+            sp_cast = sp.detach()
+            if sp_cast.device != ep.device or sp_cast.dtype != ep.dtype:
+                sp_cast = sp_cast.to(device=ep.device, dtype=ep.dtype, non_blocking=True)
+            key = (str(ep.device), ep.dtype)
+            if key not in groups:
+                groups[key] = ([], [])
+            groups[key][0].append(ep)
+            groups[key][1].append(sp_cast)
+
+        has_foreach = hasattr(torch, "_foreach_lerp_")
+        for dst_g, src_g in groups.values():
+            if has_foreach and len(dst_g) > 1:
+                torch._foreach_lerp_(dst_g, src_g, weight)
+            else:
+                for ep, sp in zip(dst_g, src_g):
+                    ep.lerp_(sp, weight)
+    return len(ema_list)
+
+
+def fp32_loss_outside_autocast(
+    loss_fn: Callable[..., Any],
+    *args: Any,
+    device_type: str | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Evaluate a loss/reduction callable in full FP32 with AMP autocast explicitly disabled.
+
+    Prevents BF16/FP16 mantissa truncation in reduction losses (e.g. Huber, MSE, KL,
+    cosine/contrastive losses) while preserving full autograd backpropagation into
+    upstream AMP layers. Converts floating-point tensor inputs cleanly to `torch.float32`.
+    """
+    torch = _require_torch()
+
+    def _to_fp32(obj: Any) -> Any:
+        if _is_torch_tensor(obj):
+            return obj.float() if obj.is_floating_point() else obj
+        if isinstance(obj, dict):
+            return {k: _to_fp32(v) for k, v in obj.items()}
+        if isinstance(obj, tuple):
+            return tuple(_to_fp32(v) for v in obj)
+        if isinstance(obj, list):
+            return [_to_fp32(v) for v in obj]
+        return obj
+
+    dev_type = device_type
+    if dev_type is None:
+        dev_type = "cuda" if (_tree_has_cuda_tensor(args) or _tree_has_cuda_tensor(kwargs)) else "cpu"
+
+    fp32_args = tuple(_to_fp32(a) for a in args)
+    fp32_kwargs = {k: _to_fp32(v) for k, v in kwargs.items()}
+    with torch.amp.autocast(device_type=dev_type, enabled=False):
+        return loss_fn(*fp32_args, **fp32_kwargs)
+
+
 __all__ = [
     "ChronoGPUReplayBuffer",
     "CompiledPolicyAccelerator",
     "cuda_ptr_to_torch",
+    "foreach_lerp_ema",
+    "fp32_loss_outside_autocast",
     "gpu_preprocess_rgbd",
     "physics_to_torch_views",
     "renderer_to_torch_views",

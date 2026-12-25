@@ -29,6 +29,7 @@
 #define HS_ENV_NONE  (-1)
 #define HS_ENV_FLOOR (-2)
 #define HS_ENV_WALL  (-3)
+#define HS_ENV_DYN   (-4)
 
 #define HS_PART_FINGERTIP 1
 #define HS_PART_WRIST     6
@@ -112,6 +113,15 @@ GPU_DEVICE void sym6_matvec(const float M[21], const float x[6], float y[6]) {
     y[3] = M[3]*x[0] + M[8]*x[1] + M[12]*x[2] + M[15]*x[3] + M[16]*x[4] + M[17]*x[5];
     y[4] = M[4]*x[0] + M[9]*x[1] + M[13]*x[2] + M[16]*x[3] + M[18]*x[4] + M[19]*x[5];
     y[5] = M[5]*x[0] + M[10]*x[1] + M[14]*x[2] + M[17]*x[3] + M[19]*x[4] + M[20]*x[5];
+}
+
+GPU_DEVICE void sym6_matvec_add(const float M[21], const float x[6], float y[6]) {
+    y[0] += M[0]*x[0] + M[1]*x[1] + M[2]*x[2] + M[3]*x[3] + M[4]*x[4] + M[5]*x[5];
+    y[1] += M[1]*x[0] + M[6]*x[1] + M[7]*x[2] + M[8]*x[3] + M[9]*x[4] + M[10]*x[5];
+    y[2] += M[2]*x[0] + M[7]*x[1] + M[11]*x[2] + M[12]*x[3] + M[13]*x[4] + M[14]*x[5];
+    y[3] += M[3]*x[0] + M[8]*x[1] + M[12]*x[2] + M[15]*x[3] + M[16]*x[4] + M[17]*x[5];
+    y[4] += M[4]*x[0] + M[9]*x[1] + M[13]*x[2] + M[16]*x[3] + M[18]*x[4] + M[19]*x[5];
+    y[5] += M[5]*x[0] + M[10]*x[1] + M[14]*x[2] + M[17]*x[3] + M[19]*x[4] + M[20]*x[5];
 }
 
 // In-place Cholesky factorization of symmetric SPD 6x6 M[21] -> L[21] (0 stack matrices!).
@@ -312,6 +322,54 @@ struct HsModelDev {
     const float*   motor_thermal_scale;// [nu] thermal derating s_T in [0, 1] (nullable)
     const float*   motor_coulomb_fric; // [nu] joint Coulomb/Stribeck dry friction Nm (nullable)
     const float*   motor_backlash;     // [nu] gearbox backlash half-gap rad (nullable)
+
+    // Chrono v4.2.4 Multi-Free-Body + Full MuJoCo Contact Parameters (contype/conaffinity, <pair>, <exclude>, solref/solimp)
+    int32_t        n_free_roots;       // number of free-joint roots (0 => fixed-base, >=1 => multi-free-body)
+    int32_t        n_dyn_pairs;        // pre-filtered dynamic-vs-dynamic geom pairs
+    int32_t        n_rw_pairs;         // explicit <contact><pair> overrides between dynamic geoms & static wall boxes
+    int32_t        _pad_v424;
+    const int32_t* body_qpos_adr;      // [nb] exact qpos start index per body (nullable -> legacy q0_off + act_idx)
+    const int32_t* body_dof_adr;       // [nb] exact qvel/dof start index per body (nullable -> legacy v0_off + act_idx)
+    const int32_t* body_root_idx;      // [nb] owning free-root index 0..n_free_roots-1, or -1 (nullable -> 0 if is_free else -1)
+    const int32_t* free_root_body;     // [n_free_roots] body index of each free root r (nullable -> {0})
+
+    const int32_t* rg_floor_active;    // [n_rob_geom] 1 if geom collides with floor (nullable -> all 1)
+    const float*   rg_floor_mu;        // [n_rob_geom] resolved sliding friction vs floor (nullable -> M.floor_mu)
+    const float*   rg_floor_solref;    // [n_rob_geom * 2] resolved solref vs floor (nullable -> legacy CFM)
+    const float*   rg_floor_solimp;    // [n_rob_geom * 5] resolved solimp vs floor (nullable -> legacy CFM)
+    const float*   rg_floor_margin;    // [n_rob_geom] resolved (margin - gap) vs floor (nullable -> 0)
+
+    const int32_t* rg_contype;         // [n_rob_geom]
+    const int32_t* rg_conaffinity;     // [n_rob_geom]
+    const float*   rg_friction;        // [n_rob_geom * 3]
+    const float*   rg_solref;          // [n_rob_geom * 2]
+    const float*   rg_solimp;          // [n_rob_geom * 5]
+    const float*   rg_margin;          // [n_rob_geom]
+    const int32_t* rg_priority;        // [n_rob_geom]
+    const float*   rg_solmix;          // [n_rob_geom]
+
+    const int32_t* wg_contype;         // [n_wall_geom]
+    const int32_t* wg_conaffinity;     // [n_wall_geom]
+    const float*   wg_mu_arr;          // [n_wall_geom]
+    const float*   wg_solref;          // [n_wall_geom * 2]
+    const float*   wg_solimp;          // [n_wall_geom * 5]
+    const float*   wg_margin;          // [n_wall_geom]
+    const int32_t* wg_priority;        // [n_wall_geom]
+    const float*   wg_solmix;          // [n_wall_geom]
+
+    const int32_t* dp_g1;              // [n_dyn_pairs]
+    const int32_t* dp_g2;              // [n_dyn_pairs]
+    const float*   dp_mu;              // [n_dyn_pairs]
+    const float*   dp_solref;          // [n_dyn_pairs * 2]
+    const float*   dp_solimp;          // [n_dyn_pairs * 5]
+    const float*   dp_margin;          // [n_dyn_pairs]
+
+    const int32_t* rw_rg;              // [n_rw_pairs]
+    const int32_t* rw_wg;              // [n_rw_pairs]
+    const float*   rw_mu;              // [n_rw_pairs]
+    const float*   rw_solref;          // [n_rw_pairs * 2]
+    const float*   rw_solimp;          // [n_rw_pairs * 5]
+    const float*   rw_margin;          // [n_rw_pairs]
 };
 
 // SoA State & Scratch Pointers (every array indexed as [field * B + e] -> 100% coalesced Wave32!)
@@ -368,9 +426,9 @@ struct HsStateDev {
     float* dr_hold_jitter;    // [64*3 * B]
     int32_t* clip_id;         // [B] (nullable -> 0; contiguous Wave32 blocks!)
 
-    // Compact 128-bit float4 per-env contact workspace (48B/contact, 12 floats: c0={P,depth}, c1={nw,mu}, c2={pack_ci,lam3})
+    // Compact 128-bit float4 per-env contact workspace (64B/contact cache-line aligned, 16 floats: c0={P,depth}, c1={nw,mu}, c2={pack_ci,lam3}, c3={b2_g2,K_eff,B_eff,imp_d})
     int32_t* con_i;           // [unused in v6.0: packed into con_f[8] -> -53% active contact bandwidth!]
-    float*   con_f;           // [B * HS_MAX_CON * 12]
+    float*   con_f;           // [B * HS_MAX_CON * 16]
     int32_t* ws_nc;           // [B] (nullable)
     int32_t* ws_key;          // [B * HS_MAX_CON]
     float*   ws_lam;          // [B * HS_MAX_CON * 3]
@@ -492,12 +550,72 @@ float3s hs_calc_rot_contact_couple_u9(
     return hs_rot_contact_couple(x0_fin, c_rot, 1.5f * mu_r, mu_r, nw, t1, t2, wb);
 }
 
-// SoA accessor helpers + AoSoA32 physics workspace + compact 12-float (48B) per-env contact workspace
+// SoA accessor helpers + AoSoA32 physics workspace + compact 16-float (64B) per-env contact workspace
 #define SOA(ptr, idx, B, e) ((ptr)[static_cast<size_t>(idx) * (B) + (e)])
 #define PHYS32(ptr, idx, stride_f, e) ((ptr)[((static_cast<size_t>((e) >> 5) * static_cast<size_t>(stride_f) + static_cast<size_t>(idx)) << 5) + ((e) & 31u)])
-#define CON_F12(S, fld, c, e) ((S).con_f[(static_cast<size_t>(e) * HS_MAX_CON + static_cast<size_t>(c)) * 12u + static_cast<size_t>(fld)])
+#define CON_F16(S, fld, c, e) ((S).con_f[(static_cast<size_t>(e) * HS_MAX_CON + static_cast<size_t>(c)) * 16u + static_cast<size_t>(fld)])
 #define WS_KEY(S, c, e) ((S).ws_key[static_cast<size_t>(e) * HS_MAX_CON + static_cast<size_t>(c)])
 #define WS_LAM(S, fld, c, e) ((S).ws_lam[(static_cast<size_t>(e) * HS_MAX_CON + static_cast<size_t>(c)) * 3u + static_cast<size_t>(fld)])
+
+// Exact MuJoCo 4.1 solimp + solref -> {bitcast_f32(b2_g2), K_eff = K*d, B_eff = B, imp_d = d}
+GPU_DEVICE float4 hs_make_c3_mujoco(
+    int32_t b2_g2, float sr0, float sr1,
+    float d0, float dw, float width, float mid, float power,
+    float dt, float depth)
+{
+    d0 = gpu_clampf(d0, 1e-4f, 0.9999f);
+    dw = gpu_clampf(dw, 1e-4f, 0.9999f);
+    mid = gpu_clampf(mid, 1e-4f, 0.9999f);
+    if (power < 1.0f) power = 1.0f;
+    float imp;
+    if (width <= 1e-9f || depth >= width) {
+        imp = dw;
+    } else if (depth <= 0.0f) {
+        imp = d0;
+    } else {
+        float x = depth / width;
+        float y;
+        if (power == 1.0f) {
+            y = x;
+        } else if (power == 2.0f) {
+            if (x <= mid) {
+                y = (x * x) / mid;
+            } else {
+                float xm = 1.0f - x;
+                y = 1.0f - (xm * xm) / (1.0f - mid);
+            }
+        } else {
+            if (x <= mid) {
+                y = exp2f(power * log2f(GPU_FMAXF(x, 1e-12f)) - (power - 1.0f) * log2f(GPU_FMAXF(mid, 1e-12f)));
+            } else {
+                y = 1.0f - exp2f(power * log2f(GPU_FMAXF(1.0f - x, 1e-12f)) - (power - 1.0f) * log2f(GPU_FMAXF(1.0f - mid, 1e-12f)));
+            }
+        }
+        imp = d0 + y * (dw - d0);
+    }
+    imp = gpu_clampf(imp, 1e-4f, 0.9999f);
+    float dmax = GPU_FMAXF(d0, dw);
+    float K_eff, B_eff;
+    if (sr0 > 0.0f && sr1 > 0.0f) {
+        float tc = GPU_FMAXF(sr0, 2.0f * dt);
+        float inv_d_tc = 1.0f / (dmax * tc);
+        B_eff = 2.0f * inv_d_tc;
+        float inv_dr = 1.0f / GPU_FMAXF(sr1, 1e-4f);
+        K_eff = (inv_d_tc * inv_d_tc) * (inv_dr * inv_dr) * imp;
+    } else {
+        K_eff = (sr0 <= 0.0f) ? ((-sr0 / (dmax * dmax)) * imp) : 0.0f;
+        B_eff = (sr1 <= 0.0f) ? (-sr1 / dmax) : 0.0f;
+    }
+    return make_float4(GPU_BITCAST_F32(b2_g2), K_eff, B_eff, imp);
+}
+
+GPU_DEVICE float4 hs_make_c3_legacy(int32_t b2_g2) {
+    return make_float4(GPU_BITCAST_F32(b2_g2), 0.0f, 0.0f, 0.0f);
+}
+
+GPU_DEVICE int32_t hs_pack_b2g2(int b2, int g2) {
+    return (b2 < 0) ? -1 : ((b2 & 0xFFFF) | ((g2 & 0xFFFF) << 16));
+}
 
 // Lossless 32-bit contact metadata packing: (body:10 [0..1023], geom:10 [0..1023], etag+4:12 [-4..4091])
 GPU_DEVICE uint32_t hs_pack_ci(int b, int g, int etag) {
@@ -535,11 +653,11 @@ GPU_DEVICE float2 hs_ld_f2(gpu_gptr<const float> p) {
     return *reinterpret_cast<gpu_gptr<const float2>>(p);
 }
 
-// v6.2 Coalesced AoSoA32 contact & warm-start accessors (8x smaller active L2 working set for small nc!)
+// v6.2 Coalesced AoSoA32 contact & warm-start accessors (64B cache-line aligned 16-float slots!)
 GPU_DEVICE gpu_gptr<float> hs_conf_ptr(const HsStateDev& S, uint32_t e, int c) {
     const size_t w32 = static_cast<size_t>(e >> 5);
     const size_t l32 = static_cast<size_t>(e & 31u);
-    return gpu_as_global(S.con_f) + (((w32 * HS_MAX_CON + static_cast<size_t>(c)) << 5) + l32) * 12u;
+    return gpu_as_global(S.con_f) + (((w32 * HS_MAX_CON + static_cast<size_t>(c)) << 5) + l32) * 16u;
 }
 GPU_DEVICE gpu_gptr<int32_t> hs_wsk_ptr(const HsStateDev& S, uint32_t e, int c) {
     const size_t w32 = static_cast<size_t>(e >> 5);
@@ -634,6 +752,75 @@ void hs_narrow_push_tiers(const HsStateDev* GPU_RESTRICT Sp, uint32_t B, uint32_
     hs_sw32_push_q(nc >= 22,             e, &qcnt[3], hs_q32_ids_ptr(S, B));
 }
 
+// Free-root Cholesky solve helper (post-Pass-2 -> completely decouples IAr[21] from Pass 2 IAb[21] -> 0 spills!)
+#if GPU_BACKEND_CUDA
+GPU_NOINLINE
+#else
+GPU_DEVICE
+#endif
+void hs_aba_solve_free_roots(
+    const HsModelDev* GPU_RESTRICT Mp,
+    const HsStateDev* GPU_RESTRICT Sp,
+    uint32_t B, uint32_t e, uint32_t e_off, int NR)
+{
+    const HsModelDev& M = *Mp;
+    const HsStateDev& S = *Sp;
+    const int NB = M.nb;
+    const int NBR = (M.n_br_slots > 0 && M.body_br_slot != nullptr) ? M.n_br_slots : NB;
+    const uint32_t lane32 = e & 31u;
+    const size_t w32 = HS_WAVE32_ID(e, e_off);
+    const float dt = M.dt;
+    gpu_gptr<const float>   GPU_RESTRICT p_xpos  = gpu_as_global(S.xpos)  + ((w32 * static_cast<size_t>(NB * 3))  << 5);
+    gpu_gptr<const float>   GPU_RESTRICT p_xquat = gpu_as_global(S.xquat) + ((w32 * static_cast<size_t>(NB * 4))  << 5);
+    gpu_gptr<const float>   GPU_RESTRICT p_vel   = gpu_as_global(S.vel)   + ((w32 * static_cast<size_t>(NB * 6))  << 5);
+    gpu_gptr<const float>   GPU_RESTRICT p_IA    = gpu_as_global(S.IA)    + ((w32 * static_cast<size_t>(NBR * 21)) << 5);
+    gpu_gptr<const float>   GPU_RESTRICT p_pA    = gpu_as_global(S.pA)    + ((w32 * static_cast<size_t>(NBR * 6))  << 5);
+    gpu_gptr<float>         GPU_RESTRICT p_su    = gpu_as_global(S.U_aba) + ((w32 * static_cast<size_t>(NB * 15)) << 5);
+    gpu_gptr<float>         GPU_RESTRICT p_acc   = gpu_as_global(S.acc)   + ((w32 * static_cast<size_t>(NBR * 6)) << 5);
+    gpu_gptr<float>         GPU_RESTRICT p_qvel  = gpu_as_global(S.qvel);
+    gpu_gptr<const int32_t> GPU_RESTRICT m_vadr  = M.body_dof_adr   ? gpu_as_global(M.body_dof_adr)   : nullptr;
+    gpu_gptr<const int32_t> GPU_RESTRICT m_frb   = M.free_root_body ? gpu_as_global(M.free_root_body) : nullptr;
+    gpu_gptr<const int32_t> GPU_RESTRICT m_br_s  = (M.n_br_slots > 0 && M.body_br_slot != nullptr) ? gpu_as_global(M.body_br_slot) : nullptr;
+
+    #pragma unroll 1
+    for (int r = 0; r < NR; ++r) {
+        int rb = m_frb ? m_frb[r] : 0;
+        int va = m_vadr ? m_vadr[rb] : 0;
+        const int sb = m_br_s ? m_br_s[rb] : rb;
+        gpu_gptr<float> GPU_RESTRICT p_Lroot_er = gpu_as_global(S.L_root)
+            + (((w32 * static_cast<size_t>(NR) + static_cast<size_t>(r)) * 21u) << 5)
+            + lane32 * 21u;
+        {
+            float IAr[21];
+            for (int k = 0; k < 21; ++k) IAr[k] = P32(p_IA, sb*21 + k);
+            sym6_cholesky_factor(IAr, IAr);
+            for (int k = 0; k < 21; ++k) p_Lroot_er[k] = IAr[k];
+        }
+        float rhs_r[6], acc_r[6];
+        for (int k = 0; k < 6; ++k) rhs_r[k] = -P32(p_pA, sb*6 + k);
+        sym6_cholesky_solve_L_phys32(p_Lroot_er, rhs_r, acc_r);
+        gpu_gptr<float> GPU_RESTRICT su_rb = p_su + static_cast<uint32_t>(rb) * 480u;
+        for (int k = 0; k < 6; ++k) R32(su_rb, 6 + k) = acc_r[k];
+        for (int k = 0; k < 6; ++k) P32(p_acc, sb*6 + k) = acc_r[k];
+
+        float3s xr  = {P32(p_xpos, rb*3+0), P32(p_xpos, rb*3+1), P32(p_xpos, rb*3+2)};
+        float4s qr  = {P32(p_xquat, rb*4+0), P32(p_xquat, rb*4+1), P32(p_xquat, rb*4+2), P32(p_xquat, rb*4+3)};
+        float3s wr  = {P32(p_vel, rb*6+0), P32(p_vel, rb*6+1), P32(p_vel, rb*6+2)};
+        float3s vpr = {SOA(p_qvel, va + 0, B, e), SOA(p_qvel, va + 1, B, e), SOA(p_qvel, va + 2, B, e)};
+        float3s alpha0   = {acc_r[0], acc_r[1], acc_r[2]};
+        float3s a0_O     = {acc_r[3], acc_r[4], acc_r[5]};
+        float3s a_pelvis = v3_add(a0_O, v3_add(v3_cross(alpha0, xr), v3_cross(wr, vpr)));
+        float3s alpha_loc = q_rot_inv(qr, alpha0);
+
+        SOA(p_qvel, va + 0, B, e) += dt * a_pelvis.x;
+        SOA(p_qvel, va + 1, B, e) += dt * a_pelvis.y;
+        SOA(p_qvel, va + 2, B, e) += dt * a_pelvis.z;
+        SOA(p_qvel, va + 3, B, e) += dt * alpha_loc.x;
+        SOA(p_qvel, va + 4, B, e) += dt * alpha_loc.y;
+        SOA(p_qvel, va + 5, B, e) += dt * alpha_loc.z;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Kernel 1: World-Origin Featherstone ABA + Implicit PD Actuation (1 substep)
 //   - Register-carried Pass-1 FK + Pass-2 chain elimination (66/77 bodies stay in VGPRs!)
@@ -679,6 +866,7 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
     const bool is_free = (m_jnt_type[0] == 0);
     const int q0_off = is_free ? 7 : 0;
     const int v0_off = is_free ? 6 : 0;
+    const int NR = (M.n_free_roots > 0) ? M.n_free_roots : (is_free ? 1 : 0);
     const float dt = M.dt;
     const bool use_mask = (NB <= 128);
 
@@ -687,46 +875,49 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
     //         (Scoped live-set -> zero overlap with Pass 2 IAb[21]!)
     // ------------------------------------------------------------------
     {
-        gpu_gptr<const float> GPU_RESTRICT m_bpos  = gpu_as_global(M.body_pos);
-        gpu_gptr<const float> GPU_RESTRICT m_bquat = gpu_as_global(M.body_quat);
-        gpu_gptr<const float> GPU_RESTRICT m_jaxis = gpu_as_global(M.jnt_axis);
         int prev_b = -1;
         float3s x_prev = {0.0f, 0.0f, 0.0f};
         float4s q_prev = {1.0f, 0.0f, 0.0f, 0.0f};
         float v_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
         for (int b = 0; b < NB; ++b) {
+            int p  = m_parent[b];
             int jt = m_jnt_type[b];
             float3s xb;
             float4s qb;
             float vb[6];
 
-            if (b == 0) {
-                if (is_free) {
-                    xb = {SOA(p_qpos, 0, B, e), SOA(p_qpos, 1, B, e), SOA(p_qpos, 2, B, e)};
-                    qb = q_norm({SOA(p_qpos, 3, B, e), SOA(p_qpos, 4, B, e), SOA(p_qpos, 5, B, e), SOA(p_qpos, 6, B, e)});
-                    SOA(p_qpos, 3, B, e) = qb.w; SOA(p_qpos, 4, B, e) = qb.x;
-                    SOA(p_qpos, 5, B, e) = qb.y; SOA(p_qpos, 6, B, e) = qb.z;
+            if (p < 0) {
+                if (jt == 0) {
+                    int qa = M.body_qpos_adr ? M.body_qpos_adr[b] : 0;
+                    int va = M.body_dof_adr  ? M.body_dof_adr[b]  : 0;
+                    xb = {SOA(p_qpos, qa + 0, B, e), SOA(p_qpos, qa + 1, B, e), SOA(p_qpos, qa + 2, B, e)};
+                    qb = q_norm({SOA(p_qpos, qa + 3, B, e), SOA(p_qpos, qa + 4, B, e), SOA(p_qpos, qa + 5, B, e), SOA(p_qpos, qa + 6, B, e)});
+                    SOA(p_qpos, qa + 3, B, e) = qb.w; SOA(p_qpos, qa + 4, B, e) = qb.x;
+                    SOA(p_qpos, qa + 5, B, e) = qb.y; SOA(p_qpos, qa + 6, B, e) = qb.z;
 
-                    float3s vp_w = {SOA(p_qvel, 0, B, e), SOA(p_qvel, 1, B, e), SOA(p_qvel, 2, B, e)};
-                    float3s w_loc = {SOA(p_qvel, 3, B, e), SOA(p_qvel, 4, B, e), SOA(p_qvel, 5, B, e)};
+                    float3s vp_w = {SOA(p_qvel, va + 0, B, e), SOA(p_qvel, va + 1, B, e), SOA(p_qvel, va + 2, B, e)};
+                    float3s w_loc = {SOA(p_qvel, va + 3, B, e), SOA(p_qvel, va + 4, B, e), SOA(p_qvel, va + 5, B, e)};
                     float3s w_w = q_rot(qb, w_loc);
                     float3s vO = v3_sub(vp_w, v3_cross(w_w, xb));
                     vb[0] = w_w.x; vb[1] = w_w.y; vb[2] = w_w.z;
                     vb[3] = vO.x;  vb[4] = vO.y;  vb[5] = vO.z;
                 } else {
-                    xb = {m_bpos[0], m_bpos[1], m_bpos[2]};
-                    float4s q_fixed = {m_bquat[0], m_bquat[1], m_bquat[2], m_bquat[3]};
+                    xb = {M.body_pos[b*3+0], M.body_pos[b*3+1], M.body_pos[b*3+2]};
+                    float4s q_fixed = {M.body_quat[b*4+0], M.body_quat[b*4+1], M.body_quat[b*4+2], M.body_quat[b*4+3]};
                     if (jt == 1) {
-                        int j = m_act_idx[0];
-                        float q_j = SOA(p_qpos, j, B, e);
-                        float qd_j = SOA(p_qvel, j, B, e);
-                        float3s ax_loc = {m_jaxis[0], m_jaxis[1], m_jaxis[2]};
+                        int j  = m_act_idx[b];
+                        int qa = M.body_qpos_adr ? M.body_qpos_adr[b] : (q0_off + j);
+                        int va = M.body_dof_adr  ? M.body_dof_adr[b]  : (v0_off + j);
+                        float q_j = SOA(p_qpos, qa, B, e);
+                        float qd_j = SOA(p_qvel, va, B, e);
+                        float3s ax_loc = {M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]};
                         qb = q_norm(q_mul(q_fixed, q_from_axis_angle(ax_loc, q_j)));
                         float3s ax_w = q_rot(qb, ax_loc);
                         float3s tr_w = v3_cross(xb, ax_w);
-                        P32(p_su, 0) = ax_w.x; P32(p_su, 1) = ax_w.y; P32(p_su, 2) = ax_w.z;
-                        P32(p_su, 3) = tr_w.x; P32(p_su, 4) = tr_w.y; P32(p_su, 5) = tr_w.z;
+                        gpu_gptr<float> GPU_RESTRICT su_b = p_su + static_cast<uint32_t>(b) * 480u;
+                        R32(su_b, 0) = ax_w.x; R32(su_b, 1) = ax_w.y; R32(su_b, 2) = ax_w.z;
+                        R32(su_b, 3) = tr_w.x; R32(su_b, 4) = tr_w.y; R32(su_b, 5) = tr_w.z;
                         vb[0] = ax_w.x * qd_j; vb[1] = ax_w.y * qd_j; vb[2] = ax_w.z * qd_j;
                         vb[3] = tr_w.x * qd_j; vb[4] = tr_w.y * qd_j; vb[5] = tr_w.z * qd_j;
                     } else {
@@ -735,7 +926,6 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
                     }
                 }
             } else {
-                int p = m_parent[b];
                 float3s xp;
                 float4s qp;
                 float vp[6];
@@ -748,17 +938,19 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
                     qp = {P32(p_xquat, p*4+0), P32(p_xquat, p*4+1), P32(p_xquat, p*4+2), P32(p_xquat, p*4+3)};
                     for (int k = 0; k < 6; ++k) vp[k] = P32(p_vel, p*6 + k);
                 }
-                float3s bpos = {m_bpos[b*3+0], m_bpos[b*3+1], m_bpos[b*3+2]};
-                float4s bq   = {m_bquat[b*4+0], m_bquat[b*4+1], m_bquat[b*4+2], m_bquat[b*4+3]};
+                float3s bpos = {M.body_pos[b*3+0], M.body_pos[b*3+1], M.body_pos[b*3+2]};
+                float4s bq   = {M.body_quat[b*4+0], M.body_quat[b*4+1], M.body_quat[b*4+2], M.body_quat[b*4+3]};
 
                 xb = v3_add(xp, q_rot(qp, bpos));
                 float4s q_fixed = q_mul(qp, bq);
 
                 if (jt == 1) {
-                    int j = m_act_idx[b];
-                    float q_j = SOA(p_qpos, q0_off + j, B, e);
-                    float qd_j = SOA(p_qvel, v0_off + j, B, e);
-                    float3s ax_loc = {m_jaxis[b*3+0], m_jaxis[b*3+1], m_jaxis[b*3+2]};
+                    int j  = m_act_idx[b];
+                    int qa = M.body_qpos_adr ? M.body_qpos_adr[b] : (q0_off + j);
+                    int va = M.body_dof_adr  ? M.body_dof_adr[b]  : (v0_off + j);
+                    float q_j = SOA(p_qpos, qa, B, e);
+                    float qd_j = SOA(p_qvel, va, B, e);
+                    float3s ax_loc = {M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]};
                     qb = q_norm(q_mul(q_fixed, q_from_axis_angle(ax_loc, q_j)));
                     float3s ax_w = q_rot(qb, ax_loc);
                     float3s tr_w = v3_cross(xb, ax_w);
@@ -812,19 +1004,7 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
         else sp_hi |= (1ULL << (idx - 64));
     };
 
-    float acc_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     {
-        gpu_gptr<const float> GPU_RESTRICT m_bipos  = gpu_as_global(M.body_ipos);
-        gpu_gptr<const float> GPU_RESTRICT m_biquat = gpu_as_global(M.body_iquat);
-        gpu_gptr<const float> GPU_RESTRICT m_bmass  = gpu_as_global(M.body_mass);
-        gpu_gptr<const float> GPU_RESTRICT m_binert = gpu_as_global(M.body_inertia);
-        gpu_gptr<const float> GPU_RESTRICT m_kp     = M.kp ? gpu_as_global(M.kp) : nullptr;
-        gpu_gptr<const float> GPU_RESTRICT m_kd     = M.kd ? gpu_as_global(M.kd) : nullptr;
-        gpu_gptr<const float> GPU_RESTRICT m_tlim   = M.tau_lim ? gpu_as_global(M.tau_lim) : nullptr;
-        gpu_gptr<const float> GPU_RESTRICT m_jtlim  = M.jnt_tau_lim ? gpu_as_global(M.jnt_tau_lim) : nullptr;
-        gpu_gptr<const float> GPU_RESTRICT m_arm    = M.armature ? gpu_as_global(M.armature) : nullptr;
-        gpu_gptr<const float> GPU_RESTRICT m_damp   = M.damping ? gpu_as_global(M.damping) : nullptr;
-        gpu_gptr<const float> GPU_RESTRICT p_ctrl   = S.ctrl ? gpu_as_global(S.ctrl) : nullptr;
         gpu_gptr<const int32_t> GPU_RESTRICT m_br_s = (M.n_br_slots > 0 && M.body_br_slot != nullptr) ? gpu_as_global(M.body_br_slot) : nullptr;
         gpu_gptr<float>       GPU_RESTRICT p_IA     = gpu_as_global(S.IA) + ((w32 * static_cast<size_t>(NBR21)) << 5);
         gpu_gptr<float>       GPU_RESTRICT p_pA     = gpu_as_global(S.pA) + ((w32 * static_cast<size_t>(NBR6))  << 5);
@@ -839,6 +1019,7 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
         float pAb[6];
         float f_rnea[6];
 
+        #pragma unroll 1
         for (int b = NB - 1; b >= 0; --b) {
             const bool has_c = (carry_b == b);
             const bool has_s = is_sp(b);
@@ -866,14 +1047,14 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
                 }
             }
 
-            // On-the-fly rigid body spatial inertia I_b & bias force pA_b (1-col-at-a-time R*I*R^T -> -6 live regs!)
-            float m = m_bmass[b] * mass_sc;
+            // On-the-fly rigid body spatial inertia I_b & bias force pA_b (load pointers via global addrspace on demand -> 0 spills!)
+            float m = gpu_as_global(M.body_mass)[b] * mass_sc;
             float3s wb = {0.0f, 0.0f, 0.0f}, vOb = {0.0f, 0.0f, 0.0f};
             if (m > 0.0f) {
                 float3s xb = {P32(p_xpos, b*3+0), P32(p_xpos, b*3+1), P32(p_xpos, b*3+2)};
                 float4s qb = {P32(p_xquat, b*4+0), P32(p_xquat, b*4+1), P32(p_xquat, b*4+2), P32(p_xquat, b*4+3)};
-                float3s ipos = {m_bipos[b*3+0], m_bipos[b*3+1], m_bipos[b*3+2]};
-                float4s iq   = {m_biquat[b*4+0], m_biquat[b*4+1], m_biquat[b*4+2], m_biquat[b*4+3]};
+                float3s ipos = {gpu_as_global(M.body_ipos)[b*3+0], gpu_as_global(M.body_ipos)[b*3+1], gpu_as_global(M.body_ipos)[b*3+2]};
+                float4s iq   = {gpu_as_global(M.body_iquat)[b*4+0], gpu_as_global(M.body_iquat)[b*4+1], gpu_as_global(M.body_iquat)[b*4+2], gpu_as_global(M.body_iquat)[b*4+3]};
                 float3s cw = v3_add(xb, q_rot(qb, ipos));
 
                 float4s qiw = (iq.x == 0.0f && iq.y == 0.0f && iq.z == 0.0f) ? qb : q_mul(qb, iq);
@@ -884,19 +1065,19 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
                 float I11 = m*(c2 - cy*cy), I12 = -m*cy*cz, I22 = m*(c2 - cz*cz);
                 {
                     float c0 = 1.0f - 2.0f*(y*y + z*z), c1 = 2.0f*(x*y + w*z), c2r = 2.0f*(x*z - w*y);
-                    float ix = m_binert[b*3+0] * mass_sc;
+                    float ix = gpu_as_global(M.body_inertia)[b*3+0] * mass_sc;
                     I00 = GPU_FMAF(c0*c0, ix, I00); I01 = GPU_FMAF(c0*c1, ix, I01); I02 = GPU_FMAF(c0*c2r, ix, I02);
                     I11 = GPU_FMAF(c1*c1, ix, I11); I12 = GPU_FMAF(c1*c2r, ix, I12); I22 = GPU_FMAF(c2r*c2r, ix, I22);
                 }
                 {
                     float c0 = 2.0f*(x*y - w*z), c1 = 1.0f - 2.0f*(x*x + z*z), c2r = 2.0f*(y*z + w*x);
-                    float iy = m_binert[b*3+1] * mass_sc;
+                    float iy = gpu_as_global(M.body_inertia)[b*3+1] * mass_sc;
                     I00 = GPU_FMAF(c0*c0, iy, I00); I01 = GPU_FMAF(c0*c1, iy, I01); I02 = GPU_FMAF(c0*c2r, iy, I02);
                     I11 = GPU_FMAF(c1*c1, iy, I11); I12 = GPU_FMAF(c1*c2r, iy, I12); I22 = GPU_FMAF(c2r*c2r, iy, I22);
                 }
                 {
                     float c0 = 2.0f*(x*z + w*y), c1 = 2.0f*(y*z - w*x), c2r = 1.0f - 2.0f*(x*x + y*y);
-                    float iz = m_binert[b*3+2] * mass_sc;
+                    float iz = gpu_as_global(M.body_inertia)[b*3+2] * mass_sc;
                     I00 = GPU_FMAF(c0*c0, iz, I00); I01 = GPU_FMAF(c0*c1, iz, I01); I02 = GPU_FMAF(c0*c2r, iz, I02);
                     I11 = GPU_FMAF(c1*c1, iz, I11); I12 = GPU_FMAF(c1*c2r, iz, I12); I22 = GPU_FMAF(c2r*c2r, iz, I22);
                 }
@@ -955,35 +1136,35 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
                 }
             }
 
-            if (b == 0 && is_free) break;
-
             int p = m_parent[b];
             int jt = m_jnt_type[b];
             if (jt == 1) {
-                int j = m_act_idx[b];
+                int j  = m_act_idx[b];
+                int qa = M.body_qpos_adr ? gpu_as_global(M.body_qpos_adr)[b] : (q0_off + j);
+                int va = M.body_dof_adr  ? gpu_as_global(M.body_dof_adr)[b]  : (v0_off + j);
                 gpu_gptr<float> GPU_RESTRICT su_b = p_su + static_cast<uint32_t>(b) * 480u;
                 float Sb[6];
                 for (int k = 0; k < 6; ++k) Sb[k] = R32(su_b, k);
                 if (!skip_diag) {
-                    SOA(gpu_as_global(S.qfrc_bias), v0_off + j, B, e) =
+                    SOA(gpu_as_global(S.qfrc_bias), va, B, e) =
                         Sb[0]*f_rnea[0] + Sb[1]*f_rnea[1] + Sb[2]*f_rnea[2] +
                         Sb[3]*f_rnea[3] + Sb[4]*f_rnea[4] + Sb[5]*f_rnea[5];
                 }
 
-                float q_j = SOA(p_qpos, q0_off + j, B, e);
+                float q_j = SOA(p_qpos, qa, B, e);
                 if (S.dr_joint_offset != nullptr) q_j += SOA(gpu_as_global(S.dr_joint_offset), j, B, e);
-                float qd_j = SOA(p_qvel, v0_off + j, B, e);
+                float qd_j = SOA(p_qvel, va, B, e);
                 bool is_hand_j = (NU == HS_NU) && ((j >= 22 && j < 44) || (j >= 51 && j < 73));
                 float f_sc = is_hand_j ? f_sc_env : 1.0f;
-                float kp_j = m_kp[j] * pd_sc * f_sc;
-                float kd_j = m_kd[j] * pd_sc * f_sc;
-                float err_q = SOA(p_ctrl, j, B, e) - q_j;
+                float kp_j = gpu_as_global(M.kp)[j] * pd_sc * f_sc;
+                float kd_j = gpu_as_global(M.kd)[j] * pd_sc * f_sc;
+                float err_q = SOA(gpu_as_global(S.ctrl), j, B, e) - q_j;
                 if (M.physics_mode != 0 && M.motor_backlash != nullptr) {
                     err_q = hs_backlash_deadzone(err_q, gpu_as_global(M.motor_backlash)[j]);
                 }
                 float raw_act = kp_j * err_q - kd_j * qd_j;
-                float tlim = m_tlim[j] * f_sc * motor_sc;
-                float jlim = m_jtlim ? (m_jtlim[j] * f_sc * motor_sc) : tlim;
+                float tlim = gpu_as_global(M.tau_lim)[j] * f_sc * motor_sc;
+                float jlim = M.jnt_tau_lim ? (gpu_as_global(M.jnt_tau_lim)[j] * f_sc * motor_sc) : tlim;
                 float eff_lim = GPU_FMINF(tlim, jlim);
                 float tau_jnt;
                 if (M.physics_mode != 0) {
@@ -998,18 +1179,19 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
                 }
 
                 float st_pa = Sb[0]*pAb[0] + Sb[1]*pAb[1] + Sb[2]*pAb[2] + Sb[3]*pAb[3] + Sb[4]*pAb[4] + Sb[5]*pAb[5];
-                float tau_fric = m_damp[j] * qd_j;
+                float damp_j = gpu_as_global(M.damping)[j];
+                float tau_fric = damp_j * qd_j;
                 if (M.physics_mode != 0 && M.motor_coulomb_fric != nullptr) {
                     float fc = gpu_as_global(M.motor_coulomb_fric)[j];
                     if (fc > 0.0f) tau_fric += fc * qd_j * GPU_RSQRTF(qd_j * qd_j + 1e-4f);
                 }
                 float tau_net = tau_jnt - tau_fric;
-                float kd_impl = m_damp[j] + ((GPU_FABSF(raw_act) < eff_lim) ? kd_j : 0.0f);
+                float kd_impl = damp_j + ((GPU_FABSF(raw_act) < eff_lim) ? kd_j : 0.0f);
 
                 float U[6];
                 sym6_matvec(IAb, Sb, U);
                 float D = Sb[0]*U[0] + Sb[1]*U[1] + Sb[2]*U[2] + Sb[3]*U[3] + Sb[4]*U[4] + Sb[5]*U[5]
-                          + m_arm[j] + dt * kd_impl;
+                          + gpu_as_global(M.armature)[j] + dt * kd_impl;
                 float Dinv = 1.0f / GPU_FMAXF(D, 1e-6f);
                 float u_d = (tau_net - st_pa) * Dinv;
                 for (int k = 0; k < 6; ++k) R32(su_b, 6 + k) = U[k] * Dinv;
@@ -1025,27 +1207,28 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
                             ++idx;
                         }
                     }
+                    // Consume U[6] and reload S from L1-hot su_b -> frees 12 VGPRs before cb[6]!
+                    for (int k = 0; k < 6; ++k) pAb[k] = GPU_FMAF(U[k], u_d, pAb[k]);
                     if (m <= 0.0f) {
                         wb  = {P32(p_vel, b*6+0), P32(p_vel, b*6+1), P32(p_vel, b*6+2)};
                         vOb = {P32(p_vel, b*6+3), P32(p_vel, b*6+4), P32(p_vel, b*6+5)};
                     }
-                    float3s vJw = {Sb[0] * qd_j, Sb[1] * qd_j, Sb[2] * qd_j};
-                    float3s vJv = {Sb[3] * qd_j, Sb[4] * qd_j, Sb[5] * qd_j};
+                    float3s vJw = {R32(su_b, 0) * qd_j, R32(su_b, 1) * qd_j, R32(su_b, 2) * qd_j};
+                    float3s vJv = {R32(su_b, 3) * qd_j, R32(su_b, 4) * qd_j, R32(su_b, 5) * qd_j};
                     float3s cb_w = v3_cross(wb, vJw);
                     float3s cb_v = v3_add(v3_cross(wb, vJv), v3_cross(vOb, vJw));
                     float cb[6] = {cb_w.x, cb_w.y, cb_w.z, cb_v.x, cb_v.y, cb_v.z};
-                    float Icb[6];
-                    sym6_matvec(IAb, cb, Icb);
-                    for (int k = 0; k < 6; ++k) pAb[k] += Icb[k] + U[k] * u_d;
+                    sym6_matvec_add(IAb, cb, pAb);
                 }
             }
 
-            if (p >= 0) {
-                if (p == b - 1) {
-                    carry_b = p; // Linear chain fast path: 0 DRAM writes & 0 DRAM reads!
-                } else {
-                    const int sp = m_br_s ? m_br_s[p] : p;
-                    if (is_sp(p)) {
+            if (p >= 0 && p == b - 1) {
+                carry_b = p; // Linear chain fast path: 0 DRAM writes & 0 DRAM reads!
+            } else {
+                const int dst = (p >= 0) ? p : ((jt == 0) ? b : -1);
+                if (dst >= 0) {
+                    const int sp = m_br_s ? m_br_s[dst] : dst;
+                    if (p >= 0 && is_sp(dst)) {
                         for (int k = 0; k < 21; ++k) P32(p_IA, sp*21 + k) += IAb[k];
                         for (int k = 0; k < 6; ++k)  P32(p_pA, sp*6 + k)  += pAb[k];
                         if (!skip_diag) {
@@ -1054,80 +1237,58 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
                     } else {
                         for (int k = 0; k < 21; ++k) P32(p_IA, sp*21 + k) = IAb[k];
                         for (int k = 0; k < 6; ++k)  P32(p_pA, sp*6 + k)  = pAb[k];
-                        if (!skip_diag) {
+                        if (p >= 0 && !skip_diag) {
                             for (int k = 0; k < 6; ++k) P32(p_acc, sp*6 + k) = f_rnea[k];
                         }
-                        set_sp(p);
+                        if (p >= 0) set_sp(dst);
                     }
-                    carry_b = -1;
                 }
-            } else {
                 carry_b = -1;
             }
-        }
-
-        // ROOT SOLVE (b = 0: floating root in-place Cholesky on register IAb; ZERO duplicate DRAM writes!)
-        if (is_free) {
-            gpu_gptr<float> GPU_RESTRICT p_Lroot_e = gpu_as_global(S.L_root) + ((w32 * 21u) << 5) + lane32 * 21u;
-            float rhs0[6];
-            for (int k = 0; k < 6; ++k) rhs0[k] = -pAb[k];
-            sym6_cholesky_factor(IAb, IAb);
-            sym6_cholesky_solve_L(IAb, rhs0, acc_prev);
-            for (int k = 0; k < 21; ++k) {
-                p_Lroot_e[k] = IAb[k];
-            }
-
-            float3s x0 = {P32(p_xpos, 0), P32(p_xpos, 1), P32(p_xpos, 2)};
-            float4s q0 = {P32(p_xquat, 0), P32(p_xquat, 1), P32(p_xquat, 2), P32(p_xquat, 3)};
-            float3s w0 = {P32(p_vel, 0), P32(p_vel, 1), P32(p_vel, 2)};
-            float3s vp0 = {SOA(p_qvel, 0, B, e), SOA(p_qvel, 1, B, e), SOA(p_qvel, 2, B, e)};
-            float3s alpha0 = {acc_prev[0], acc_prev[1], acc_prev[2]};
-            float3s a0_O = {acc_prev[3], acc_prev[4], acc_prev[5]};
-            float3s a_pelvis = v3_add(a0_O, v3_add(v3_cross(alpha0, x0), v3_cross(w0, vp0)));
-            float3s alpha_loc = q_rot_inv(q0, alpha0);
-
-            SOA(p_qvel, 0, B, e) += dt * a_pelvis.x;
-            SOA(p_qvel, 1, B, e) += dt * a_pelvis.y;
-            SOA(p_qvel, 2, B, e) += dt * a_pelvis.z;
-            SOA(p_qvel, 3, B, e) += dt * alpha_loc.x;
-            SOA(p_qvel, 4, B, e) += dt * alpha_loc.y;
-            SOA(p_qvel, 5, B, e) += dt * alpha_loc.z;
-        } else if (m_jnt_type[0] == 1) {
-            int j0 = m_act_idx[0];
-            float qdd0 = gpu_clampf(P32(p_su, 14), -2000.0f, 2000.0f);
-            for (int k = 0; k < 6; ++k) acc_prev[k] = P32(p_su, k) * qdd0;
-            float qv0 = SOA(p_qvel, j0, B, e) + dt * qdd0;
-            SOA(p_qvel, j0, B, e) = qv0;
-            P32(p_su, 13) = qv0;
-        }
-        if (is_sp(0)) {
-            for (int k = 0; k < 6; ++k) P32(p_acc, k) = acc_prev[k];
         }
     }
 
     // ------------------------------------------------------------------
-    // PASS 3 (Forward 1..NB-1): Register-Carried vel_prev + acc_prev + Branch-Slot S.acc!
+    // PASS 2b (Post-Pass-2 Free-Root Cholesky Solve — noinline -> 0 live Pass-2 regs, 0 spills!)
+    // ------------------------------------------------------------------
+    if (NR > 0) {
+        hs_aba_solve_free_roots(Mp, Sp, B, e, e_off, NR);
+    }
+
+    // ------------------------------------------------------------------
+    // PASS 3 (Forward 0..NB-1): Register-Carried vel_prev + acc_prev + Branch-Slot S.acc!
     // ------------------------------------------------------------------
     gpu_gptr<const int32_t> GPU_RESTRICT m_br_s3 = (M.n_br_slots > 0 && M.body_br_slot != nullptr) ? gpu_as_global(M.body_br_slot) : nullptr;
-    float vel_prev[6];
-    for (int k = 0; k < 6; ++k) vel_prev[k] = P32(p_vel, k);
-    for (int b = 1; b < NB; ++b) {
-        int p = m_parent[b];
+    gpu_gptr<const int32_t> GPU_RESTRICT m_vadr3 = M.body_dof_adr ? gpu_as_global(M.body_dof_adr) : nullptr;
+    float acc_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    float vel_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    for (int b = 0; b < NB; ++b) {
+        int p  = m_parent[b];
+        int jt = m_jnt_type[b];
+        if (p < 0 && jt == 0) {
+            gpu_gptr<const float> GPU_RESTRICT su_rb = p_su + static_cast<uint32_t>(b) * 480u;
+            for (int k = 0; k < 6; ++k) acc_prev[k] = R32(su_rb, 6 + k);
+            for (int k = 0; k < 6; ++k) vel_prev[k] = P32(p_vel, b*6 + k);
+            continue;
+        }
         float apc[6], vp[6];
-        if (p == b - 1) {
+        if (p < 0) {
+            for (int k = 0; k < 6; ++k) { apc[k] = 0.0f; vp[k] = 0.0f; }
+        } else if (p == b - 1) {
             for (int k = 0; k < 6; ++k) { apc[k] = acc_prev[k]; vp[k] = vel_prev[k]; }
         } else {
             const int sp = m_br_s3 ? m_br_s3[p] : p;
             for (int k = 0; k < 6; ++k) { apc[k] = P32(p_acc, sp*6 + k); vp[k] = P32(p_vel, p*6 + k); }
         }
 
-        if (m_jnt_type[b] == 1) {
-            int j = m_act_idx[b];
+        if (jt == 1) {
+            int j  = m_act_idx[b];
+            int va = m_vadr3 ? m_vadr3[b] : (v0_off + j);
             gpu_gptr<float> GPU_RESTRICT su_b = p_su + static_cast<uint32_t>(b) * 480u;
             float Sb[6], Ud[6];
             for (int k = 0; k < 6; ++k) Sb[k] = R32(su_b, k);
             for (int k = 0; k < 6; ++k) Ud[k] = R32(su_b, 6 + k);
-            float qd_j = SOA(p_qvel, v0_off + j, B, e);
+            float qd_j = SOA(p_qvel, va, B, e);
             float3s wp  = {vp[0], vp[1], vp[2]};
             float3s vOp = {vp[3], vp[4], vp[5]};
             float3s vJw = {Sb[0] * qd_j, Sb[1] * qd_j, Sb[2] * qd_j};
@@ -1143,14 +1304,16 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_aba_substep_f32(
             float qdd = gpu_clampf(R32(su_b, 14) - dot_u, -2000.0f, 2000.0f);
             for (int k = 0; k < 6; ++k) acc_prev[k] = GPU_FMAF(Sb[k], qdd, apc[k]);
             float qv_free = qd_j + dt * qdd;
-            SOA(p_qvel, v0_off + j, B, e) = qv_free;
+            SOA(p_qvel, va, B, e) = qv_free;
             R32(su_b, 13) = qv_free;
         } else {
             for (int k = 0; k < 6; ++k) { acc_prev[k] = apc[k]; vel_prev[k] = vp[k]; }
         }
-        if (is_sp(b)) {
+        if (is_sp(b) || (p < 0 && m_br_s3 != nullptr && m_br_s3[b] >= 0)) {
             const int sb = m_br_s3 ? m_br_s3[b] : b;
-            for (int k = 0; k < 6; ++k) P32(p_acc, sb*6 + k) = acc_prev[k];
+            if (sb >= 0) {
+                for (int k = 0; k < 6; ++k) P32(p_acc, sb*6 + k) = acc_prev[k];
+            }
         }
     }
 }
@@ -1390,16 +1553,15 @@ struct HsConAcc {
     float min_sc;  // guaranteed <= min_{k=0..nc-1} score(k) at all times
 };
 
-// Non-inlined contact insertion helper -> compact 48B 128-bit float4 writes (0 stack bytes, <= 112 VGPRs!)
-// Preserves exact deepest-32 eviction semantics (+0.05f hold priority bonus) with O(1) overflow fast-reject!
+// Non-inlined contact insertion helper -> compact 64B cache-line-aligned 128-bit float4 writes (0 stack bytes!)
+// Pre-packed `pk = hs_pack_ci(b, g, etag)` trims 3 callee args -> fits cleanly in AMDGPU/PTX ABI regs with 0B stack spill!
 GPU_NOINLINE HsConAcc push_contact_soa(
-    const HsStateDev* GPU_RESTRICT Sp, uint32_t B, uint32_t e, HsConAcc acc,
-    int b, int g, int etag, float3s cp, float3s nw, float depth, float mu)
+    const HsStateDev* GPU_RESTRICT Sp, uint32_t e, HsConAcc acc,
+    uint32_t pk, float3s cp, float3s nw, float depth, float mu, float4 c3)
 {
-    (void)B;
     if (depth <= 0.0f) return acc;
     const HsStateDev& S = *Sp;
-    const float new_sc = depth + ((etag >= 0) ? 0.05f : 0.0f);
+    const float new_sc = depth + ((hs_unpack_etag(pk) >= 0) ? 0.05f : 0.0f);
     int slot = acc.nc;
     if (acc.nc >= HS_MAX_CON) {
         if (new_sc <= acc.min_sc) return acc;
@@ -1430,19 +1592,21 @@ GPU_NOINLINE HsConAcc push_contact_soa(
     gpu_gptr<float> cf = hs_conf_ptr(S, e, slot);
     hs_st_f4(cf + 0, cp.x, cp.y, cp.z, depth);
     hs_st_f4(cf + 4, nw.x, nw.y, nw.z, mu);
-    cf[8] = GPU_BITCAST_F32(static_cast<int32_t>(hs_pack_ci(b, g, etag)));
+    cf[8] = GPU_BITCAST_F32(static_cast<int32_t>(pk));
+    hs_st_f4(cf + 12, c3.x, c3.y, c3.z, c3.w);
     return acc;
 }
 
 // Inline O(1) overflow fast-reject before invoking GPU_NOINLINE push_contact_soa (0 VRAM reads on reject!)
 GPU_DEVICE HsConAcc push_contact_fast(
     const HsStateDev* GPU_RESTRICT Sp, uint32_t B, uint32_t e, HsConAcc acc,
-    int b, int g, int etag, float3s cp, float3s nw, float depth, float mu)
+    int b, int g, int etag, float3s cp, float3s nw, float depth, float mu, float4 c3)
 {
+    (void)B;
     if (depth <= 0.0f) return acc;
     const float new_sc = depth + ((etag >= 0) ? 0.05f : 0.0f);
     if (acc.nc >= HS_MAX_CON && new_sc <= acc.min_sc) return acc;
-    return push_contact_soa(Sp, B, e, acc, b, g, etag, cp, nw, depth, mu);
+    return push_contact_soa(Sp, e, acc, hs_pack_ci(b, g, etag), cp, nw, depth, mu, c3);
 }
 
 // 4-corner Box-vs-Floor manifold (exact MuJoCo mjc_PlaneBox parity; cold noinline on CUDA -> 0 spills on sm_100/sm_120!)
@@ -1453,7 +1617,8 @@ GPU_DEVICE
 #endif
 HsConAcc box_vs_floor_soa(
     const HsStateDev* GPU_RESTRICT Sp, uint32_t B, uint32_t e, HsConAcc acc,
-    int b, int g, float3s gpos, float4s gquat, float3s gsz, float fl_z, float mu)
+    int b, int g, float3s gpos, float4s gquat, float3s gsz, float fl_z, float mu,
+    float margin, gpu_gptr<const float> sr, gpu_gptr<const float> si, float dt)
 {
     float3s ax = q_rot(gquat, {gsz.x, 0.0f, 0.0f});
     float3s ay = q_rot(gquat, {0.0f, gsz.y, 0.0f});
@@ -1476,12 +1641,131 @@ HsConAcc box_vs_floor_soa(
         float su = (ci & 1) ? 1.0f : -1.0f;
         float sv = (ci & 2) ? 1.0f : -1.0f;
         float3s pt = v3_add(base, v3_add(v3_mul(u_ax, su), v3_mul(v_ax, sv)));
-        float d = fl_z - pt.z;
+        float pen = fl_z - pt.z;
+        float d = pen + margin;
         if (d > 0.0f) {
-            acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_FLOOR, {pt.x, pt.y, fl_z}, {0.0f, 0.0f, 1.0f}, d, mu);
+            float4 c3 = (sr && si)
+                ? hs_make_c3_mujoco(-1, sr[0], sr[1], si[0], si[1], si[2], si[3], si[4], dt, d)
+                : hs_make_c3_legacy(-1);
+            acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_FLOOR, {pt.x, pt.y, fl_z - 0.5f * pen}, {0.0f, 0.0f, 1.0f}, d, mu, c3);
         }
     }
     return acc;
+}
+
+// Analytical Closest Points on Two 3D Segments: P1 + s1*D1 vs P2 + s2*D2, s1,s2 in [-1, 1]
+GPU_DEVICE void closest_pts_seg_seg(
+    float3s p1, float3s d1, float3s p2, float3s d2,
+    float& s1_out, float& s2_out)
+{
+    float3s r = v3_sub(p1, p2);
+    float a = v3_dot(d1, d1);
+    float e = v3_dot(d2, d2);
+    float f = v3_dot(d2, r);
+    float s = 0.0f, t = 0.0f;
+    if (a <= 1e-12f && e <= 1e-12f) {
+        s = 0.0f; t = 0.0f;
+    } else if (a <= 1e-12f) {
+        s = 0.0f;
+        t = gpu_clampf(f / e, -1.0f, 1.0f);
+    } else {
+        float c = v3_dot(d1, r);
+        if (e <= 1e-12f) {
+            t = 0.0f;
+            s = gpu_clampf(-c / a, -1.0f, 1.0f);
+        } else {
+            float b = v3_dot(d1, d2);
+            float denom = a * e - b * b;
+            s = (denom > 1e-12f) ? gpu_clampf((b * f - c * e) / denom, -1.0f, 1.0f) : 0.0f;
+            float tnom = b * s + f;
+            if (tnom < -e) {
+                t = -1.0f;
+                s = gpu_clampf((-b - c) / a, -1.0f, 1.0f);
+            } else if (tnom > e) {
+                t = 1.0f;
+                s = gpu_clampf((b - c) / a, -1.0f, 1.0f);
+            } else {
+                t = tnom / e;
+            }
+        }
+    }
+    s1_out = s;
+    s2_out = t;
+}
+
+// Analytical Dynamic-vs-Dynamic Primitive Narrowphase (sphere/capsule/cyl/box vs sphere/capsule/cyl/box)
+// Returns BoxObbHit {depth (incl. margin), nw (pointing FROM g2 INTO g1), cp (contact midpoint)}.
+#if GPU_BACKEND_CUDA
+GPU_NOINLINE
+#else
+GPU_DEVICE
+#endif
+BoxObbHit rob_geom_vs_rob_geom_cold(
+    int t1, float3s p1, float4s q1, float3s sz1,
+    int t2, float3s p2, float4s q2, float3s sz2,
+    float margin)
+{
+    BoxObbHit res = {-1.0f, {0.0f, 0.0f, 1.0f}, p1};
+    const float m_pos = GPU_FMAXF(margin, 0.0f);
+    if (t1 != 6 && t2 != 6) {
+        float3s d1 = (t1 == 2) ? float3s{0.0f, 0.0f, 0.0f} : q_rot(q1, {0.0f, 0.0f, sz1.y});
+        float3s d2 = (t2 == 2) ? float3s{0.0f, 0.0f, 0.0f} : q_rot(q2, {0.0f, 0.0f, sz2.y});
+        float s1, s2;
+        closest_pts_seg_seg(p1, d1, p2, d2, s1, s2);
+        float3s c1 = v3_add(p1, v3_mul(d1, s1));
+        float3s c2 = v3_add(p2, v3_mul(d2, s2));
+        float3s diff = v3_sub(c1, c2);
+        float d2v = v3_dot(diff, diff);
+        float rsum = sz1.x + sz2.x;
+        float rlim = rsum + margin;
+        if (rlim <= 0.0f || d2v >= rlim * rlim) return res;
+        float3s nw;
+        float dist;
+        if (d2v > 1e-12f) {
+            float inv_d = GPU_RSQRTF(d2v);
+            dist = d2v * inv_d;
+            nw = v3_mul(diff, inv_d);
+        } else {
+            dist = 0.0f;
+            nw = {0.0f, 0.0f, 1.0f};
+        }
+        float pen = rsum - dist;
+        res.d  = pen + margin;
+        res.n  = nw;
+        res.cp = v3_add(c2, v3_mul(nw, sz2.x - 0.5f * pen));
+        return res;
+    }
+    if (t2 == 6 && t1 != 6) {
+        float3s sz1_m = sz1;
+        sz1_m.x += m_pos;
+        float3s z1 = (t1 == 2) ? float3s{0.0f, 0.0f, 0.0f} : q_rot(q1, {0.0f, 0.0f, sz1.y});
+        float3s nw, cp;
+        float d = rob_geom_vs_obb(t1, p1, q1, sz1_m, z1, v3_sub(p1, p2), p2, q2, sz2, nw, cp);
+        if (margin < 0.0f) d += margin;
+        if (d > 0.0f) { res.d = d; res.n = nw; res.cp = cp; }
+        return res;
+    }
+    if (t1 == 6 && t2 != 6) {
+        float3s sz2_m = sz2;
+        sz2_m.x += m_pos;
+        float3s z2 = (t2 == 2) ? float3s{0.0f, 0.0f, 0.0f} : q_rot(q2, {0.0f, 0.0f, sz2.y});
+        float3s nw, cp;
+        float d = rob_geom_vs_obb(t2, p2, q2, sz2_m, z2, v3_sub(p2, p1), p1, q1, sz1, nw, cp);
+        if (margin < 0.0f) d += margin;
+        if (d > 0.0f) { res.d = d; res.n = {-nw.x, -nw.y, -nw.z}; res.cp = cp; }
+        return res;
+    }
+    // Box vs Box: test corners symmetrically
+    float3s sz2_m = {sz2.x + m_pos, sz2.y + m_pos, sz2.z + m_pos};
+    float3s sz1_m = {sz1.x + m_pos, sz1.y + m_pos, sz1.z + m_pos};
+    BoxObbHit h12 = box_vs_obb_cold(p1, q1, sz1, p2, q2, sz2_m);
+    BoxObbHit h21 = box_vs_obb_cold(p2, q2, sz2, p1, q1, sz1_m);
+    if (margin < 0.0f) { h12.d += margin; h21.d += margin; }
+    if (h12.d >= h21.d) {
+        return h12;
+    }
+    h21.n = {-h21.n.x, -h21.n.y, -h21.n.z};
+    return h21;
 }
 
 // Prevent LICM of AoSoA32 xpos/xquat base pointers across GPU_NOINLINE narrowphase calls -> 0 spills sm_75..sm_120!
@@ -1578,18 +1862,48 @@ GPU_DEVICE HsConAcc hs_narrow_obb_passes(
         const uint32_t jit_seed = (jit_pm > 0.0f) ? static_cast<uint32_t>(GPU_BITCAST_I32(SOA(gpu_as_global(S.dr_hold_jitter), 1, B, e))) : 0u;
 
         float best_wd = -1.0f;
+        float best_wmu = M.wall_mu;
+        float4 best_wc3 = hs_make_c3_legacy(-1);
         float3s best_wn = {0.0f, -1.0f, 0.0f}, best_wcp = gpos;
+        const float fric_sc = S.dr_friction_scale ? gpu_as_global(S.dr_friction_scale)[e] : 1.0f;
         for (int k = 0; k < n_cand; ++k) {
             int oi = linear_scan ? (lin_off + k) : idx_list[k];
+            int rw_pid = -1;
+            float pair_mg = 0.0f;
+            if (pass == 1) {
+                if (M.n_rw_pairs > 0 && M.rw_rg != nullptr && M.rw_wg != nullptr) {
+                    gpu_gptr<const int32_t> m_rw_rg = gpu_as_global(M.rw_rg);
+                    gpu_gptr<const int32_t> m_rw_wg = gpu_as_global(M.rw_wg);
+                    for (int ri = 0; ri < M.n_rw_pairs; ++ri) {
+                        if (m_rw_rg[ri] == g && m_rw_wg[ri] == oi) { rw_pid = ri; break; }
+                    }
+                }
+                if (rw_pid >= 0) {
+                    pair_mg = M.rw_margin ? gpu_as_global(M.rw_margin)[rw_pid] : 0.0f;
+                } else {
+                    if (M.rg_contype != nullptr && M.rg_conaffinity != nullptr &&
+                        M.wg_contype != nullptr && M.wg_conaffinity != nullptr) {
+                        int32_t rct = gpu_as_global(M.rg_contype)[g];
+                        int32_t rca = gpu_as_global(M.rg_conaffinity)[g];
+                        int32_t wct = gpu_as_global(M.wg_contype)[oi];
+                        int32_t wca = gpu_as_global(M.wg_conaffinity)[oi];
+                        if (((rct & wca) == 0) && ((wct & rca) == 0)) continue;
+                    }
+                    float rm = M.rg_margin ? gpu_as_global(M.rg_margin)[g] : 0.0f;
+                    float wm = M.wg_margin ? gpu_as_global(M.wg_margin)[oi] : 0.0f;
+                    pair_mg = GPU_FMAXF(rm, wm);
+                }
+            }
+            const float mg_pad = GPU_FMAXF(pair_mg, 0.0f);
             float3s oc = {m_op[oi*3+0], m_op[oi*3+1], m_op[oi*3+2]};
             float3s dc = v3_sub(gpos, oc);
             float3s oh;
             int hslot = -1;
             if (m_oa != nullptr) {
                 float4 ab = *reinterpret_cast<const float4*>(m_oa + oi * 4);
-                if (GPU_FABSF(dc.x) >= r_rob_l1 + ab.x + jit_pm ||
-                    GPU_FABSF(dc.y) >= r_rob_l1 + ab.y + jit_pm ||
-                    GPU_FABSF(dc.z) >= r_rob_l1 + ab.z + jit_pm) continue;
+                if (GPU_FABSF(dc.x) >= r_rob_l1 + ab.x + jit_pm + mg_pad ||
+                    GPU_FABSF(dc.y) >= r_rob_l1 + ab.y + jit_pm + mg_pad ||
+                    GPU_FABSF(dc.z) >= r_rob_l1 + ab.z + jit_pm + mg_pad) continue;
                 if (pass == 0) {
                     hslot = M.hg_slot ? gpu_as_global(M.hg_slot)[oi] : -1;
                     if (jit_pm > 0.0f && hslot >= 0) {
@@ -1604,11 +1918,13 @@ GPU_DEVICE HsConAcc hs_narrow_obb_passes(
                             GPU_FABSF(dc.z) >= r_rob_l1 + ab.z) continue;
                     }
                 }
-                float dc2 = v3_dot(dc, dc);
-                float diff_r = dc2 - r_rob2 - ab.w;
-                if (diff_r >= 0.0f && diff_r * diff_r >= 4.0f * r_rob2 * ab.w) continue;
+                if (mg_pad == 0.0f) {
+                    float dc2 = v3_dot(dc, dc);
+                    float diff_r = dc2 - r_rob2 - ab.w;
+                    if (diff_r >= 0.0f && diff_r * diff_r >= 4.0f * r_rob2 * ab.w) continue;
+                }
                 gpu_gptr<const float> m_os = (pass == 0) ? gpu_as_global(M.hg_size) : gpu_as_global(M.wg_size);
-                oh = {m_os[oi*3+0], m_os[oi*3+1], m_os[oi*3+2]};
+                oh = {m_os[oi*3+0] + mg_pad, m_os[oi*3+1] + mg_pad, m_os[oi*3+2] + mg_pad};
             } else {
                 if (pass == 0) {
                     hslot = M.hg_slot ? gpu_as_global(M.hg_slot)[oi] : -1;
@@ -1622,7 +1938,7 @@ GPU_DEVICE HsConAcc hs_narrow_obb_passes(
                     }
                 }
                 gpu_gptr<const float> m_os = (pass == 0) ? gpu_as_global(M.hg_size) : gpu_as_global(M.wg_size);
-                oh = {m_os[oi*3+0], m_os[oi*3+1], m_os[oi*3+2]};
+                oh = {m_os[oi*3+0] + mg_pad, m_os[oi*3+1] + mg_pad, m_os[oi*3+2] + mg_pad};
                 float r_l1 = r_rob_l1 + oh.x + oh.y + oh.z;
                 if (GPU_FABSF(dc.x) >= r_l1 || GPU_FABSF(dc.y) >= r_l1 || GPU_FABSF(dc.z) >= r_l1) continue;
                 float dc2 = v3_dot(dc, dc);
@@ -1641,17 +1957,120 @@ GPU_DEVICE HsConAcc hs_narrow_obb_passes(
             float4s oq = {m_oq[oi*4+0], m_oq[oi*4+1], m_oq[oi*4+2], m_oq[oi*4+3]};
             float3s nw, cp;
             float d = rob_geom_vs_obb(gtype, gpos, gquat, gsz, zax_w, dc, oc, oq, oh, nw, cp);
+            if (pair_mg < 0.0f) d += pair_mg;
             if (d > 0.0f) {
                 if (pass == 0) {
-                    float hold_mu = M.hold_mu * (S.dr_friction_scale ? gpu_as_global(S.dr_friction_scale)[e] : 1.0f);
-                    acc = push_contact_fast(Sp, B, e, acc, b, g, hslot, cp, nw, d, hold_mu);
+                    float hold_mu = M.hold_mu * fric_sc;
+                    acc = push_contact_fast(Sp, B, e, acc, b, g, hslot, cp, nw, d, hold_mu, hs_make_c3_legacy(-1));
                 } else if (d > best_wd) {
                     best_wd = d; best_wn = nw; best_wcp = cp;
+                    if (rw_pid >= 0) {
+                        best_wmu = (M.rw_mu ? gpu_as_global(M.rw_mu)[rw_pid] : M.wall_mu) * fric_sc;
+                        gpu_gptr<const float> sr = gpu_as_global(M.rw_solref) + rw_pid * 2;
+                        gpu_gptr<const float> si = gpu_as_global(M.rw_solimp) + rw_pid * 5;
+                        best_wc3 = hs_make_c3_mujoco(-1, sr[0], sr[1], si[0], si[1], si[2], si[3], si[4], M.dt, d);
+                    } else if (M.rg_solref != nullptr && M.wg_solref != nullptr) {
+                        int32_t rp = M.rg_priority ? gpu_as_global(M.rg_priority)[g] : 0;
+                        int32_t wp = M.wg_priority ? gpu_as_global(M.wg_priority)[oi] : 0;
+                        float rmu = M.rg_friction ? gpu_as_global(M.rg_friction)[g * 3] : M.wall_mu;
+                        float wmu = M.wg_mu_arr ? gpu_as_global(M.wg_mu_arr)[oi] : M.wall_mu;
+                        gpu_gptr<const float> rsr = gpu_as_global(M.rg_solref) + g * 2;
+                        gpu_gptr<const float> wsr = gpu_as_global(M.wg_solref) + oi * 2;
+                        gpu_gptr<const float> rsi = gpu_as_global(M.rg_solimp) + g * 5;
+                        gpu_gptr<const float> wsi = gpu_as_global(M.wg_solimp) + oi * 5;
+                        float sr0, sr1, s0, s1, s2, s3, s4;
+                        if (rp > wp) {
+                            best_wmu = rmu * fric_sc;
+                            sr0 = rsr[0]; sr1 = rsr[1];
+                            s0 = rsi[0]; s1 = rsi[1]; s2 = rsi[2]; s3 = rsi[3]; s4 = rsi[4];
+                        } else if (wp > rp) {
+                            best_wmu = wmu * fric_sc;
+                            sr0 = wsr[0]; sr1 = wsr[1];
+                            s0 = wsi[0]; s1 = wsi[1]; s2 = wsi[2]; s3 = wsi[3]; s4 = wsi[4];
+                        } else {
+                            best_wmu = GPU_FMAXF(rmu, wmu) * fric_sc;
+                            float rm_w = M.rg_solmix ? gpu_as_global(M.rg_solmix)[g] : 1.0f;
+                            float wm_w = M.wg_solmix ? gpu_as_global(M.wg_solmix)[oi] : 1.0f;
+                            float mix = (rm_w + wm_w > 1e-12f) ? (rm_w / (rm_w + wm_w)) : 0.5f;
+                            if (rsr[0] > 0.0f && wsr[0] > 0.0f && rsr[1] > 0.0f && wsr[1] > 0.0f) {
+                                sr0 = mix * rsr[0] + (1.0f - mix) * wsr[0];
+                                sr1 = mix * rsr[1] + (1.0f - mix) * wsr[1];
+                            } else {
+                                sr0 = GPU_FMINF(rsr[0], wsr[0]);
+                                sr1 = GPU_FMINF(rsr[1], wsr[1]);
+                            }
+                            s0 = mix * rsi[0] + (1.0f - mix) * wsi[0];
+                            s1 = mix * rsi[1] + (1.0f - mix) * wsi[1];
+                            s2 = mix * rsi[2] + (1.0f - mix) * wsi[2];
+                            s3 = mix * rsi[3] + (1.0f - mix) * wsi[3];
+                            s4 = mix * rsi[4] + (1.0f - mix) * wsi[4];
+                        }
+                        best_wc3 = hs_make_c3_mujoco(-1, sr0, sr1, s0, s1, s2, s3, s4, M.dt, d);
+                    } else {
+                        best_wmu = M.wall_mu;
+                        best_wc3 = hs_make_c3_legacy(-1);
+                    }
                 }
             }
         }
         if (pass == 1 && best_wd > 0.0f) {
-            acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_WALL, best_wcp, best_wn, best_wd, M.wall_mu);
+            acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_WALL, best_wcp, best_wn, best_wd, best_wmu, best_wc3);
+        }
+    }
+    return acc;
+}
+
+// Dynamic-vs-Dynamic Narrowphase Pass (noinline on CUDA -> 0 VGPR/spill impact on floor-only scenes!)
+#if GPU_BACKEND_CUDA
+GPU_NOINLINE
+#else
+GPU_DEVICE
+#endif
+HsConAcc hs_narrow_dyn_pairs(
+    const HsModelDev* GPU_RESTRICT Mp,
+    const HsStateDev* GPU_RESTRICT Sp,
+    uint32_t B, uint32_t e, HsConAcc acc)
+{
+    const HsModelDev& M = *Mp;
+    const HsStateDev& S = *Sp;
+    const int np = M.n_dyn_pairs;
+    if (np <= 0 || M.dp_g1 == nullptr || M.dp_g2 == nullptr) return acc;
+
+    const float fric_sc = S.dr_friction_scale ? gpu_as_global(S.dr_friction_scale)[e] : 1.0f;
+
+    #pragma unroll 1
+    for (int pi = 0; pi < np; ++pi) {
+        int g1 = M.dp_g1[pi];
+        int g2 = M.dp_g2[pi];
+        int b1 = M.rg_body[g1];
+        int b2 = M.rg_body[g2];
+        HsBodyPose bp1 = hs_load_body_pose32(Mp, Sp, e, b1);
+        HsBodyPose bp2 = hs_load_body_pose32(Mp, Sp, e, b2);
+        float3s gp1 = {M.rg_pos[g1*3+0], M.rg_pos[g1*3+1], M.rg_pos[g1*3+2]};
+        float3s gp2 = {M.rg_pos[g2*3+0], M.rg_pos[g2*3+1], M.rg_pos[g2*3+2]};
+        float3s p1 = (gp1.x == 0.0f && gp1.y == 0.0f && gp1.z == 0.0f) ? bp1.x : v3_add(bp1.x, q_rot(bp1.q, gp1));
+        float3s p2 = (gp2.x == 0.0f && gp2.y == 0.0f && gp2.z == 0.0f) ? bp2.x : v3_add(bp2.x, q_rot(bp2.q, gp2));
+
+        int t1 = M.rg_type[g1], t2 = M.rg_type[g2];
+        float3s sz1 = {M.rg_size[g1*3+0], M.rg_size[g1*3+1], M.rg_size[g1*3+2]};
+        float3s sz2 = {M.rg_size[g2*3+0], M.rg_size[g2*3+1], M.rg_size[g2*3+2]};
+        float r1 = (t1 == 2) ? sz1.x : ((t1 == 6) ? (sz1.x + sz1.y + sz1.z) : (sz1.x + sz1.y));
+        float r2 = (t2 == 2) ? sz2.x : ((t2 == 6) ? (sz2.x + sz2.y + sz2.z) : (sz2.x + sz2.y));
+        float mg = M.dp_margin ? M.dp_margin[pi] : 0.0f;
+        float rlim = r1 + r2 + GPU_FMAXF(mg, 0.0f);
+        float3s dc = v3_sub(p1, p2);
+        if (v3_dot(dc, dc) >= rlim * rlim) continue;
+
+        float4s q1 = (t1 == 2) ? bp1.q : q_mul(bp1.q, {M.rg_quat[g1*4+0], M.rg_quat[g1*4+1], M.rg_quat[g1*4+2], M.rg_quat[g1*4+3]});
+        float4s q2 = (t2 == 2) ? bp2.q : q_mul(bp2.q, {M.rg_quat[g2*4+0], M.rg_quat[g2*4+1], M.rg_quat[g2*4+2], M.rg_quat[g2*4+3]});
+        BoxObbHit h = rob_geom_vs_rob_geom_cold(t1, p1, q1, sz1, t2, p2, q2, sz2, mg);
+        if (h.d > 0.0f) {
+            float mu_p = (M.dp_mu ? M.dp_mu[pi] : 1.0f) * fric_sc;
+            float4 c3 = (M.dp_solref && M.dp_solimp)
+                ? hs_make_c3_mujoco(hs_pack_b2g2(b2, g2), M.dp_solref[pi*2+0], M.dp_solref[pi*2+1],
+                                    M.dp_solimp[pi*5+0], M.dp_solimp[pi*5+1], M.dp_solimp[pi*5+2], M.dp_solimp[pi*5+3], M.dp_solimp[pi*5+4], M.dt, h.d)
+                : hs_make_c3_legacy(hs_pack_b2g2(b2, g2));
+            acc = push_contact_fast(Sp, B, e, acc, b1, g1, HS_ENV_DYN, h.cp, h.n, h.d, mu_p, c3);
         }
     }
     return acc;
@@ -1706,12 +2125,17 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_NARROW void hypersim_narrowphase_f32(
         float3s zax_w = {0.0f, 0.0f, 0.0f};
         bool gquat_valid = (gtype == 2);
 
-        // (a) Floor (O(1) height early-reject skips 100% of q_mul/q_rot when above floor!)
+        // (a) Floor (O(1) height early-reject + per-geom contype/conaffinity, friction, solref/solimp, margin!)
         {
             const int has_fl = (M.num_clips > 1 && M.clip_has_floor) ? gpu_as_global(M.clip_has_floor)[cid_env] : M.has_floor;
+            const int fl_act = (M.rg_floor_active != nullptr) ? gpu_as_global(M.rg_floor_active)[g] : 1;
             const float fl_z = (M.num_clips > 1 && M.clip_floor_z) ? gpu_as_global(M.clip_floor_z)[cid_env] : M.floor_z;
-            if (has_fl && (gpos.z - r_rob_l1 < fl_z)) {
-                const float fl_mu = M.floor_mu * (S.dr_friction_scale ? gpu_as_global(S.dr_friction_scale)[e] : 1.0f);
+            const float fl_mg = (M.rg_floor_margin != nullptr) ? gpu_as_global(M.rg_floor_margin)[g] : 0.0f;
+            if (has_fl && fl_act && (gpos.z - r_rob_l1 < fl_z + GPU_FMAXF(fl_mg, 0.0f))) {
+                const float base_mu = (M.rg_floor_mu != nullptr) ? gpu_as_global(M.rg_floor_mu)[g] : M.floor_mu;
+                const float fl_mu = base_mu * (S.dr_friction_scale ? gpu_as_global(S.dr_friction_scale)[e] : 1.0f);
+                gpu_gptr<const float> fl_sr = M.rg_floor_solref ? (gpu_as_global(M.rg_floor_solref) + g * 2) : nullptr;
+                gpu_gptr<const float> fl_si = M.rg_floor_solimp ? (gpu_as_global(M.rg_floor_solimp) + g * 5) : nullptr;
                 if (!gquat_valid) {
                     gpu_gptr<const float> m_rg_q = gpu_as_global(M.rg_quat);
                     gquat = q_mul(qb, {m_rg_q[g*4+0], m_rg_q[g*4+1], m_rg_q[g*4+2], m_rg_q[g*4+3]});
@@ -1721,16 +2145,33 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_NARROW void hypersim_narrowphase_f32(
                 if (gtype == 3 || gtype == 5) {
                     float3s ep0 = v3_sub(gpos, zax_w);
                     float3s ep1 = v3_add(gpos, zax_w);
-                    float d0 = fl_z - (ep0.z - gsz.x);
-                    float d1 = fl_z - (ep1.z - gsz.x);
-                    if (d0 > 0.0f) acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_FLOOR, {ep0.x, ep0.y, fl_z}, {0.0f, 0.0f, 1.0f}, d0, fl_mu);
-                    if (d1 > 0.0f) acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_FLOOR, {ep1.x, ep1.y, fl_z}, {0.0f, 0.0f, 1.0f}, d1, fl_mu);
+                    float pen0 = fl_z - (ep0.z - gsz.x);
+                    float pen1 = fl_z - (ep1.z - gsz.x);
+                    float d0 = pen0 + fl_mg;
+                    float d1 = pen1 + fl_mg;
+                    if (d0 > 0.0f) {
+                        float4 c3 = (fl_sr && fl_si)
+                            ? hs_make_c3_mujoco(-1, fl_sr[0], fl_sr[1], fl_si[0], fl_si[1], fl_si[2], fl_si[3], fl_si[4], M.dt, d0)
+                            : hs_make_c3_legacy(-1);
+                        acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_FLOOR, {ep0.x, ep0.y, fl_z - 0.5f * pen0}, {0.0f, 0.0f, 1.0f}, d0, fl_mu, c3);
+                    }
+                    if (d1 > 0.0f) {
+                        float4 c3 = (fl_sr && fl_si)
+                            ? hs_make_c3_mujoco(-1, fl_sr[0], fl_sr[1], fl_si[0], fl_si[1], fl_si[2], fl_si[3], fl_si[4], M.dt, d1)
+                            : hs_make_c3_legacy(-1);
+                        acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_FLOOR, {ep1.x, ep1.y, fl_z - 0.5f * pen1}, {0.0f, 0.0f, 1.0f}, d1, fl_mu, c3);
+                    }
                 } else if (gtype == 6) {
-                    acc = box_vs_floor_soa(Sp, B, e, acc, b, g, gpos, gquat, gsz, fl_z, fl_mu);
+                    acc = box_vs_floor_soa(Sp, B, e, acc, b, g, gpos, gquat, gsz, fl_z, fl_mu, fl_mg, fl_sr, fl_si, M.dt);
                 } else {
-                    float3s cp;
-                    float d = rob_geom_vs_floor(gtype, gpos, gquat, gsz, fl_z, cp);
-                    if (d > 0.0f) acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_FLOOR, cp, {0.0f, 0.0f, 1.0f}, d, fl_mu);
+                    float pen = fl_z - (gpos.z - gsz.x);
+                    float d = pen + fl_mg;
+                    if (d > 0.0f) {
+                        float4 c3 = (fl_sr && fl_si)
+                            ? hs_make_c3_mujoco(-1, fl_sr[0], fl_sr[1], fl_si[0], fl_si[1], fl_si[2], fl_si[3], fl_si[4], M.dt, d)
+                            : hs_make_c3_legacy(-1);
+                        acc = push_contact_fast(Sp, B, e, acc, b, g, HS_ENV_FLOOR, {gpos.x, gpos.y, fl_z - 0.5f * pen}, {0.0f, 0.0f, 1.0f}, d, fl_mu, c3);
+                    }
                 }
             }
         }
@@ -1738,6 +2179,9 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_NARROW void hypersim_narrowphase_f32(
         if (has_obb) {
             acc = hs_narrow_obb_passes(Mp, Sp, B, e, cid_env, b, g, gtype, gpos, qb, gquat, zax_w, gquat_valid, gsz, r_rob_l1, r_rob2, acc);
         }
+    }
+    if (M.n_dyn_pairs > 0) {
+        acc = hs_narrow_dyn_pairs(Mp, Sp, B, e, acc);
     }
     nc = acc.nc;
     } // end if (e < e_end && e < B)
@@ -1904,24 +2348,33 @@ struct HsDelassusRegSmem {
     // Persistent across Phases 1-2 -> Pre-Scatter reads ZERO S.con_f & skips build_tangent_basis!
     float   cp[NC_PAD * 3];
     float   u_dir[BLK_T * 3];
+    float   v_des[BLK_T];
     int32_t cb[NC_PAD];
     int32_t cd[NC_PAD];
+    int32_t cb2[NC_PAD];
+    int32_t cd2[NC_PAD];
 
     union {
         struct {
-            alignas(16) float   sf[BLK_T];
-            alignas(16) int32_t sb[BLK_T];
-            float               su[21];
-        } p1;
-        struct {
-            alignas(16) float   y[6][BLK_T];
-        } p1b;
+            alignas(16) float f2[6][BLK_T];
+            union {
+                struct {
+                    alignas(16) float   sf[BLK_T];
+                    alignas(16) int32_t sb[BLK_T];
+                    alignas(16) float   sf2[BLK_T];
+                    alignas(16) int32_t sb2[BLK_T];
+                    float               su[21];
+                } p1;
+                struct {
+                    alignas(16) float   y[6][BLK_T];
+                } p1b;
+            } sub;
+        } ph1;
         struct {
             alignas(16) float   x[BLK_T];
             float               sf[BLK_T];
             float               pinv[NC_PAD];
             float               p_sc[NC_PAD];
-            float               vn_des[NC_PAD];
             float               cf[NC_PAD];
         } p2;
     } s;
@@ -2188,8 +2641,10 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
     const int NB = M.nb;
     gpu_gptr<const int32_t> GPU_RESTRICT m_parent   = gpu_as_global(M.body_parent);
     gpu_gptr<const int32_t> GPU_RESTRICT m_jnt_type = gpu_as_global(M.body_jnt_type);
-    const bool is_free = (m_jnt_type[0] == 0);
-    const int stop_b = is_free ? 0 : -1;
+    const int NR = (M.n_free_roots > 0) ? M.n_free_roots : ((m_jnt_type[0] == 0) ? 1 : 0);
+    const float stiff_sc  = S.dr_stiff_scale ? gpu_as_global(S.dr_stiff_scale)[e] : 1.0f;
+    const float cfm_rel   = 0.032f / GPU_FMAXF(stiff_sc, 0.5f);
+    const float baum_gain = gpu_clampf(22.0f * stiff_sc, 12.0f, 32.0f);
 
     const int n_d = nc * 3;
     const bool valid_k = (static_cast<int>(tid) < n_d);
@@ -2197,25 +2652,38 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
 
     float my_depth = 0.0f;
     float my_mu    = 1.0f;
+    float my_imp_d = 0.0f;
     int32_t my_ckey = 0;
+    int my_has_b2 = 0;
 
     if (static_cast<int>(tid) < nc) {
         int c = static_cast<int>(tid);
         gpu_gptr<const float> cf_c = hs_conf_ptr(S, e, c);
         float4 c0 = hs_ld_f4(cf_c + 0);
         float4 c1 = hs_ld_f4(cf_c + 4);
+        float4 c3 = hs_ld_f4(cf_c + 12);
         uint32_t pk = static_cast<uint32_t>(GPU_BITCAST_I32(cf_c[8]));
-        my_ckey = static_cast<int32_t>(pk);
-        int cb_c = hs_unpack_cb(pk);
-        sm.cb[c] = cb_c;
+        int32_t b2_g2 = GPU_BITCAST_I32(c3.x);
+        int cb_c  = hs_unpack_cb(pk);
+        int cb2_c = (b2_g2 >= 0) ? (b2_g2 & 0xFFFF) : -1;
+        my_ckey = (b2_g2 >= 0) ? static_cast<int32_t>(pk ^ (static_cast<uint32_t>(b2_g2) * 2654435761u)) : static_cast<int32_t>(pk);
+        my_has_b2 = (cb2_c >= 0) ? 1 : 0;
+        sm.cb[c]  = cb_c;
+        sm.cb2[c] = cb2_c;
         int d_c = 0;
-        for (int cur = cb_c; cur > stop_b; cur = m_parent[cur]) ++d_c;
+        for (int cur = cb_c; cur >= 0 && m_jnt_type[cur] != 0; cur = m_parent[cur]) ++d_c;
         sm.cd[c] = d_c;
+        int d2_c = 0;
+        if (cb2_c >= 0) {
+            for (int cur = cb2_c; cur >= 0 && m_jnt_type[cur] != 0; cur = m_parent[cur]) ++d2_c;
+        }
+        sm.cd2[c] = d2_c;
 
         float3s P  = {c0.x, c0.y, c0.z};
         float3s nw = {c1.x, c1.y, c1.z};
         my_depth = c0.w;
         my_mu    = c1.w;
+        my_imp_d = c3.w;
         float3s t1, t2;
         build_tangent_basis(nw, t1, t2);
 
@@ -2224,7 +2692,30 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
         sm.u_dir[d0 + 0] = nw.x; sm.u_dir[d0 + 1] = nw.y; sm.u_dir[d0 + 2] = nw.z;
         sm.u_dir[d0 + 3] = t1.x; sm.u_dir[d0 + 4] = t1.y; sm.u_dir[d0 + 5] = t1.z;
         sm.u_dir[d0 + 6] = t2.x; sm.u_dir[d0 + 7] = t2.y; sm.u_dir[d0 + 8] = t2.z;
+
+        if (my_imp_d > 0.0f) {
+            const size_t   w32_v = static_cast<size_t>(e >> 5);
+            const uint32_t l32_v = e & 31u;
+            gpu_gptr<const float> p_vel_e = gpu_as_global(S.vel) + ((w32_v * static_cast<size_t>(NB) * 6u) << 5) + l32_v;
+            float3s w1  = {p_vel_e[static_cast<size_t>(cb_c*6+0) << 5], p_vel_e[static_cast<size_t>(cb_c*6+1) << 5], p_vel_e[static_cast<size_t>(cb_c*6+2) << 5]};
+            float3s vO1 = {p_vel_e[static_cast<size_t>(cb_c*6+3) << 5], p_vel_e[static_cast<size_t>(cb_c*6+4) << 5], p_vel_e[static_cast<size_t>(cb_c*6+5) << 5]};
+            float3s v_pt = v3_add(vO1, v3_cross(w1, P));
+            if (cb2_c >= 0) {
+                float3s w2  = {p_vel_e[static_cast<size_t>(cb2_c*6+0) << 5], p_vel_e[static_cast<size_t>(cb2_c*6+1) << 5], p_vel_e[static_cast<size_t>(cb2_c*6+2) << 5]};
+                float3s vO2 = {p_vel_e[static_cast<size_t>(cb2_c*6+3) << 5], p_vel_e[static_cast<size_t>(cb2_c*6+4) << 5], p_vel_e[static_cast<size_t>(cb2_c*6+5) << 5]};
+                v_pt = v3_sub(v_pt, v3_add(vO2, v3_cross(w2, P)));
+            }
+            float one_m_dtB = 1.0f - M.dt * c3.z;
+            sm.v_des[c * 3 + 0] = one_m_dtB * v3_dot(nw, v_pt) + M.dt * (c3.y * stiff_sc) * my_depth;
+            sm.v_des[c * 3 + 1] = one_m_dtB * v3_dot(t1, v_pt);
+            sm.v_des[c * 3 + 2] = one_m_dtB * v3_dot(t2, v_pt);
+        } else {
+            sm.v_des[c * 3 + 0] = gpu_clampf(baum_gain * my_depth, 0.0f, 1.0f);
+            sm.v_des[c * 3 + 1] = 0.0f;
+            sm.v_des[c * 3 + 2] = 0.0f;
+        }
     }
+    const bool has_dyn2 = (hs_blk_reduce_max_i32<N_WARPS>(my_has_b2, wid, lane, sm) > 0);
     hs_blk_sync<N_WARPS>();
 
     float w[MAX_ND];
@@ -2234,11 +2725,13 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
     float jv = 0.0f;
 
     // PHASE 1: Level-Synchronous Concurrent-Branch Bottom-Up Sweep into VGPR w[0..MAX_ND-1] + exact Jv_free!
-    // Theorem: All distinct bodies at equal tree depth d have disjoint subtrees & all descendants (> d) are already eliminated.
+    // Supports arbitrary multi-free-body trees AND exact two-body (b1 vs b2) Delassus coupling!
     {
         float f0 = 0.0f, f1 = 0.0f, f2 = 0.0f, f3 = 0.0f, f4 = 0.0f, f5 = 0.0f;
         int cur_b = -1;
         int cur_d = 0;
+        int cur_b2 = -1;
+        int cur_d2 = 0;
 
         if (valid_k) {
             cur_b = sm.cb[c_me];
@@ -2248,12 +2741,28 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
             float3s tO = v3_cross(P_i, u_i);
             f0 = tO.x; f1 = tO.y; f2 = tO.z;
             f3 = u_i.x; f4 = u_i.y; f5 = u_i.z;
+            if (has_dyn2) {
+                cur_b2 = sm.cb2[c_me];
+                cur_d2 = sm.cd2[c_me];
+                if (cur_b2 >= 0) {
+                    sm.s.ph1.f2[0][tid] = -f0; sm.s.ph1.f2[1][tid] = -f1; sm.s.ph1.f2[2][tid] = -f2;
+                    sm.s.ph1.f2[3][tid] = -f3; sm.s.ph1.f2[4][tid] = -f4; sm.s.ph1.f2[5][tid] = -f5;
+                }
+            }
         }
 
         #pragma unroll 1
         for (;;) {
-            int d = hs_blk_reduce_max_i32<N_WARPS>(cur_d, wid, lane, sm);
+            int my_dmax = (cur_d > cur_d2) ? cur_d : cur_d2;
+            int d = hs_blk_reduce_max_i32<N_WARPS>(my_dmax, wid, lane, sm);
             if (d <= 0) break;
+
+            if (has_dyn2 && cur_b2 >= 0 && cur_b == cur_b2 && cur_d == d && cur_d2 == d) {
+                f0 += sm.s.ph1.f2[0][tid]; f1 += sm.s.ph1.f2[1][tid]; f2 += sm.s.ph1.f2[2][tid];
+                f3 += sm.s.ph1.f2[3][tid]; f4 += sm.s.ph1.f2[4][tid]; f5 += sm.s.ph1.f2[5][tid];
+                cur_b2 = -1;
+                cur_d2 = 0;
+            }
 
             const bool act = (cur_d == d);
             const int my_b = cur_b;
@@ -2286,107 +2795,200 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
             }
             if (act) {
                 cur_b = par;
-                cur_d = (par > stop_b) ? (cur_d - 1) : 0;
+                cur_d = (par >= 0 && m_jnt_type[par] != 0) ? (cur_d - 1) : 0;
             }
-            if constexpr (N_WARPS == 1) {
-                uint32_t m_any = hs_sw32_ballot(act_jnt);
-                if (m_any != 0u) {
-                    sm.s.p1.sf[tid] = act_jnt ? sf : 0.0f;
+
+            const bool act2 = (has_dyn2 && cur_d2 == d);
+            const int my_b2 = cur_b2;
+            const int jt2   = act2 ? m_jnt_type[my_b2] : 0;
+            const int par2  = act2 ? m_parent[my_b2]   : -1;
+            const bool act2_jnt = (act2 && jt2 == 1);
+            float sf2 = 0.0f, dsf2 = 0.0f;
+            if (act2_jnt) {
+                gpu_gptr<const float> su_b = gpu_as_global(S.U_aba)
+                    + ((static_cast<size_t>(e >> 5) * static_cast<size_t>(NB) + static_cast<size_t>(my_b2)) * 480u)
+                    + (e & 31u);
+                const float S0 = su_b[0u << 5], S1 = su_b[1u << 5], S2 = su_b[2u << 5];
+                const float S3 = su_b[3u << 5], S4 = su_b[4u << 5], S5 = su_b[5u << 5];
+                float g0 = sm.s.ph1.f2[0][tid], g1 = sm.s.ph1.f2[1][tid], g2 = sm.s.ph1.f2[2][tid];
+                float g3 = sm.s.ph1.f2[3][tid], g4 = sm.s.ph1.f2[4][tid], g5 = sm.s.ph1.f2[5][tid];
+                sf2 = GPU_FMAF(S0, g0, GPU_FMAF(S1, g1, GPU_FMAF(S2, g2,
+                      GPU_FMAF(S3, g3, GPU_FMAF(S4, g4, S5 * g5)))));
+                float3s S_ax = {S0, S1, S2};
+                float3s S_tr = {S3, S4, S5};
+                float3s P_c = {sm.cp[c_me * 3 + 0], sm.cp[c_me * 3 + 1], sm.cp[c_me * 3 + 2]};
+                float3s u_c = {sm.u_dir[tid * 3 + 0], sm.u_dir[tid * 3 + 1], sm.u_dir[tid * 3 + 2]};
+                const float qdf = su_b[13u << 5];
+                jv = GPU_FMAF(-v3_dot(u_c, v3_add(S_tr, v3_cross(S_ax, P_c))), qdf, jv);
+                sm.s.ph1.f2[0][tid] = GPU_FMAF(-su_b[6u  << 5], sf2, g0);
+                sm.s.ph1.f2[1][tid] = GPU_FMAF(-su_b[7u  << 5], sf2, g1);
+                sm.s.ph1.f2[2][tid] = GPU_FMAF(-su_b[8u  << 5], sf2, g2);
+                sm.s.ph1.f2[3][tid] = GPU_FMAF(-su_b[9u  << 5], sf2, g3);
+                sm.s.ph1.f2[4][tid] = GPU_FMAF(-su_b[10u << 5], sf2, g4);
+                sm.s.ph1.f2[5][tid] = GPU_FMAF(-su_b[11u << 5], sf2, g5);
+                dsf2 = su_b[12u << 5] * sf2;
+                w_diag = GPU_FMAF(dsf2, sf2, w_diag);
+            }
+            if (act2) {
+                cur_b2 = par2;
+                cur_d2 = (par2 >= 0 && m_jnt_type[par2] != 0) ? (cur_d2 - 1) : 0;
+            }
+
+            if (!has_dyn2) {
+                if constexpr (N_WARPS == 1) {
+                    uint32_t m_any = hs_sw32_ballot(act_jnt);
+                    if (m_any != 0u) {
+                        sm.s.ph1.sub.p1.sf[tid] = act_jnt ? sf : 0.0f;
 #if GPU_BACKEND_CUDA
-                    uint32_t m_same = __match_any_sync(0xFFFFFFFFu, act_jnt ? my_b : (-1 - static_cast<int>(tid)));
-                    hs_sw32_sync();
-                    if (act_jnt) {
-                        const float4* sf4 = reinterpret_cast<const float4*>(sm.s.p1.sf);
-                        hs_reg_rank1_pred_warp32<0, MAX_ND>(w, dsf, sf4, m_same);
-                    }
+                        uint32_t m_same = __match_any_sync(0xFFFFFFFFu, act_jnt ? my_b : (-1 - static_cast<int>(tid)));
+                        hs_sw32_sync();
+                        if (act_jnt) {
+                            const float4* sf4 = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1.sf);
+                            hs_reg_rank1_pred_warp32<0, MAX_ND>(w, dsf, sf4, m_same);
+                        }
 #else
-                    sm.s.p1.sb[tid] = act_jnt ? my_b : -1;
-                    hs_sw32_sync();
-                    if (act_jnt) {
-                        const float4* sf4 = reinterpret_cast<const float4*>(sm.s.p1.sf);
-                        const int4*   sb4 = reinterpret_cast<const int4*>(sm.s.p1.sb);
-                        hs_reg_rank1_sb_warp32<0, MAX_ND>(w, dsf, sf4, sb4, my_b, n_d);
-                    }
+                        sm.s.ph1.sub.p1.sb[tid] = act_jnt ? my_b : -1;
+                        hs_sw32_sync();
+                        if (act_jnt) {
+                            const float4* sf4 = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1.sf);
+                            const int4*   sb4 = reinterpret_cast<const int4*>(sm.s.ph1.sub.p1.sb);
+                            hs_reg_rank1_sb_warp32<0, MAX_ND>(w, dsf, sf4, sb4, my_b, n_d);
+                        }
 #endif
-                    hs_sw32_sync();
+                        hs_sw32_sync();
+                    }
+                } else {
+                    sm.s.ph1.sub.p1.sf[tid] = act_jnt ? sf : 0.0f;
+                    sm.s.ph1.sub.p1.sb[tid] = act_jnt ? my_b : -1;
+                    GPU_SYNCTHREADS();
+                    if (act_jnt) {
+                        const float4* sf4 = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1.sf);
+                        const int4*   sb4 = reinterpret_cast<const int4*>(sm.s.ph1.sub.p1.sb);
+                        hs_reg_rank1_sb_warp32<0,  MAX_ND>(w, dsf, sf4, sb4, my_b, n_d);
+                        hs_reg_rank1_sb_warp32<32, MAX_ND>(w, dsf, sf4, sb4, my_b, n_d);
+                        if constexpr (N_WARPS >= 3) hs_reg_rank1_sb_warp32<64, MAX_ND>(w, dsf, sf4, sb4, my_b, n_d);
+                    }
+                    GPU_SYNCTHREADS();
                 }
             } else {
-                sm.s.p1.sf[tid] = act_jnt ? sf : 0.0f;
-                sm.s.p1.sb[tid] = act_jnt ? my_b : -1;
-                GPU_SYNCTHREADS();
+                sm.s.ph1.sub.p1.sf[tid]  = act_jnt  ? sf    : 0.0f;
+                sm.s.ph1.sub.p1.sb[tid]  = act_jnt  ? my_b  : -1;
+                sm.s.ph1.sub.p1.sf2[tid] = act2_jnt ? sf2   : 0.0f;
+                sm.s.ph1.sub.p1.sb2[tid] = act2_jnt ? my_b2 : -1;
+                hs_blk_sync<N_WARPS>();
+                const float4* sf4  = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1.sf);
+                const int4*   sb4  = reinterpret_cast<const int4*>(sm.s.ph1.sub.p1.sb);
+                const float4* sf24 = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1.sf2);
+                const int4*   sb24 = reinterpret_cast<const int4*>(sm.s.ph1.sub.p1.sb2);
                 if (act_jnt) {
-                    const float4* sf4 = reinterpret_cast<const float4*>(sm.s.p1.sf);
-                    const int4*   sb4 = reinterpret_cast<const int4*>(sm.s.p1.sb);
-                    hs_reg_rank1_sb_warp32<0,  MAX_ND>(w, dsf, sf4, sb4, my_b, n_d);
-                    hs_reg_rank1_sb_warp32<32, MAX_ND>(w, dsf, sf4, sb4, my_b, n_d);
-                    if constexpr (N_WARPS >= 3) hs_reg_rank1_sb_warp32<64, MAX_ND>(w, dsf, sf4, sb4, my_b, n_d);
+                    hs_reg_rank1_sb_warp32<0, MAX_ND>(w, dsf, sf4,  sb4,  my_b, n_d);
+                    hs_reg_rank1_sb_warp32<0, MAX_ND>(w, dsf, sf24, sb24, my_b, n_d);
+                    if constexpr (N_WARPS >= 2) {
+                        hs_reg_rank1_sb_warp32<32, MAX_ND>(w, dsf, sf4,  sb4,  my_b, n_d);
+                        hs_reg_rank1_sb_warp32<32, MAX_ND>(w, dsf, sf24, sb24, my_b, n_d);
+                    }
+                    if constexpr (N_WARPS >= 3) {
+                        hs_reg_rank1_sb_warp32<64, MAX_ND>(w, dsf, sf4,  sb4,  my_b, n_d);
+                        hs_reg_rank1_sb_warp32<64, MAX_ND>(w, dsf, sf24, sb24, my_b, n_d);
+                    }
                 }
-                GPU_SYNCTHREADS();
+                if (act2_jnt) {
+                    hs_reg_rank1_sb_warp32<0, MAX_ND>(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    hs_reg_rank1_sb_warp32<0, MAX_ND>(w, dsf2, sf24, sb24, my_b2, n_d);
+                    if constexpr (N_WARPS >= 2) {
+                        hs_reg_rank1_sb_warp32<32, MAX_ND>(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                        hs_reg_rank1_sb_warp32<32, MAX_ND>(w, dsf2, sf24, sb24, my_b2, n_d);
+                    }
+                    if constexpr (N_WARPS >= 3) {
+                        hs_reg_rank1_sb_warp32<64, MAX_ND>(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                        hs_reg_rank1_sb_warp32<64, MAX_ND>(w, dsf2, sf24, sb24, my_b2, n_d);
+                    }
+                }
+                hs_blk_sync<N_WARPS>();
             }
         }
 
-        if (is_free) {
+        if (NR > 0) {
             const size_t   w32_p1 = static_cast<size_t>(e >> 5);
             const uint32_t l32_p1 = e & 31u;
-            if (tid < 21u) {
-                gpu_gptr<const float> p_Lroot_e = gpu_as_global(S.L_root) + ((w32_p1 * 21u) << 5) + l32_p1 * 21u;
-                sm.s.p1.su[tid] = p_Lroot_e[tid];
-            }
-            if (tid == 0u) {
-                gpu_gptr<const float> p_xpos  = gpu_as_global(S.xpos)  + ((w32_p1 * static_cast<size_t>(NB) * 3u) << 5) + l32_p1;
-                gpu_gptr<const float> p_xquat = gpu_as_global(S.xquat) + ((w32_p1 * static_cast<size_t>(NB) * 4u) << 5) + l32_p1;
-                gpu_gptr<const float> p_qvel  = gpu_as_global(S.qvel);
-                float3s x0   = {p_xpos[0u << 5], p_xpos[1u << 5], p_xpos[2u << 5]};
-                float4s q0   = {p_xquat[0u << 5], p_xquat[1u << 5], p_xquat[2u << 5], p_xquat[3u << 5]};
-                float3s vp0  = {SOA(p_qvel, 0, B, e), SOA(p_qvel, 1, B, e), SOA(p_qvel, 2, B, e)};
-                float3s w0_w = q_rot(q0, {SOA(p_qvel, 3, B, e), SOA(p_qvel, 4, B, e), SOA(p_qvel, 5, B, e)});
-                float3s vO0  = v3_sub(vp0, v3_cross(w0_w, x0));
-                sm.root_v[0] = w0_w.x; sm.root_v[1] = w0_w.y; sm.root_v[2] = w0_w.z;
-                sm.root_v[3] = vO0.x;  sm.root_v[4] = vO0.y;  sm.root_v[5] = vO0.z;
-            }
-            hs_blk_sync<N_WARPS>();
-            float3s w0_w = {sm.root_v[0], sm.root_v[1], sm.root_v[2]};
-            float3s vO0  = {sm.root_v[3], sm.root_v[4], sm.root_v[5]};
-
-            float yv[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-            if (valid_k && cur_b == 0) {
-                float3s P_c = {sm.cp[c_me * 3 + 0], sm.cp[c_me * 3 + 1], sm.cp[c_me * 3 + 2]};
-                float3s u_c = {sm.u_dir[tid * 3 + 0], sm.u_dir[tid * 3 + 1], sm.u_dir[tid * 3 + 2]};
-                jv += v3_dot(u_c, v3_add(vO0, v3_cross(w0_w, P_c)));
-                const float* L = sm.s.p1.su;
-                yv[0] = f0 * L[0];
-                yv[1] = GPU_FMAF(-L[1], yv[0], f1) * L[6];
-                yv[2] = GPU_FMAF(-L[7], yv[1], GPU_FMAF(-L[2], yv[0], f2)) * L[11];
-                yv[3] = GPU_FMAF(-L[12], yv[2], GPU_FMAF(-L[8], yv[1], GPU_FMAF(-L[3], yv[0], f3))) * L[15];
-                yv[4] = GPU_FMAF(-L[16], yv[3], GPU_FMAF(-L[13], yv[2], GPU_FMAF(-L[9], yv[1], GPU_FMAF(-L[4], yv[0], f4)))) * L[18];
-                yv[5] = GPU_FMAF(-L[19], yv[4], GPU_FMAF(-L[17], yv[3], GPU_FMAF(-L[14], yv[2], GPU_FMAF(-L[10], yv[1], GPU_FMAF(-L[5], yv[0], f5))))) * L[20];
-                w_diag = GPU_FMAF(yv[0], yv[0], GPU_FMAF(yv[1], yv[1], GPU_FMAF(yv[2], yv[2],
-                         GPU_FMAF(yv[3], yv[3], GPU_FMAF(yv[4], yv[4], GPU_FMAF(yv[5], yv[5], w_diag))))));
-            }
-            hs_blk_sync<N_WARPS>();
-            sm.s.p1b.y[0][tid] = yv[0]; sm.s.p1b.y[1][tid] = yv[1]; sm.s.p1b.y[2][tid] = yv[2];
-            sm.s.p1b.y[3][tid] = yv[3]; sm.s.p1b.y[4][tid] = yv[4]; sm.s.p1b.y[5][tid] = yv[5];
-            hs_blk_sync<N_WARPS>();
-
-            if (valid_k) {
-                #pragma unroll 1
-                for (int m = 0; m < 6; ++m) {
-                    float ym = yv[m];
-                    const float4* ym4 = reinterpret_cast<const float4*>(sm.s.p1b.y[m]);
-                    hs_reg_root_1m_warp32<0, MAX_ND>(w, ym, ym4, n_d);
-                    if constexpr (N_WARPS >= 2) hs_reg_root_1m_warp32<32, MAX_ND>(w, ym, ym4, n_d);
-                    if constexpr (N_WARPS >= 3) hs_reg_root_1m_warp32<64, MAX_ND>(w, ym, ym4, n_d);
+            gpu_gptr<const int32_t> m_vadr = M.body_dof_adr ? gpu_as_global(M.body_dof_adr) : nullptr;
+            #pragma unroll 1
+            for (int r = 0; r < NR; ++r) {
+                const int rb = (M.free_root_body != nullptr) ? gpu_as_global(M.free_root_body)[r] : 0;
+                const bool t1 = (valid_k && cur_b == rb);
+                const bool t2 = (valid_k && has_dyn2 && cur_b2 == rb);
+                if (NR > 1) {
+                    if (hs_blk_reduce_max_i32<N_WARPS>((t1 || t2) ? 1 : 0, wid, lane, sm) == 0) continue;
                 }
+                if (tid < 21u) {
+                    gpu_gptr<const float> p_Lroot_er = gpu_as_global(S.L_root)
+                        + (((w32_p1 * static_cast<size_t>(NR) + static_cast<size_t>(r)) * 21u) << 5)
+                        + l32_p1 * 21u;
+                    sm.s.ph1.sub.p1.su[tid] = p_Lroot_er[tid];
+                }
+                if (tid == 0u) {
+                    gpu_gptr<const float> p_xpos  = gpu_as_global(S.xpos)  + ((w32_p1 * static_cast<size_t>(NB) * 3u) << 5) + l32_p1;
+                    gpu_gptr<const float> p_xquat = gpu_as_global(S.xquat) + ((w32_p1 * static_cast<size_t>(NB) * 4u) << 5) + l32_p1;
+                    gpu_gptr<const float> p_qvel  = gpu_as_global(S.qvel);
+                    int va = m_vadr ? m_vadr[rb] : 0;
+                    float3s xr   = {p_xpos[static_cast<size_t>(rb*3+0) << 5], p_xpos[static_cast<size_t>(rb*3+1) << 5], p_xpos[static_cast<size_t>(rb*3+2) << 5]};
+                    float4s qr   = {p_xquat[static_cast<size_t>(rb*4+0) << 5], p_xquat[static_cast<size_t>(rb*4+1) << 5], p_xquat[static_cast<size_t>(rb*4+2) << 5], p_xquat[static_cast<size_t>(rb*4+3) << 5]};
+                    float3s vpr  = {SOA(p_qvel, va + 0, B, e), SOA(p_qvel, va + 1, B, e), SOA(p_qvel, va + 2, B, e)};
+                    float3s wr_w = q_rot(qr, {SOA(p_qvel, va + 3, B, e), SOA(p_qvel, va + 4, B, e), SOA(p_qvel, va + 5, B, e)});
+                    float3s vOr  = v3_sub(vpr, v3_cross(wr_w, xr));
+                    sm.root_v[0] = wr_w.x; sm.root_v[1] = wr_w.y; sm.root_v[2] = wr_w.z;
+                    sm.root_v[3] = vOr.x;  sm.root_v[4] = vOr.y;  sm.root_v[5] = vOr.z;
+                }
+                hs_blk_sync<N_WARPS>();
+                float3s wr_w = {sm.root_v[0], sm.root_v[1], sm.root_v[2]};
+                float3s vOr  = {sm.root_v[3], sm.root_v[4], sm.root_v[5]};
+
+                float yv[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                if (t1 || t2) {
+                    float3s P_c = {sm.cp[c_me * 3 + 0], sm.cp[c_me * 3 + 1], sm.cp[c_me * 3 + 2]};
+                    float3s u_c = {sm.u_dir[tid * 3 + 0], sm.u_dir[tid * 3 + 1], sm.u_dir[tid * 3 + 2]};
+                    float vr_dot = v3_dot(u_c, v3_add(vOr, v3_cross(wr_w, P_c)));
+                    float fr0 = 0.0f, fr1 = 0.0f, fr2 = 0.0f, fr3 = 0.0f, fr4 = 0.0f, fr5 = 0.0f;
+                    if (t1) {
+                        jv += vr_dot;
+                        fr0 += f0; fr1 += f1; fr2 += f2; fr3 += f3; fr4 += f4; fr5 += f5;
+                    }
+                    if (t2) {
+                        jv -= vr_dot;
+                        fr0 += sm.s.ph1.f2[0][tid]; fr1 += sm.s.ph1.f2[1][tid]; fr2 += sm.s.ph1.f2[2][tid];
+                        fr3 += sm.s.ph1.f2[3][tid]; fr4 += sm.s.ph1.f2[4][tid]; fr5 += sm.s.ph1.f2[5][tid];
+                    }
+                    const float* L = sm.s.ph1.sub.p1.su;
+                    yv[0] = fr0 * L[0];
+                    yv[1] = GPU_FMAF(-L[1], yv[0], fr1) * L[6];
+                    yv[2] = GPU_FMAF(-L[7], yv[1], GPU_FMAF(-L[2], yv[0], fr2)) * L[11];
+                    yv[3] = GPU_FMAF(-L[12], yv[2], GPU_FMAF(-L[8], yv[1], GPU_FMAF(-L[3], yv[0], fr3))) * L[15];
+                    yv[4] = GPU_FMAF(-L[16], yv[3], GPU_FMAF(-L[13], yv[2], GPU_FMAF(-L[9], yv[1], GPU_FMAF(-L[4], yv[0], fr4)))) * L[18];
+                    yv[5] = GPU_FMAF(-L[19], yv[4], GPU_FMAF(-L[17], yv[3], GPU_FMAF(-L[14], yv[2], GPU_FMAF(-L[10], yv[1], GPU_FMAF(-L[5], yv[0], fr5))))) * L[20];
+                    w_diag = GPU_FMAF(yv[0], yv[0], GPU_FMAF(yv[1], yv[1], GPU_FMAF(yv[2], yv[2],
+                             GPU_FMAF(yv[3], yv[3], GPU_FMAF(yv[4], yv[4], GPU_FMAF(yv[5], yv[5], w_diag))))));
+                }
+                hs_blk_sync<N_WARPS>();
+                sm.s.ph1.sub.p1b.y[0][tid] = yv[0]; sm.s.ph1.sub.p1b.y[1][tid] = yv[1]; sm.s.ph1.sub.p1b.y[2][tid] = yv[2];
+                sm.s.ph1.sub.p1b.y[3][tid] = yv[3]; sm.s.ph1.sub.p1b.y[4][tid] = yv[4]; sm.s.ph1.sub.p1b.y[5][tid] = yv[5];
+                hs_blk_sync<N_WARPS>();
+
+                if (valid_k) {
+                    #pragma unroll 1
+                    for (int m = 0; m < 6; ++m) {
+                        float ym = yv[m];
+                        const float4* ym4 = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1b.y[m]);
+                        hs_reg_root_1m_warp32<0, MAX_ND>(w, ym, ym4, n_d);
+                        if constexpr (N_WARPS >= 2) hs_reg_root_1m_warp32<32, MAX_ND>(w, ym, ym4, n_d);
+                        if constexpr (N_WARPS >= 3) hs_reg_root_1m_warp32<64, MAX_ND>(w, ym, ym4, n_d);
+                    }
+                }
+                hs_blk_sync<N_WARPS>();
             }
-            hs_blk_sync<N_WARPS>();
         }
     }
 
-    // PHASE 2: Diagonal CFM + Warm-Start + 100% VGPR-Resident 4-Wide SPG!
-    const float stiff_sc  = S.dr_stiff_scale ? gpu_as_global(S.dr_stiff_scale)[e] : 1.0f;
-    const float cfm_rel   = 0.032f / GPU_FMAXF(stiff_sc, 0.5f);
-    const float baum_gain = gpu_clampf(22.0f * stiff_sc, 12.0f, 32.0f);
-
+    // PHASE 2: Exact MuJoCo solref/solimp Regularization + Warm-Start + 100% VGPR-Resident SPG!
     sm.s.p2.sf[tid] = w_diag;
     sm.s.p2.x[tid]  = (M.physics_mode != 0 && valid_k) ? jv : 0.0f;
     hs_blk_sync<N_WARPS>();
@@ -2397,21 +2999,27 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
         float w1 = sm.s.p2.sf[c * 3 + 1];
         float w2 = sm.s.p2.sf[c * 3 + 2];
         float w_blk = GPU_FMAXF(wn, 0.5f * (w1 + w2));
-        float cf_c = w_blk * cfm_rel + 1e-6f;
-        float vn_target = gpu_clampf(baum_gain * my_depth, 0.0f, 1.0f);
+        float cf_c = (my_imp_d > 0.0f)
+            ? (((1.0f - my_imp_d) / my_imp_d) * GPU_FMAXF(wn, 1e-6f) / GPU_FMAXF(stiff_sc, 0.5f) + 1e-7f)
+            : (w_blk * cfm_rel + 1e-6f);
         if (M.physics_mode != 0) {
+            float vn_c = sm.s.p2.x[c * 3 + 0];
+            float vt1  = sm.s.p2.x[c * 3 + 1];
+            float vt2  = sm.s.p2.x[c * 3 + 2];
+            float vn_cur = sm.v_des[c * 3 + 0];
             float3s ap;
             if constexpr (MAX_NC_T >= 32) {
-                ap = hs_accurate_contact_params_inline(&M, sm.s.p2.x[c * 3 + 0], sm.s.p2.x[c * 3 + 1], sm.s.p2.x[c * 3 + 2], my_mu, cf_c, vn_target);
+                ap = hs_accurate_contact_params_inline(&M, vn_c, vt1, vt2, my_mu, cf_c, vn_cur);
             } else {
-                ap = hs_accurate_contact_params(&M, sm.s.p2.x[c * 3 + 0], sm.s.p2.x[c * 3 + 1], sm.s.p2.x[c * 3 + 2], my_mu, cf_c, vn_target);
+                ap = hs_accurate_contact_params(&M, vn_c, vt1, vt2, my_mu, cf_c, vn_cur);
             }
-            my_mu = ap.x; cf_c = ap.y; vn_target = ap.z;
+            my_mu = ap.x; cf_c = ap.y;
+            if (my_imp_d <= 0.0f) sm.v_des[c * 3 + 0] = ap.z;
+            else if (M.contact_restitution > 0.0f) sm.v_des[c * 3 + 0] = vn_cur - M.contact_restitution * GPU_FMAXF(0.0f, vn_c) * 0.15f;
         }
-        sm.s.p2.cf[c]     = cf_c;
-        sm.s.p2.pinv[c]   = 1.0f / (w_blk + cf_c);
-        sm.s.p2.p_sc[c]   = w_blk + cf_c;
-        sm.s.p2.vn_des[c] = vn_target;
+        sm.s.p2.cf[c]   = cf_c;
+        sm.s.p2.pinv[c] = 1.0f / (w_blk + cf_c);
+        sm.s.p2.p_sc[c] = w_blk + cf_c;
     }
     hs_blk_sync<N_WARPS>();
     if (M.physics_mode != 0) {
@@ -2421,8 +3029,7 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
 
     float b_rhs = 0.0f, pinv_r = 0.0f, psc_r = 0.0f, cf_r = 0.0f;
     if (valid_k) {
-        float vn_des = (static_cast<int>(tid) == c_me * 3) ? sm.s.p2.vn_des[c_me] : 0.0f;
-        b_rhs  = vn_des - jv;
+        b_rhs  = sm.v_des[tid] - jv;
         pinv_r = sm.s.p2.pinv[c_me];
         psc_r  = sm.s.p2.p_sc[c_me];
         cf_r   = sm.s.p2.cf[c_me];
@@ -2661,8 +3268,8 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
                 for (int q = 0; q < nc; ++q) { if (sm.cb[q] == cb_rot) ++k_same; }
                 tO = v3_add(tO, hs_calc_rot_contact_couple_u9(&M, &S, cb_rot, k_same, e, x0_fin, &sm.u_dir[d0]));
             }
-            sm.s.p1b.y[0][c] = tO.x; sm.s.p1b.y[1][c] = tO.y; sm.s.p1b.y[2][c] = tO.z;
-            sm.s.p1b.y[3][c] = F.x;  sm.s.p1b.y[4][c] = F.y;  sm.s.p1b.y[5][c] = F.z;
+            sm.s.ph1.sub.p1b.y[0][c] = tO.x; sm.s.ph1.sub.p1b.y[1][c] = tO.y; sm.s.ph1.sub.p1b.y[2][c] = tO.z;
+            sm.s.ph1.sub.p1b.y[3][c] = F.x;  sm.s.ph1.sub.p1b.y[4][c] = F.y;  sm.s.ph1.sub.p1b.y[5][c] = F.z;
         }
         hs_blk_sync<N_WARPS>();
         if (tid == 0u) {
@@ -2676,14 +3283,20 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
             for (int c = 0; c < nc; ++c) {
                 int cb = sm.cb[c];
                 if (cb < 0) continue;
-                float3s tO = {sm.s.p1b.y[0][c], sm.s.p1b.y[1][c], sm.s.p1b.y[2][c]};
-                float3s F  = {sm.s.p1b.y[3][c], sm.s.p1b.y[4][c], sm.s.p1b.y[5][c]};
+                float3s tO = {sm.s.ph1.sub.p1b.y[0][c], sm.s.ph1.sub.p1b.y[1][c], sm.s.ph1.sub.p1b.y[2][c]};
+                float3s F  = {sm.s.ph1.sub.p1b.y[3][c], sm.s.ph1.sub.p1b.y[4][c], sm.s.ph1.sub.p1b.y[5][c]};
                 if (cb == acc_cb) {
                     acc_tO = v3_add(acc_tO, tO);
                     acc_F  = v3_add(acc_F,  F);
                 } else {
                     hs_flush_imp_p32(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                     acc_cb = cb; acc_tO = tO; acc_F = F;
+                }
+                int cb2 = sm.cb2[c];
+                if (cb2 >= 0) {
+                    hs_flush_imp_p32(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
+                    acc_cb = -1; acc_tO = {0.0f, 0.0f, 0.0f}; acc_F = {0.0f, 0.0f, 0.0f};
+                    hs_flush_imp_p32(p_pA_w32, l32_e, true, cb2, {-tO.x, -tO.y, -tO.z}, {-F.x, -F.y, -F.z}, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                 }
             }
             hs_flush_imp_p32(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
@@ -2718,24 +3331,33 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
 struct HsDelassusReg5Smem {
     float   cp[6 * 3];
     float   u_dir[16 * 3];
+    float   v_des[16];
     int32_t cb[6];
     int32_t cd[6];
+    int32_t cb2[6];
+    int32_t cd2[6];
     float   root_v[6];
     union {
         struct {
-            alignas(16) float   sf[16];
-            alignas(16) int32_t sb[16];
-            float               su[21];
-        } p1;
-        struct {
-            alignas(16) float y[6][16];
-        } p1b;
+            alignas(16) float f2[6][16];
+            union {
+                struct {
+                    alignas(16) float   sf[16];
+                    alignas(16) int32_t sb[16];
+                    alignas(16) float   sf2[16];
+                    alignas(16) int32_t sb2[16];
+                    float               su[21];
+                } p1;
+                struct {
+                    alignas(16) float y[6][16];
+                } p1b;
+            } sub;
+        } ph1;
         struct {
             alignas(16) float x[16];
             float             sf[16];
             float             pinv[6];
             float             p_sc[6];
-            float             vn_des[6];
             float             cf[6];
         } p2;
     } s;
@@ -2872,8 +3494,10 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
     const int NB = M.nb;
     gpu_gptr<const int32_t> GPU_RESTRICT m_parent   = gpu_as_global(M.body_parent);
     gpu_gptr<const int32_t> GPU_RESTRICT m_jnt_type = gpu_as_global(M.body_jnt_type);
-    const bool is_free = (m_jnt_type[0] == 0);
-    const int stop_b = is_free ? 0 : -1;
+    const int NR = (M.n_free_roots > 0) ? M.n_free_roots : ((m_jnt_type[0] == 0) ? 1 : 0);
+    const float stiff_sc  = S.dr_stiff_scale ? gpu_as_global(S.dr_stiff_scale)[e] : 1.0f;
+    const float cfm_rel   = 0.032f / GPU_FMAXF(stiff_sc, 0.5f);
+    const float baum_gain = gpu_clampf(22.0f * stiff_sc, 12.0f, 32.0f);
 
     const int n_d = nc * 3;
     const bool valid_k = (static_cast<int>(stid) < n_d);
@@ -2881,25 +3505,38 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
 
     float my_depth = 0.0f;
     float my_mu    = 1.0f;
+    float my_imp_d = 0.0f;
     int32_t my_ckey = 0;
+    int my_has_b2 = 0;
 
     if (static_cast<int>(stid) < nc) {
         int c = static_cast<int>(stid);
         gpu_gptr<const float> cf_c = hs_conf_ptr(S, e, c);
         float4 c0 = hs_ld_f4(cf_c + 0);
         float4 c1 = hs_ld_f4(cf_c + 4);
+        float4 c3 = hs_ld_f4(cf_c + 12);
         uint32_t pk = static_cast<uint32_t>(GPU_BITCAST_I32(cf_c[8]));
-        my_ckey = static_cast<int32_t>(pk);
-        int cb_c = hs_unpack_cb(pk);
-        sm.cb[c] = cb_c;
+        int32_t b2_g2 = GPU_BITCAST_I32(c3.x);
+        int cb_c  = hs_unpack_cb(pk);
+        int cb2_c = (b2_g2 >= 0) ? (b2_g2 & 0xFFFF) : -1;
+        my_ckey = (b2_g2 >= 0) ? static_cast<int32_t>(pk ^ (static_cast<uint32_t>(b2_g2) * 2654435761u)) : static_cast<int32_t>(pk);
+        my_has_b2 = (cb2_c >= 0) ? 1 : 0;
+        sm.cb[c]  = cb_c;
+        sm.cb2[c] = cb2_c;
         int d_c = 0;
-        for (int cur = cb_c; cur > stop_b; cur = m_parent[cur]) ++d_c;
+        for (int cur = cb_c; cur >= 0 && m_jnt_type[cur] != 0; cur = m_parent[cur]) ++d_c;
         sm.cd[c] = d_c;
+        int d2_c = 0;
+        if (cb2_c >= 0) {
+            for (int cur = cb2_c; cur >= 0 && m_jnt_type[cur] != 0; cur = m_parent[cur]) ++d2_c;
+        }
+        sm.cd2[c] = d2_c;
 
         float3s P  = {c0.x, c0.y, c0.z};
         float3s nw = {c1.x, c1.y, c1.z};
         my_depth = c0.w;
         my_mu    = c1.w;
+        my_imp_d = c3.w;
         float3s t1, t2;
         build_tangent_basis(nw, t1, t2);
 
@@ -2908,7 +3545,30 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
         sm.u_dir[d0 + 0] = nw.x; sm.u_dir[d0 + 1] = nw.y; sm.u_dir[d0 + 2] = nw.z;
         sm.u_dir[d0 + 3] = t1.x; sm.u_dir[d0 + 4] = t1.y; sm.u_dir[d0 + 5] = t1.z;
         sm.u_dir[d0 + 6] = t2.x; sm.u_dir[d0 + 7] = t2.y; sm.u_dir[d0 + 8] = t2.z;
+
+        if (my_imp_d > 0.0f) {
+            const size_t   w32_v = static_cast<size_t>(e >> 5);
+            const uint32_t l32_v = e & 31u;
+            gpu_gptr<const float> p_vel_e = gpu_as_global(S.vel) + ((w32_v * static_cast<size_t>(NB) * 6u) << 5) + l32_v;
+            float3s w1  = {p_vel_e[static_cast<size_t>(cb_c*6+0) << 5], p_vel_e[static_cast<size_t>(cb_c*6+1) << 5], p_vel_e[static_cast<size_t>(cb_c*6+2) << 5]};
+            float3s vO1 = {p_vel_e[static_cast<size_t>(cb_c*6+3) << 5], p_vel_e[static_cast<size_t>(cb_c*6+4) << 5], p_vel_e[static_cast<size_t>(cb_c*6+5) << 5]};
+            float3s v_pt = v3_add(vO1, v3_cross(w1, P));
+            if (cb2_c >= 0) {
+                float3s w2  = {p_vel_e[static_cast<size_t>(cb2_c*6+0) << 5], p_vel_e[static_cast<size_t>(cb2_c*6+1) << 5], p_vel_e[static_cast<size_t>(cb2_c*6+2) << 5]};
+                float3s vO2 = {p_vel_e[static_cast<size_t>(cb2_c*6+3) << 5], p_vel_e[static_cast<size_t>(cb2_c*6+4) << 5], p_vel_e[static_cast<size_t>(cb2_c*6+5) << 5]};
+                v_pt = v3_sub(v_pt, v3_add(vO2, v3_cross(w2, P)));
+            }
+            float one_m_dtB = 1.0f - M.dt * c3.z;
+            sm.v_des[c * 3 + 0] = one_m_dtB * v3_dot(nw, v_pt) + M.dt * (c3.y * stiff_sc) * my_depth;
+            sm.v_des[c * 3 + 1] = one_m_dtB * v3_dot(t1, v_pt);
+            sm.v_des[c * 3 + 2] = one_m_dtB * v3_dot(t2, v_pt);
+        } else {
+            sm.v_des[c * 3 + 0] = gpu_clampf(baum_gain * my_depth, 0.0f, 1.0f);
+            sm.v_des[c * 3 + 1] = 0.0f;
+            sm.v_des[c * 3 + 2] = 0.0f;
+        }
     }
+    const bool has_dyn2 = (hs_sw16_reduce_max_i32(my_has_b2, hmask) > 0);
     hs_sw16_sync(hmask);
 
     float w[15];
@@ -2922,6 +3582,8 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
         float f0 = 0.0f, f1 = 0.0f, f2 = 0.0f, f3 = 0.0f, f4 = 0.0f, f5 = 0.0f;
         int cur_b = -1;
         int cur_d = 0;
+        int cur_b2 = -1;
+        int cur_d2 = 0;
 
         if (valid_k) {
             cur_b = sm.cb[c_me];
@@ -2931,12 +3593,28 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
             float3s tO = v3_cross(P_i, u_i);
             f0 = tO.x; f1 = tO.y; f2 = tO.z;
             f3 = u_i.x; f4 = u_i.y; f5 = u_i.z;
+            if (has_dyn2) {
+                cur_b2 = sm.cb2[c_me];
+                cur_d2 = sm.cd2[c_me];
+                if (cur_b2 >= 0) {
+                    sm.s.ph1.f2[0][stid] = -f0; sm.s.ph1.f2[1][stid] = -f1; sm.s.ph1.f2[2][stid] = -f2;
+                    sm.s.ph1.f2[3][stid] = -f3; sm.s.ph1.f2[4][stid] = -f4; sm.s.ph1.f2[5][stid] = -f5;
+                }
+            }
         }
 
         #pragma unroll 1
         for (;;) {
-            int d = hs_sw16_reduce_max_i32(cur_d, hmask);
+            int my_dmax = (cur_d > cur_d2) ? cur_d : cur_d2;
+            int d = hs_sw16_reduce_max_i32(my_dmax, hmask);
             if (d <= 0) break;
+
+            if (has_dyn2 && cur_b2 >= 0 && cur_b == cur_b2 && cur_d == d && cur_d2 == d) {
+                f0 += sm.s.ph1.f2[0][stid]; f1 += sm.s.ph1.f2[1][stid]; f2 += sm.s.ph1.f2[2][stid];
+                f3 += sm.s.ph1.f2[3][stid]; f4 += sm.s.ph1.f2[4][stid]; f5 += sm.s.ph1.f2[5][stid];
+                cur_b2 = -1;
+                cur_d2 = 0;
+            }
 
             const bool act = (cur_d == d);
             const int my_b = cur_b;
@@ -2969,102 +3647,190 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
             }
             if (act) {
                 cur_b = par;
-                cur_d = (par > stop_b) ? (cur_d - 1) : 0;
+                cur_d = (par >= 0 && m_jnt_type[par] != 0) ? (cur_d - 1) : 0;
             }
-            uint32_t m_any = hs_sw16_ballot(act_jnt, half_in_w32, hmask);
-            if (m_any != 0u) {
-                sm.s.p1.sf[stid] = act_jnt ? sf : 0.0f;
+
+            const bool act2 = (has_dyn2 && cur_d2 == d);
+            const int my_b2 = cur_b2;
+            const int jt2   = act2 ? m_jnt_type[my_b2] : 0;
+            const int par2  = act2 ? m_parent[my_b2]   : -1;
+            const bool act2_jnt = (act2 && jt2 == 1);
+            float sf2 = 0.0f, dsf2 = 0.0f;
+            if (act2_jnt) {
+                gpu_gptr<const float> su_b = gpu_as_global(S.U_aba)
+                    + ((static_cast<size_t>(e >> 5) * static_cast<size_t>(NB) + static_cast<size_t>(my_b2)) * 480u)
+                    + (e & 31u);
+                const float S0 = su_b[0u << 5], S1 = su_b[1u << 5], S2 = su_b[2u << 5];
+                const float S3 = su_b[3u << 5], S4 = su_b[4u << 5], S5 = su_b[5u << 5];
+                float g0 = sm.s.ph1.f2[0][stid], g1 = sm.s.ph1.f2[1][stid], g2 = sm.s.ph1.f2[2][stid];
+                float g3 = sm.s.ph1.f2[3][stid], g4 = sm.s.ph1.f2[4][stid], g5 = sm.s.ph1.f2[5][stid];
+                sf2 = GPU_FMAF(S0, g0, GPU_FMAF(S1, g1, GPU_FMAF(S2, g2,
+                      GPU_FMAF(S3, g3, GPU_FMAF(S4, g4, S5 * g5)))));
+                float3s S_ax = {S0, S1, S2};
+                float3s S_tr = {S3, S4, S5};
+                float3s P_c = {sm.cp[c_me * 3 + 0], sm.cp[c_me * 3 + 1], sm.cp[c_me * 3 + 2]};
+                float3s u_c = {sm.u_dir[stid * 3 + 0], sm.u_dir[stid * 3 + 1], sm.u_dir[stid * 3 + 2]};
+                const float qdf = su_b[13u << 5];
+                jv = GPU_FMAF(-v3_dot(u_c, v3_add(S_tr, v3_cross(S_ax, P_c))), qdf, jv);
+                sm.s.ph1.f2[0][stid] = GPU_FMAF(-su_b[6u  << 5], sf2, g0);
+                sm.s.ph1.f2[1][stid] = GPU_FMAF(-su_b[7u  << 5], sf2, g1);
+                sm.s.ph1.f2[2][stid] = GPU_FMAF(-su_b[8u  << 5], sf2, g2);
+                sm.s.ph1.f2[3][stid] = GPU_FMAF(-su_b[9u  << 5], sf2, g3);
+                sm.s.ph1.f2[4][stid] = GPU_FMAF(-su_b[10u << 5], sf2, g4);
+                sm.s.ph1.f2[5][stid] = GPU_FMAF(-su_b[11u << 5], sf2, g5);
+                dsf2 = su_b[12u << 5] * sf2;
+                w_diag = GPU_FMAF(dsf2, sf2, w_diag);
+            }
+            if (act2) {
+                cur_b2 = par2;
+                cur_d2 = (par2 >= 0 && m_jnt_type[par2] != 0) ? (cur_d2 - 1) : 0;
+            }
+
+            if (!has_dyn2) {
+                uint32_t m_any = hs_sw16_ballot(act_jnt, half_in_w32, hmask);
+                if (m_any != 0u) {
+                    sm.s.ph1.sub.p1.sf[stid] = act_jnt ? sf : 0.0f;
 #if GPU_BACKEND_CUDA
-                uint32_t m_same = (__match_any_sync(hmask, act_jnt ? my_b : (-1 - static_cast<int>(stid))) >> (half_in_w32 << 4)) & 0xFFFFu;
-                hs_sw16_sync(hmask);
-                if (act_jnt) {
-                    const float4* sf4 = reinterpret_cast<const float4*>(sm.s.p1.sf);
-                    hs_reg_rank1_pred4<0,  15>(w, dsf, sf4, m_same);
-                    hs_reg_rank1_pred4<4,  15>(w, dsf, sf4, m_same);
-                    hs_reg_rank1_pred4<8,  15>(w, dsf, sf4, m_same);
-                    hs_reg_rank1_pred4<12, 15>(w, dsf, sf4, m_same);
-                }
+                    uint32_t m_same = (__match_any_sync(hmask, act_jnt ? my_b : (-1 - static_cast<int>(stid))) >> (half_in_w32 << 4)) & 0xFFFFu;
+                    hs_sw16_sync(hmask);
+                    if (act_jnt) {
+                        const float4* sf4 = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1.sf);
+                        hs_reg_rank1_pred4<0,  15>(w, dsf, sf4, m_same);
+                        hs_reg_rank1_pred4<4,  15>(w, dsf, sf4, m_same);
+                        hs_reg_rank1_pred4<8,  15>(w, dsf, sf4, m_same);
+                        hs_reg_rank1_pred4<12, 15>(w, dsf, sf4, m_same);
+                    }
 #else
-                sm.s.p1.sb[stid] = act_jnt ? my_b : -1;
-                hs_sw16_sync(hmask);
-                if (act_jnt) {
-                    const float4* sf4 = reinterpret_cast<const float4*>(sm.s.p1.sf);
-                    const int4*   sb4 = reinterpret_cast<const int4*>(sm.s.p1.sb);
-                    hs_reg_rank1_sb4<0,  15>(w, dsf, sf4, sb4, my_b, n_d);
-                    hs_reg_rank1_sb4<4,  15>(w, dsf, sf4, sb4, my_b, n_d);
-                    hs_reg_rank1_sb4<8,  15>(w, dsf, sf4, sb4, my_b, n_d);
-                    hs_reg_rank1_sb4<12, 15>(w, dsf, sf4, sb4, my_b, n_d);
-                }
+                    sm.s.ph1.sub.p1.sb[stid] = act_jnt ? my_b : -1;
+                    hs_sw16_sync(hmask);
+                    if (act_jnt) {
+                        const float4* sf4 = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1.sf);
+                        const int4*   sb4 = reinterpret_cast<const int4*>(sm.s.ph1.sub.p1.sb);
+                        hs_reg_rank1_sb4<0,  15>(w, dsf, sf4, sb4, my_b, n_d);
+                        hs_reg_rank1_sb4<4,  15>(w, dsf, sf4, sb4, my_b, n_d);
+                        hs_reg_rank1_sb4<8,  15>(w, dsf, sf4, sb4, my_b, n_d);
+                        hs_reg_rank1_sb4<12, 15>(w, dsf, sf4, sb4, my_b, n_d);
+                    }
 #endif
+                    hs_sw16_sync(hmask);
+                }
+            } else {
+                sm.s.ph1.sub.p1.sf[stid]  = act_jnt  ? sf    : 0.0f;
+                sm.s.ph1.sub.p1.sb[stid]  = act_jnt  ? my_b  : -1;
+                sm.s.ph1.sub.p1.sf2[stid] = act2_jnt ? sf2   : 0.0f;
+                sm.s.ph1.sub.p1.sb2[stid] = act2_jnt ? my_b2 : -1;
+                hs_sw16_sync(hmask);
+                const float4* sf4  = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1.sf);
+                const int4*   sb4  = reinterpret_cast<const int4*>(sm.s.ph1.sub.p1.sb);
+                const float4* sf24 = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1.sf2);
+                const int4*   sb24 = reinterpret_cast<const int4*>(sm.s.ph1.sub.p1.sb2);
+                if (act_jnt) {
+                    hs_reg_rank1_sb4<0,  15>(w, dsf, sf4,  sb4,  my_b, n_d);
+                    hs_reg_rank1_sb4<4,  15>(w, dsf, sf4,  sb4,  my_b, n_d);
+                    hs_reg_rank1_sb4<8,  15>(w, dsf, sf4,  sb4,  my_b, n_d);
+                    hs_reg_rank1_sb4<12, 15>(w, dsf, sf4,  sb4,  my_b, n_d);
+                    hs_reg_rank1_sb4<0,  15>(w, dsf, sf24, sb24, my_b, n_d);
+                    hs_reg_rank1_sb4<4,  15>(w, dsf, sf24, sb24, my_b, n_d);
+                    hs_reg_rank1_sb4<8,  15>(w, dsf, sf24, sb24, my_b, n_d);
+                    hs_reg_rank1_sb4<12, 15>(w, dsf, sf24, sb24, my_b, n_d);
+                }
+                if (act2_jnt) {
+                    hs_reg_rank1_sb4<0,  15>(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    hs_reg_rank1_sb4<4,  15>(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    hs_reg_rank1_sb4<8,  15>(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    hs_reg_rank1_sb4<12, 15>(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    hs_reg_rank1_sb4<0,  15>(w, dsf2, sf24, sb24, my_b2, n_d);
+                    hs_reg_rank1_sb4<4,  15>(w, dsf2, sf24, sb24, my_b2, n_d);
+                    hs_reg_rank1_sb4<8,  15>(w, dsf2, sf24, sb24, my_b2, n_d);
+                    hs_reg_rank1_sb4<12, 15>(w, dsf2, sf24, sb24, my_b2, n_d);
+                }
                 hs_sw16_sync(hmask);
             }
         }
 
-        if (is_free) {
+        if (NR > 0) {
             const size_t   w32_p1 = static_cast<size_t>(e >> 5);
             const uint32_t l32_p1 = e & 31u;
-            gpu_gptr<const float> p_Lroot_e = gpu_as_global(S.L_root) + ((w32_p1 * 21u) << 5) + l32_p1 * 21u;
-            sm.s.p1.su[stid] = p_Lroot_e[stid];
-            if (stid < 5u) sm.s.p1.su[16u + stid] = p_Lroot_e[16u + stid];
-            if (stid == 0u) {
-                gpu_gptr<const float> p_xpos  = gpu_as_global(S.xpos)  + ((w32_p1 * static_cast<size_t>(NB) * 3u) << 5) + l32_p1;
-                gpu_gptr<const float> p_xquat = gpu_as_global(S.xquat) + ((w32_p1 * static_cast<size_t>(NB) * 4u) << 5) + l32_p1;
-                gpu_gptr<const float> p_qvel  = gpu_as_global(S.qvel);
-                float3s x0   = {p_xpos[0u << 5], p_xpos[1u << 5], p_xpos[2u << 5]};
-                float4s q0   = {p_xquat[0u << 5], p_xquat[1u << 5], p_xquat[2u << 5], p_xquat[3u << 5]};
-                float3s vp0  = {SOA(p_qvel, 0, B, e), SOA(p_qvel, 1, B, e), SOA(p_qvel, 2, B, e)};
-                float3s w0_w = q_rot(q0, {SOA(p_qvel, 3, B, e), SOA(p_qvel, 4, B, e), SOA(p_qvel, 5, B, e)});
-                float3s vO0  = v3_sub(vp0, v3_cross(w0_w, x0));
-                sm.root_v[0] = w0_w.x; sm.root_v[1] = w0_w.y; sm.root_v[2] = w0_w.z;
-                sm.root_v[3] = vO0.x;  sm.root_v[4] = vO0.y;  sm.root_v[5] = vO0.z;
-            }
-            hs_sw16_sync(hmask);
-            float3s w0_w = {sm.root_v[0], sm.root_v[1], sm.root_v[2]};
-            float3s vO0  = {sm.root_v[3], sm.root_v[4], sm.root_v[5]};
+            gpu_gptr<const int32_t> m_vadr = M.body_dof_adr ? gpu_as_global(M.body_dof_adr) : nullptr;
+            #pragma unroll 1
+            for (int r = 0; r < NR; ++r) {
+                const int rb = (M.free_root_body != nullptr) ? gpu_as_global(M.free_root_body)[r] : 0;
+                const bool t1 = (valid_k && cur_b == rb);
+                const bool t2 = (valid_k && has_dyn2 && cur_b2 == rb);
+                if (NR > 1) {
+                    if (hs_sw16_reduce_max_i32((t1 || t2) ? 1 : 0, hmask) == 0) continue;
+                }
+                gpu_gptr<const float> p_Lroot_er = gpu_as_global(S.L_root)
+                    + (((w32_p1 * static_cast<size_t>(NR) + static_cast<size_t>(r)) * 21u) << 5)
+                    + l32_p1 * 21u;
+                sm.s.ph1.sub.p1.su[stid] = p_Lroot_er[stid];
+                if (stid < 5u) sm.s.ph1.sub.p1.su[16u + stid] = p_Lroot_er[16u + stid];
+                if (stid == 0u) {
+                    gpu_gptr<const float> p_xpos  = gpu_as_global(S.xpos)  + ((w32_p1 * static_cast<size_t>(NB) * 3u) << 5) + l32_p1;
+                    gpu_gptr<const float> p_xquat = gpu_as_global(S.xquat) + ((w32_p1 * static_cast<size_t>(NB) * 4u) << 5) + l32_p1;
+                    gpu_gptr<const float> p_qvel  = gpu_as_global(S.qvel);
+                    int va = m_vadr ? m_vadr[rb] : 0;
+                    float3s xr   = {p_xpos[static_cast<size_t>(rb*3+0) << 5], p_xpos[static_cast<size_t>(rb*3+1) << 5], p_xpos[static_cast<size_t>(rb*3+2) << 5]};
+                    float4s qr   = {p_xquat[static_cast<size_t>(rb*4+0) << 5], p_xquat[static_cast<size_t>(rb*4+1) << 5], p_xquat[static_cast<size_t>(rb*4+2) << 5], p_xquat[static_cast<size_t>(rb*4+3) << 5]};
+                    float3s vpr  = {SOA(p_qvel, va + 0, B, e), SOA(p_qvel, va + 1, B, e), SOA(p_qvel, va + 2, B, e)};
+                    float3s wr_w = q_rot(qr, {SOA(p_qvel, va + 3, B, e), SOA(p_qvel, va + 4, B, e), SOA(p_qvel, va + 5, B, e)});
+                    float3s vOr  = v3_sub(vpr, v3_cross(wr_w, xr));
+                    sm.root_v[0] = wr_w.x; sm.root_v[1] = wr_w.y; sm.root_v[2] = wr_w.z;
+                    sm.root_v[3] = vOr.x;  sm.root_v[4] = vOr.y;  sm.root_v[5] = vOr.z;
+                }
+                hs_sw16_sync(hmask);
+                float3s wr_w = {sm.root_v[0], sm.root_v[1], sm.root_v[2]};
+                float3s vOr  = {sm.root_v[3], sm.root_v[4], sm.root_v[5]};
 
-            float yv[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-            if (valid_k && cur_b == 0) {
-                float3s P_c = {sm.cp[c_me * 3 + 0], sm.cp[c_me * 3 + 1], sm.cp[c_me * 3 + 2]};
-                float3s u_c = {sm.u_dir[stid * 3 + 0], sm.u_dir[stid * 3 + 1], sm.u_dir[stid * 3 + 2]};
-                jv += v3_dot(u_c, v3_add(vO0, v3_cross(w0_w, P_c)));
-                const float* L = sm.s.p1.su;
-                yv[0] = f0 * L[0];
-                yv[1] = GPU_FMAF(-L[1], yv[0], f1) * L[6];
-                yv[2] = GPU_FMAF(-L[7], yv[1], GPU_FMAF(-L[2], yv[0], f2)) * L[11];
-                yv[3] = GPU_FMAF(-L[12], yv[2], GPU_FMAF(-L[8], yv[1], GPU_FMAF(-L[3], yv[0], f3))) * L[15];
-                yv[4] = GPU_FMAF(-L[16], yv[3], GPU_FMAF(-L[13], yv[2], GPU_FMAF(-L[9], yv[1], GPU_FMAF(-L[4], yv[0], f4)))) * L[18];
-                yv[5] = GPU_FMAF(-L[19], yv[4], GPU_FMAF(-L[17], yv[3], GPU_FMAF(-L[14], yv[2], GPU_FMAF(-L[10], yv[1], GPU_FMAF(-L[5], yv[0], f5))))) * L[20];
-                w_diag = GPU_FMAF(yv[0], yv[0], GPU_FMAF(yv[1], yv[1], GPU_FMAF(yv[2], yv[2],
-                         GPU_FMAF(yv[3], yv[3], GPU_FMAF(yv[4], yv[4], GPU_FMAF(yv[5], yv[5], w_diag))))));
-            }
-            hs_sw16_sync(hmask);
-            sm.s.p1b.y[0][stid] = yv[0]; sm.s.p1b.y[1][stid] = yv[1]; sm.s.p1b.y[2][stid] = yv[2];
-            sm.s.p1b.y[3][stid] = yv[3]; sm.s.p1b.y[4][stid] = yv[4]; sm.s.p1b.y[5][stid] = yv[5];
-            hs_sw16_sync(hmask);
+                float yv[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                if (t1 || t2) {
+                    float3s P_c = {sm.cp[c_me * 3 + 0], sm.cp[c_me * 3 + 1], sm.cp[c_me * 3 + 2]};
+                    float3s u_c = {sm.u_dir[stid * 3 + 0], sm.u_dir[stid * 3 + 1], sm.u_dir[stid * 3 + 2]};
+                    float vr_dot = v3_dot(u_c, v3_add(vOr, v3_cross(wr_w, P_c)));
+                    float fr0 = 0.0f, fr1 = 0.0f, fr2 = 0.0f, fr3 = 0.0f, fr4 = 0.0f, fr5 = 0.0f;
+                    if (t1) {
+                        jv += vr_dot;
+                        fr0 += f0; fr1 += f1; fr2 += f2; fr3 += f3; fr4 += f4; fr5 += f5;
+                    }
+                    if (t2) {
+                        jv -= vr_dot;
+                        fr0 += sm.s.ph1.f2[0][stid]; fr1 += sm.s.ph1.f2[1][stid]; fr2 += sm.s.ph1.f2[2][stid];
+                        fr3 += sm.s.ph1.f2[3][stid]; fr4 += sm.s.ph1.f2[4][stid]; fr5 += sm.s.ph1.f2[5][stid];
+                    }
+                    const float* L = sm.s.ph1.sub.p1.su;
+                    yv[0] = fr0 * L[0];
+                    yv[1] = GPU_FMAF(-L[1], yv[0], fr1) * L[6];
+                    yv[2] = GPU_FMAF(-L[7], yv[1], GPU_FMAF(-L[2], yv[0], fr2)) * L[11];
+                    yv[3] = GPU_FMAF(-L[12], yv[2], GPU_FMAF(-L[8], yv[1], GPU_FMAF(-L[3], yv[0], fr3))) * L[15];
+                    yv[4] = GPU_FMAF(-L[16], yv[3], GPU_FMAF(-L[13], yv[2], GPU_FMAF(-L[9], yv[1], GPU_FMAF(-L[4], yv[0], fr4)))) * L[18];
+                    yv[5] = GPU_FMAF(-L[19], yv[4], GPU_FMAF(-L[17], yv[3], GPU_FMAF(-L[14], yv[2], GPU_FMAF(-L[10], yv[1], GPU_FMAF(-L[5], yv[0], fr5))))) * L[20];
+                    w_diag = GPU_FMAF(yv[0], yv[0], GPU_FMAF(yv[1], yv[1], GPU_FMAF(yv[2], yv[2],
+                             GPU_FMAF(yv[3], yv[3], GPU_FMAF(yv[4], yv[4], GPU_FMAF(yv[5], yv[5], w_diag))))));
+                }
+                hs_sw16_sync(hmask);
+                sm.s.ph1.sub.p1b.y[0][stid] = yv[0]; sm.s.ph1.sub.p1b.y[1][stid] = yv[1]; sm.s.ph1.sub.p1b.y[2][stid] = yv[2];
+                sm.s.ph1.sub.p1b.y[3][stid] = yv[3]; sm.s.ph1.sub.p1b.y[4][stid] = yv[4]; sm.s.ph1.sub.p1b.y[5][stid] = yv[5];
+                hs_sw16_sync(hmask);
 
-            if (valid_k) {
-                // Branchless 6-mode root Cholesky rank-6 update (0 spills across sm_75..sm_120, 1 float4 live!)
-                #pragma unroll 1
-                for (int m = 0; m < 6; ++m) {
-                    const float ym = yv[m];
-                    const float4* ym4 = reinterpret_cast<const float4*>(sm.s.p1b.y[m]);
-                    { float4 s = ym4[0]; w[0]  = GPU_FMAF(ym, s.x, w[0]);  w[1]  = GPU_FMAF(ym, s.y, w[1]);  w[2]  = GPU_FMAF(ym, s.z, w[2]);  w[3]  = GPU_FMAF(ym, s.w, w[3]); }
-                    { float4 s = ym4[1]; w[4]  = GPU_FMAF(ym, s.x, w[4]);  w[5]  = GPU_FMAF(ym, s.y, w[5]);  w[6]  = GPU_FMAF(ym, s.z, w[6]);  w[7]  = GPU_FMAF(ym, s.w, w[7]); }
-                    { float4 s = ym4[2]; w[8]  = GPU_FMAF(ym, s.x, w[8]);  w[9]  = GPU_FMAF(ym, s.y, w[9]);  w[10] = GPU_FMAF(ym, s.z, w[10]); w[11] = GPU_FMAF(ym, s.w, w[11]); }
-                    if (n_d > 12) {
-                        float4 s = ym4[3]; w[12] = GPU_FMAF(ym, s.x, w[12]); w[13] = GPU_FMAF(ym, s.y, w[13]); w[14] = GPU_FMAF(ym, s.z, w[14]);
+                if (valid_k) {
+                    #pragma unroll 1
+                    for (int m = 0; m < 6; ++m) {
+                        const float ym = yv[m];
+                        const float4* ym4 = reinterpret_cast<const float4*>(sm.s.ph1.sub.p1b.y[m]);
+                        { float4 s = ym4[0]; w[0]  = GPU_FMAF(ym, s.x, w[0]);  w[1]  = GPU_FMAF(ym, s.y, w[1]);  w[2]  = GPU_FMAF(ym, s.z, w[2]);  w[3]  = GPU_FMAF(ym, s.w, w[3]); }
+                        { float4 s = ym4[1]; w[4]  = GPU_FMAF(ym, s.x, w[4]);  w[5]  = GPU_FMAF(ym, s.y, w[5]);  w[6]  = GPU_FMAF(ym, s.z, w[6]);  w[7]  = GPU_FMAF(ym, s.w, w[7]); }
+                        { float4 s = ym4[2]; w[8]  = GPU_FMAF(ym, s.x, w[8]);  w[9]  = GPU_FMAF(ym, s.y, w[9]);  w[10] = GPU_FMAF(ym, s.z, w[10]); w[11] = GPU_FMAF(ym, s.w, w[11]); }
+                        if (n_d > 12) {
+                            float4 s = ym4[3]; w[12] = GPU_FMAF(ym, s.x, w[12]); w[13] = GPU_FMAF(ym, s.y, w[13]); w[14] = GPU_FMAF(ym, s.z, w[14]);
+                        }
                     }
                 }
+                hs_sw16_sync(hmask);
             }
-            hs_sw16_sync(hmask);
         }
     }
 
-    // PHASE 2: Diagonal CFM + Warm-Start + 100% VGPR-Resident Sub-Warp16 SPG
-    const float stiff_sc  = S.dr_stiff_scale ? gpu_as_global(S.dr_stiff_scale)[e] : 1.0f;
-    const float cfm_rel   = 0.032f / GPU_FMAXF(stiff_sc, 0.5f);
-    const float baum_gain = gpu_clampf(22.0f * stiff_sc, 12.0f, 32.0f);
-
+    // PHASE 2: Exact MuJoCo solref/solimp Regularization + Warm-Start + Sub-Warp16 SPG
     sm.s.p2.sf[stid] = w_diag;
     sm.s.p2.x[stid]  = (M.physics_mode != 0 && valid_k) ? jv : 0.0f;
     hs_sw16_sync(hmask);
@@ -3075,16 +3841,22 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
         float w1 = sm.s.p2.sf[c * 3 + 1];
         float w2 = sm.s.p2.sf[c * 3 + 2];
         float w_blk = GPU_FMAXF(wn, 0.5f * (w1 + w2));
-        float cf_c = w_blk * cfm_rel + 1e-6f;
-        float vn_target = gpu_clampf(baum_gain * my_depth, 0.0f, 1.0f);
+        float cf_c = (my_imp_d > 0.0f)
+            ? (((1.0f - my_imp_d) / my_imp_d) * GPU_FMAXF(wn, 1e-6f) / GPU_FMAXF(stiff_sc, 0.5f) + 1e-7f)
+            : (w_blk * cfm_rel + 1e-6f);
         if (M.physics_mode != 0) {
-            float3s ap = hs_accurate_contact_params_inline(&M, sm.s.p2.x[c * 3 + 0], sm.s.p2.x[c * 3 + 1], sm.s.p2.x[c * 3 + 2], my_mu, cf_c, vn_target);
-            my_mu = ap.x; cf_c = ap.y; vn_target = ap.z;
+            float vn_c = sm.s.p2.x[c * 3 + 0];
+            float vt1  = sm.s.p2.x[c * 3 + 1];
+            float vt2  = sm.s.p2.x[c * 3 + 2];
+            float vn_cur = sm.v_des[c * 3 + 0];
+            float3s ap = hs_accurate_contact_params_inline(&M, vn_c, vt1, vt2, my_mu, cf_c, vn_cur);
+            my_mu = ap.x; cf_c = ap.y;
+            if (my_imp_d <= 0.0f) sm.v_des[c * 3 + 0] = ap.z;
+            else if (M.contact_restitution > 0.0f) sm.v_des[c * 3 + 0] = vn_cur - M.contact_restitution * GPU_FMAXF(0.0f, vn_c) * 0.15f;
         }
-        sm.s.p2.cf[c]     = cf_c;
-        sm.s.p2.pinv[c]   = 1.0f / (w_blk + cf_c);
-        sm.s.p2.p_sc[c]   = w_blk + cf_c;
-        sm.s.p2.vn_des[c] = vn_target;
+        sm.s.p2.cf[c]   = cf_c;
+        sm.s.p2.pinv[c] = 1.0f / (w_blk + cf_c);
+        sm.s.p2.p_sc[c] = w_blk + cf_c;
     }
     hs_sw16_sync(hmask);
     if (M.physics_mode != 0) {
@@ -3094,8 +3866,7 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
 
     float b_rhs = 0.0f, pinv_r = 0.0f, psc_r = 0.0f, cf_r = 0.0f;
     if (valid_k) {
-        float vn_des = (static_cast<int>(stid) == c_me * 3) ? sm.s.p2.vn_des[c_me] : 0.0f;
-        b_rhs  = vn_des - jv;
+        b_rhs  = sm.v_des[stid] - jv;
         pinv_r = sm.s.p2.pinv[c_me];
         psc_r  = sm.s.p2.p_sc[c_me];
         cf_r   = sm.s.p2.cf[c_me];
@@ -3285,8 +4056,8 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
                 for (int q = 0; q < nc; ++q) { if (sm.cb[q] == cb_rot) ++k_same; }
                 tO = v3_add(tO, hs_calc_rot_contact_couple_u9(&M, &S, cb_rot, k_same, e, x0_fin, &sm.u_dir[d0]));
             }
-            sm.s.p1b.y[0][c] = tO.x; sm.s.p1b.y[1][c] = tO.y; sm.s.p1b.y[2][c] = tO.z;
-            sm.s.p1b.y[3][c] = F.x;  sm.s.p1b.y[4][c] = F.y;  sm.s.p1b.y[5][c] = F.z;
+            sm.s.ph1.sub.p1b.y[0][c] = tO.x; sm.s.ph1.sub.p1b.y[1][c] = tO.y; sm.s.ph1.sub.p1b.y[2][c] = tO.z;
+            sm.s.ph1.sub.p1b.y[3][c] = F.x;  sm.s.ph1.sub.p1b.y[4][c] = F.y;  sm.s.ph1.sub.p1b.y[5][c] = F.z;
         }
         hs_sw16_sync(hmask);
         if (stid == 0u) {
@@ -3300,14 +4071,20 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
             for (int c = 0; c < nc; ++c) {
                 int cb = sm.cb[c];
                 if (cb < 0) continue;
-                float3s tO = {sm.s.p1b.y[0][c], sm.s.p1b.y[1][c], sm.s.p1b.y[2][c]};
-                float3s F  = {sm.s.p1b.y[3][c], sm.s.p1b.y[4][c], sm.s.p1b.y[5][c]};
+                float3s tO = {sm.s.ph1.sub.p1b.y[0][c], sm.s.ph1.sub.p1b.y[1][c], sm.s.ph1.sub.p1b.y[2][c]};
+                float3s F  = {sm.s.ph1.sub.p1b.y[3][c], sm.s.ph1.sub.p1b.y[4][c], sm.s.ph1.sub.p1b.y[5][c]};
                 if (cb == acc_cb) {
                     acc_tO = v3_add(acc_tO, tO);
                     acc_F  = v3_add(acc_F,  F);
                 } else {
                     hs_flush_imp_p32(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                     acc_cb = cb; acc_tO = tO; acc_F = F;
+                }
+                int cb2 = sm.cb2[c];
+                if (cb2 >= 0) {
+                    hs_flush_imp_p32(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
+                    acc_cb = -1; acc_tO = {0.0f, 0.0f, 0.0f}; acc_F = {0.0f, 0.0f, 0.0f};
+                    hs_flush_imp_p32(p_pA_w32, l32_e, true, cb2, {-tO.x, -tO.y, -tO.z}, {-F.x, -F.y, -F.z}, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                 }
             }
             hs_flush_imp_p32(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
@@ -3490,9 +4267,12 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
     const bool is_free = (m_jnt_type[0] == 0);
     const int q0_off = is_free ? 7 : 0;
     const int v0_off = is_free ? 6 : 0;
-    const int cur_min = is_free ? 1 : 0;
+    const int NR = (M.n_free_roots > 0) ? M.n_free_roots : (is_free ? 1 : 0);
     const float dt = M.dt;
     const bool use_mask = (NB <= 128);
+    gpu_gptr<const int32_t> GPU_RESTRICT m_qadr = M.body_qpos_adr ? gpu_as_global(M.body_qpos_adr) : nullptr;
+    gpu_gptr<const int32_t> GPU_RESTRICT m_vadr = M.body_dof_adr  ? gpu_as_global(M.body_dof_adr)  : nullptr;
+    gpu_gptr<const int32_t> GPU_RESTRICT m_ridx = M.body_root_idx ? gpu_as_global(M.body_root_idx) : nullptr;
 
     const uint32_t lane32 = e & 31u;
     const size_t w32 = HS_WAVE32_ID(e, e_off);
@@ -3502,10 +4282,9 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
     const uint64_t wave_any = hs_wave_or_u64(do_apply ? 1ULL : 0ULL);
 
     if (wave_any != 0ULL) {
-        gpu_gptr<float>       GPU_RESTRICT p_su      = gpu_as_global(S.U_aba)  + ((w32 * static_cast<size_t>(NB15)) << 5);
-        gpu_gptr<const float> GPU_RESTRICT p_Lroot_e = gpu_as_global(S.L_root) + ((w32 * 21u) << 5) + lane32 * 21u;
-        gpu_gptr<float>       GPU_RESTRICT p_pA      = gpu_as_global(S.pA)     + ((w32 * static_cast<size_t>(NB6))  << 5);
-        gpu_gptr<float>       GPU_RESTRICT p_acc     = gpu_as_global(S.acc)    + ((w32 * static_cast<size_t>(NBR6)) << 5);
+        gpu_gptr<float>       GPU_RESTRICT p_su  = gpu_as_global(S.U_aba) + ((w32 * static_cast<size_t>(NB15)) << 5);
+        gpu_gptr<float>       GPU_RESTRICT p_pA  = gpu_as_global(S.pA)    + ((w32 * static_cast<size_t>(NB6))  << 5);
+        gpu_gptr<float>       GPU_RESTRICT p_acc = gpu_as_global(S.acc)   + ((w32 * static_cast<size_t>(NBR6)) << 5);
 
         uint64_t act_lo = 0ULL, act_hi = 0ULL;
         uint64_t dirty_lo = 0ULL, dirty_hi = 0ULL;
@@ -3535,6 +4314,8 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
                     float x0 = cf_c[9], x1 = cf_c[10], x2 = cf_c[11];
                     if (x0 == 0.0f && x1 == 0.0f && x2 == 0.0f) continue;
                     int cb = hs_unpack_cb(static_cast<uint32_t>(GPU_BITCAST_I32(cf_c[8])));
+                    int32_t b2_g2 = GPU_BITCAST_I32(cf_c[12]);
+                    int cb2 = (b2_g2 >= 0) ? (b2_g2 & 0xFFFF) : -1;
                     float3s P  = {cf_c[0], cf_c[1], cf_c[2]};
                     float3s nw = {cf_c[4], cf_c[5], cf_c[6]};
                     float3s t1, t2;
@@ -3558,6 +4339,11 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
                         hs_flush_imp_p32(p_pA, lane32, use_mask, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                         acc_cb = cb; acc_tO = tO; acc_F = F;
                     }
+                    if (cb2 >= 0) {
+                        hs_flush_imp_p32(p_pA, lane32, use_mask, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
+                        acc_cb = -1; acc_tO = {0.0f, 0.0f, 0.0f}; acc_F = {0.0f, 0.0f, 0.0f};
+                        hs_flush_imp_p32(p_pA, lane32, use_mask, cb2, {-tO.x, -tO.y, -tO.z}, {-F.x, -F.y, -F.z}, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
+                    }
                 }
                 hs_flush_imp_p32(p_pA, lane32, use_mask, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
             }
@@ -3572,7 +4358,7 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
             uint64_t m1 = use_mask ? w_hi : 0ULL;
             uint64_t m0 = use_mask ? w_lo : 0ULL;
             int b_lin = NB - 1;
-            while (use_mask ? (m1 || m0) : (b_lin >= cur_min)) {
+            while (use_mask ? (m1 || m0) : (b_lin >= 0)) {
                 int b;
                 bool lane_do;
                 if (!use_mask) {
@@ -3582,16 +4368,17 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
                     int bi = GPU_READFIRSTLANE(63 - GPU_CLZ64(m1));
                     m1 &= ~(1ULL << bi);
                     b = 64 + bi;
-                    lane_do = do_apply && (((act_hi >> bi) & 1ULL) != 0ULL) && (b >= cur_min);
+                    lane_do = do_apply && (((act_hi >> bi) & 1ULL) != 0ULL);
                 } else {
                     b = GPU_READFIRSTLANE(63 - GPU_CLZ64(m0));
                     m0 &= ~(1ULL << b);
-                    lane_do = do_apply && (((act_lo >> b) & 1ULL) != 0ULL) && (b >= cur_min);
+                    lane_do = do_apply && (((act_lo >> b) & 1ULL) != 0ULL);
                 }
                 if (!lane_do) continue;
                 const uint32_t bu = static_cast<uint32_t>(GPU_READFIRSTLANE(b));
-                int p  = GPU_READFIRSTLANE(m_parent[bu]);
                 int jt = GPU_READFIRSTLANE(m_jnt_type[bu]);
+                if (jt == 0) continue; // Free roots solved in forward pass from p_pA[b]!
+                int p  = GPU_READFIRSTLANE(m_parent[bu]);
                 bool has_c_fb = (fb_body == b);
                 bool has_d_fb = (!use_mask) || ((b < 64) ? (((dirty_lo >> b) & 1ULL) != 0ULL) : (((dirty_hi >> (b - 64)) & 1ULL) != 0ULL));
                 if (!has_c_fb && !has_d_fb) {
@@ -3623,7 +4410,7 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
                     }
                 }
                 if (p >= 0) {
-                    if (p == b - 1) {
+                    if (p == b - 1 && m_jnt_type[p] != 0) {
                         for (int k = 0; k < 6; ++k) fb_reg[k] = fb[k];
                         fb_body = p;
                     } else {
@@ -3646,57 +4433,12 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
         if (do_apply) {
             gpu_gptr<float> GPU_RESTRICT p_qpos = gpu_as_global(S.qpos);
             gpu_gptr<float> GPU_RESTRICT p_qvel = gpu_as_global(S.qvel);
+            gpu_gptr<const float> GPU_RESTRICT p_xpos  = gpu_as_global(S.xpos)  + ((w32 * static_cast<size_t>(NB3)) << 5);
+            gpu_gptr<const float> GPU_RESTRICT p_xquat = gpu_as_global(S.xquat) + ((w32 * static_cast<size_t>(NB4)) << 5);
             const bool has_lim = (M.jnt_lo != nullptr && M.jnt_hi != nullptr);
             gpu_gptr<const float> GPU_RESTRICT m_lo = has_lim ? gpu_as_global(M.jnt_lo) : nullptr;
             gpu_gptr<const float> GPU_RESTRICT m_hi = has_lim ? gpu_as_global(M.jnt_hi) : nullptr;
-            float dv_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-            if (is_free) {
-                float f0[6];
-                bool has_c0 = (fb_body == 0);
-                bool has_d0 = (!use_mask) || ((dirty_lo & 1ULL) != 0ULL);
-                for (int k = 0; k < 6; ++k) f0[k] = has_c0 ? fb_reg[k] : 0.0f;
-                if (has_d0) {
-                    for (int k = 0; k < 6; ++k) f0[k] += P32(p_pA, k);
-                }
-                sym6_cholesky_solve_L_phys32(p_Lroot_e, f0, dv_prev);
-                gpu_gptr<const float> p_xpos  = gpu_as_global(S.xpos)  + ((w32 * static_cast<size_t>(NB3)) << 5);
-                gpu_gptr<const float> p_xquat = gpu_as_global(S.xquat) + ((w32 * static_cast<size_t>(NB4)) << 5);
-                float3s x0 = {P32(p_xpos, 0), P32(p_xpos, 1), P32(p_xpos, 2)};
-                float4s q0 = {P32(p_xquat, 0), P32(p_xquat, 1), P32(p_xquat, 2), P32(p_xquat, 3)};
-                float3s dw0_w   = {dv_prev[0], dv_prev[1], dv_prev[2]};
-                float3s dv0_O   = {dv_prev[3], dv_prev[4], dv_prev[5]};
-                float3s dvp0    = v3_add(dv0_O, v3_cross(dw0_w, x0));
-                float3s dw0_loc = q_rot_inv(q0, dw0_w);
-                float vx = SOA(p_qvel, 0, B, e) + dvp0.x;
-                float vy = SOA(p_qvel, 1, B, e) + dvp0.y;
-                float vz = SOA(p_qvel, 2, B, e) + dvp0.z;
-                float wx = SOA(p_qvel, 3, B, e) + dw0_loc.x;
-                float wy = SOA(p_qvel, 4, B, e) + dw0_loc.y;
-                float wz = SOA(p_qvel, 5, B, e) + dw0_loc.z;
-                SOA(p_qvel, 0, B, e) = vx; SOA(p_qvel, 1, B, e) = vy; SOA(p_qvel, 2, B, e) = vz;
-                SOA(p_qvel, 3, B, e) = wx; SOA(p_qvel, 4, B, e) = wy; SOA(p_qvel, 5, B, e) = wz;
-                SOA(p_qpos, 0, B, e) = x0.x + dt * vx;
-                SOA(p_qpos, 1, B, e) = x0.y + dt * vy;
-                SOA(p_qpos, 2, B, e) = x0.z + dt * vz;
-                float4s q0_n = q_integrate_local(q0, {wx, wy, wz}, dt);
-                SOA(p_qpos, 3, B, e) = q0_n.w; SOA(p_qpos, 4, B, e) = q0_n.x;
-                SOA(p_qpos, 5, B, e) = q0_n.y; SOA(p_qpos, 6, B, e) = q0_n.z;
-            } else if (m_jnt_type[0] == 1) {
-                int j0 = m_act_idx[0];
-                bool act0 = (!use_mask) || ((act_lo & 1ULL) != 0ULL);
-                float dq0 = act0 ? P32(p_su, 14) : 0.0f;
-                for (int k = 0; k < 6; ++k) dv_prev[k] = P32(p_su, k) * dq0;
-                float qv0 = gpu_clampf(SOA(p_qvel, j0, B, e) + dq0, -40.0f, 40.0f);
-                float qn0 = SOA(p_qpos, j0, B, e) + dt * qv0;
-                if (has_lim) {
-                    float lo = m_lo[j0], hi = m_hi[j0];
-                    if (qn0 < lo) { qn0 = lo; if (qv0 < 0.0f) qv0 = 0.0f; }
-                    else if (qn0 > hi) { qn0 = hi; if (qv0 > 0.0f) qv0 = 0.0f; }
-                }
-                SOA(p_qpos, j0, B, e) = qn0;
-                SOA(p_qvel, j0, B, e) = qv0;
-            }
-            for (int k = 0; k < 6; ++k) P32(p_acc, k) = dv_prev[k];
+            const int nr_eff = (NR > 0) ? NR : 1;
 
             // Precomputed static tree topology masks from HsModelDev (kills 77-iter loop per substep!)
             uint64_t br_lo = M.br_lo, br_hi = M.br_hi;
@@ -3710,42 +4452,88 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
                         if (pp != bb - 1) {
                             if (pp < 64) br_lo |= (1ULL << pp); else br_hi |= (1ULL << (pp - 64));
                         }
+                    } else {
+                        if (bb < 64) br_lo |= (1ULL << bb); else br_hi |= (1ULL << (bb - 64));
                     }
                 }
             }
 
             gpu_gptr<const int32_t> GPU_RESTRICT m_br_s = (M.n_br_slots > 0 && M.body_br_slot != nullptr) ? gpu_as_global(M.body_br_slot) : nullptr;
-            for (int b = 1; b < NB; ++b) {
-                int p = m_parent[b];
+            float dv_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            for (int b = 0; b < NB; ++b) {
+                int jt = m_jnt_type[b];
+                int p  = m_parent[b];
                 float dvb[6];
-                if (p < 0) {
-                    for (int k = 0; k < 6; ++k) dvb[k] = 0.0f;
-                } else if (p == b - 1) {
-                    for (int k = 0; k < 6; ++k) dvb[k] = dv_prev[k];
-                } else {
-                    const int sp = m_br_s ? m_br_s[p] : p;
-                    for (int k = 0; k < 6; ++k) dvb[k] = P32(p_acc, sp * 6 + k);
-                }
                 const bool has_ch = (!use_mask) || ((b < 64) ? (((ch_lo >> b) & 1ULL) != 0ULL) : (((ch_hi >> (b - 64)) & 1ULL) != 0ULL));
-                if (m_jnt_type[b] == 1) {
-                    int j = m_act_idx[b];
-                    gpu_gptr<const float> su_b = p_su + static_cast<uint32_t>(b) * 480u;
-                    float dot_u = GPU_FMAF(R32(su_b, 6), dvb[0], GPU_FMAF(R32(su_b, 7), dvb[1], GPU_FMAF(R32(su_b, 8), dvb[2],
-                                  GPU_FMAF(R32(su_b, 9), dvb[3], GPU_FMAF(R32(su_b, 10), dvb[4], R32(su_b, 11) * dvb[5])))));
-                    bool act_b = (!use_mask) || ((b < 64) ? (((act_lo >> b) & 1ULL) != 0ULL) : (((act_hi >> (b - 64)) & 1ULL) != 0ULL));
-                    float ub = act_b ? R32(su_b, 14) : 0.0f;
-                    float dqj = ub - dot_u;
-                    float qv = gpu_clampf(SOA(p_qvel, v0_off + j, B, e) + dqj, -40.0f, 40.0f);
-                    float qn = SOA(p_qpos, q0_off + j, B, e) + dt * qv;
-                    if (has_lim) {
-                        float lo = m_lo[j], hi = m_hi[j];
-                        if (qn < lo) { qn = lo; if (qv < 0.0f) qv = 0.0f; }
-                        else if (qn > hi) { qn = hi; if (qv > 0.0f) qv = 0.0f; }
+
+                if (jt == 0) {
+                    int qa = m_qadr ? m_qadr[b] : 0;
+                    int va = m_vadr ? m_vadr[b] : 0;
+                    int r  = m_ridx ? m_ridx[b] : 0;
+                    bool has_db = (!use_mask) || ((b < 64) ? (((dirty_lo >> b) & 1ULL) != 0ULL) : (((dirty_hi >> (b - 64)) & 1ULL) != 0ULL));
+                    float3s xb = {P32(p_xpos, b*3+0), P32(p_xpos, b*3+1), P32(p_xpos, b*3+2)};
+                    float4s qb = {P32(p_xquat, b*4+0), P32(p_xquat, b*4+1), P32(p_xquat, b*4+2), P32(p_xquat, b*4+3)};
+                    float vx = SOA(p_qvel, va + 0, B, e);
+                    float vy = SOA(p_qvel, va + 1, B, e);
+                    float vz = SOA(p_qvel, va + 2, B, e);
+                    float wx = SOA(p_qvel, va + 3, B, e);
+                    float wy = SOA(p_qvel, va + 4, B, e);
+                    float wz = SOA(p_qvel, va + 5, B, e);
+                    if (has_db) {
+                        gpu_gptr<const float> pa_b = p_pA + (static_cast<uint32_t>(b) * 192u);
+                        float fr[6] = {R32(pa_b, 0), R32(pa_b, 1), R32(pa_b, 2), R32(pa_b, 3), R32(pa_b, 4), R32(pa_b, 5)};
+                        gpu_gptr<const float> p_Lroot_er = gpu_as_global(S.L_root)
+                            + (((w32 * static_cast<size_t>(nr_eff) + static_cast<size_t>(r)) * 21u) << 5)
+                            + lane32 * 21u;
+                        sym6_cholesky_solve_L_phys32(p_Lroot_er, fr, dvb);
+                        float3s dwr_w   = {dvb[0], dvb[1], dvb[2]};
+                        float3s dvr_O   = {dvb[3], dvb[4], dvb[5]};
+                        float3s dvpr    = v3_add(dvr_O, v3_cross(dwr_w, xb));
+                        float3s dwr_loc = q_rot_inv(qb, dwr_w);
+                        vx += dvpr.x; vy += dvpr.y; vz += dvpr.z;
+                        wx += dwr_loc.x; wy += dwr_loc.y; wz += dwr_loc.z;
+                        SOA(p_qvel, va + 0, B, e) = vx; SOA(p_qvel, va + 1, B, e) = vy; SOA(p_qvel, va + 2, B, e) = vz;
+                        SOA(p_qvel, va + 3, B, e) = wx; SOA(p_qvel, va + 4, B, e) = wy; SOA(p_qvel, va + 5, B, e) = wz;
+                    } else {
+                        for (int k = 0; k < 6; ++k) dvb[k] = 0.0f;
                     }
-                    SOA(p_qpos, q0_off + j, B, e) = qn;
-                    SOA(p_qvel, v0_off + j, B, e) = qv;
-                    if (has_ch) {
-                        for (int k = 0; k < 6; ++k) dvb[k] = GPU_FMAF(R32(su_b, k), dqj, dvb[k]);
+                    SOA(p_qpos, qa + 0, B, e) = xb.x + dt * vx;
+                    SOA(p_qpos, qa + 1, B, e) = xb.y + dt * vy;
+                    SOA(p_qpos, qa + 2, B, e) = xb.z + dt * vz;
+                    float4s qb_n = q_integrate_local(qb, {wx, wy, wz}, dt);
+                    SOA(p_qpos, qa + 3, B, e) = qb_n.w; SOA(p_qpos, qa + 4, B, e) = qb_n.x;
+                    SOA(p_qpos, qa + 5, B, e) = qb_n.y; SOA(p_qpos, qa + 6, B, e) = qb_n.z;
+                } else {
+                    if (p < 0) {
+                        for (int k = 0; k < 6; ++k) dvb[k] = 0.0f;
+                    } else if (p == b - 1) {
+                        for (int k = 0; k < 6; ++k) dvb[k] = dv_prev[k];
+                    } else {
+                        const int sp = m_br_s ? m_br_s[p] : p;
+                        for (int k = 0; k < 6; ++k) dvb[k] = P32(p_acc, sp * 6 + k);
+                    }
+                    if (jt == 1) {
+                        int j  = m_act_idx[b];
+                        int qa = m_qadr ? m_qadr[b] : (q0_off + j);
+                        int va = m_vadr ? m_vadr[b] : (v0_off + j);
+                        gpu_gptr<const float> su_b = p_su + static_cast<uint32_t>(b) * 480u;
+                        float dot_u = GPU_FMAF(R32(su_b, 6), dvb[0], GPU_FMAF(R32(su_b, 7), dvb[1], GPU_FMAF(R32(su_b, 8), dvb[2],
+                                      GPU_FMAF(R32(su_b, 9), dvb[3], GPU_FMAF(R32(su_b, 10), dvb[4], R32(su_b, 11) * dvb[5])))));
+                        bool act_b = (!use_mask) || ((b < 64) ? (((act_lo >> b) & 1ULL) != 0ULL) : (((act_hi >> (b - 64)) & 1ULL) != 0ULL));
+                        float ub = act_b ? R32(su_b, 14) : 0.0f;
+                        float dqj = ub - dot_u;
+                        float qv = gpu_clampf(SOA(p_qvel, va, B, e) + dqj, -40.0f, 40.0f);
+                        float qn = SOA(p_qpos, qa, B, e) + dt * qv;
+                        if (has_lim) {
+                            float lo = m_lo[j], hi = m_hi[j];
+                            if (qn < lo) { qn = lo; if (qv < 0.0f) qv = 0.0f; }
+                            else if (qn > hi) { qn = hi; if (qv > 0.0f) qv = 0.0f; }
+                        }
+                        SOA(p_qpos, qa, B, e) = qn;
+                        SOA(p_qvel, va, B, e) = qv;
+                        if (has_ch) {
+                            for (int k = 0; k < 6; ++k) dvb[k] = GPU_FMAF(R32(su_b, k), dqj, dvb[k]);
+                        }
                     }
                 }
                 if (has_ch) {
@@ -3753,7 +4541,9 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
                     const bool is_br = (!use_mask) || ((b < 64) ? (((br_lo >> b) & 1ULL) != 0ULL) : (((br_hi >> (b - 64)) & 1ULL) != 0ULL));
                     if (is_br) {
                         const int sb = m_br_s ? m_br_s[b] : b;
-                        for (int k = 0; k < 6; ++k) P32(p_acc, sb * 6 + k) = dvb[k];
+                        if (sb >= 0) {
+                            for (int k = 0; k < 6; ++k) P32(p_acc, sb * 6 + k) = dvb[k];
+                        }
                     }
                 }
             }
@@ -3769,27 +4559,32 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_epilogue_euler_f32(
     gpu_gptr<const float> GPU_RESTRICT m_lo = has_lim ? gpu_as_global(M.jnt_lo) : nullptr;
     gpu_gptr<const float> GPU_RESTRICT m_hi = has_lim ? gpu_as_global(M.jnt_hi) : nullptr;
 
-    if (is_free) {
-        SOA(p_qpos, 0, B, e) += dt * SOA(p_qvel, 0, B, e);
-        SOA(p_qpos, 1, B, e) += dt * SOA(p_qvel, 1, B, e);
-        SOA(p_qpos, 2, B, e) += dt * SOA(p_qvel, 2, B, e);
-        float4s q0_c = {SOA(p_qpos, 3, B, e), SOA(p_qpos, 4, B, e), SOA(p_qpos, 5, B, e), SOA(p_qpos, 6, B, e)};
-        float3s w0_c = {SOA(p_qvel, 3, B, e), SOA(p_qvel, 4, B, e), SOA(p_qvel, 5, B, e)};
-        float4s q0_n = q_integrate_local(q0_c, w0_c, dt);
-        SOA(p_qpos, 3, B, e) = q0_n.w; SOA(p_qpos, 4, B, e) = q0_n.x;
-        SOA(p_qpos, 5, B, e) = q0_n.y; SOA(p_qpos, 6, B, e) = q0_n.z;
-    }
-    if (NU > 0) {
-        for (int j = 0; j < NU; ++j) {
-            float qv = gpu_clampf(SOA(p_qvel, v0_off + j, B, e), -40.0f, 40.0f);
-            float qn = SOA(p_qpos, q0_off + j, B, e) + dt * qv;
+    for (int b = 0; b < NB; ++b) {
+        int jt = m_jnt_type[b];
+        if (jt == 0) {
+            int qa = m_qadr ? m_qadr[b] : 0;
+            int va = m_vadr ? m_vadr[b] : 0;
+            SOA(p_qpos, qa + 0, B, e) += dt * SOA(p_qvel, va + 0, B, e);
+            SOA(p_qpos, qa + 1, B, e) += dt * SOA(p_qvel, va + 1, B, e);
+            SOA(p_qpos, qa + 2, B, e) += dt * SOA(p_qvel, va + 2, B, e);
+            float4s q0_c = {SOA(p_qpos, qa + 3, B, e), SOA(p_qpos, qa + 4, B, e), SOA(p_qpos, qa + 5, B, e), SOA(p_qpos, qa + 6, B, e)};
+            float3s w0_c = {SOA(p_qvel, va + 3, B, e), SOA(p_qvel, va + 4, B, e), SOA(p_qvel, va + 5, B, e)};
+            float4s q0_n = q_integrate_local(q0_c, w0_c, dt);
+            SOA(p_qpos, qa + 3, B, e) = q0_n.w; SOA(p_qpos, qa + 4, B, e) = q0_n.x;
+            SOA(p_qpos, qa + 5, B, e) = q0_n.y; SOA(p_qpos, qa + 6, B, e) = q0_n.z;
+        } else if (jt == 1) {
+            int j  = m_act_idx[b];
+            int qa = m_qadr ? m_qadr[b] : (q0_off + j);
+            int va = m_vadr ? m_vadr[b] : (v0_off + j);
+            float qv = gpu_clampf(SOA(p_qvel, va, B, e), -40.0f, 40.0f);
+            float qn = SOA(p_qpos, qa, B, e) + dt * qv;
             if (has_lim) {
                 float lo = m_lo[j], hi = m_hi[j];
                 if (qn < lo) { qn = lo; if (qv < 0.0f) qv = 0.0f; }
                 else if (qn > hi) { qn = hi; if (qv > 0.0f) qv = 0.0f; }
             }
-            SOA(p_qpos, q0_off + j, B, e) = qn;
-            SOA(p_qvel, v0_off + j, B, e) = qv;
+            SOA(p_qpos, qa, B, e) = qn;
+            SOA(p_qvel, va, B, e) = qv;
         }
     }
 }
@@ -3826,32 +4621,37 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS_PHYS void hypersim_record_contacts_f32(
     int prev_b = -1;
     float3s x_prev = {0.0f, 0.0f, 0.0f};
     float4s q_prev = {1.0f, 0.0f, 0.0f, 0.0f};
+    const int32_t* m_qadr_r = M.body_qpos_adr;
     for (int b = 0; b < M.nb; ++b) {
+        int p  = M.body_parent[b];
+        int jt = M.body_jnt_type[b];
         float3s xb;
         float4s qb;
-        if (b == 0) {
-            if (is_free) {
-                xb = {SOA(S.qpos, 0, B, e), SOA(S.qpos, 1, B, e), SOA(S.qpos, 2, B, e)};
-                qb = q_norm({SOA(S.qpos, 3, B, e), SOA(S.qpos, 4, B, e), SOA(S.qpos, 5, B, e), SOA(S.qpos, 6, B, e)});
+        if (p < 0) {
+            if (jt == 0) {
+                int qa = m_qadr_r ? m_qadr_r[b] : 0;
+                xb = {SOA(S.qpos, qa + 0, B, e), SOA(S.qpos, qa + 1, B, e), SOA(S.qpos, qa + 2, B, e)};
+                qb = q_norm({SOA(S.qpos, qa + 3, B, e), SOA(S.qpos, qa + 4, B, e), SOA(S.qpos, qa + 5, B, e), SOA(S.qpos, qa + 6, B, e)});
             } else {
-                xb = {M.body_pos[0], M.body_pos[1], M.body_pos[2]};
-                float4s qf = {M.body_quat[0], M.body_quat[1], M.body_quat[2], M.body_quat[3]};
-                if (M.body_jnt_type[0] == 1) {
-                    int j = M.body_act_idx[0];
-                    qb = q_norm(q_mul(qf, q_from_axis_angle({M.jnt_axis[0], M.jnt_axis[1], M.jnt_axis[2]}, SOA(S.qpos, j, B, e))));
+                xb = {M.body_pos[b*3+0], M.body_pos[b*3+1], M.body_pos[b*3+2]};
+                float4s qf = {M.body_quat[b*4+0], M.body_quat[b*4+1], M.body_quat[b*4+2], M.body_quat[b*4+3]};
+                if (jt == 1) {
+                    int j  = M.body_act_idx[b];
+                    int qa = m_qadr_r ? m_qadr_r[b] : (q0_off + j);
+                    qb = q_norm(q_mul(qf, q_from_axis_angle({M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]}, SOA(S.qpos, qa, B, e))));
                 } else {
                     qb = q_norm(qf);
                 }
             }
         } else {
-            int p = M.body_parent[b];
             float3s xp = (p == prev_b) ? x_prev : float3s{P32(p_xpos, p*3+0), P32(p_xpos, p*3+1), P32(p_xpos, p*3+2)};
             float4s qp = (p == prev_b) ? q_prev : float4s{P32(p_xquat, p*4+0), P32(p_xquat, p*4+1), P32(p_xquat, p*4+2), P32(p_xquat, p*4+3)};
             xb = v3_add(xp, q_rot(qp, {M.body_pos[b*3+0], M.body_pos[b*3+1], M.body_pos[b*3+2]}));
             float4s qf = q_mul(qp, {M.body_quat[b*4+0], M.body_quat[b*4+1], M.body_quat[b*4+2], M.body_quat[b*4+3]});
-            if (M.body_jnt_type[b] == 1) {
-                int j = M.body_act_idx[b];
-                qb = q_norm(q_mul(qf, q_from_axis_angle({M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]}, SOA(S.qpos, q0_off + j, B, e))));
+            if (jt == 1) {
+                int j  = M.body_act_idx[b];
+                int qa = m_qadr_r ? m_qadr_r[b] : (q0_off + j);
+                qb = q_norm(q_mul(qf, q_from_axis_angle({M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]}, SOA(S.qpos, qa, B, e))));
             } else {
                 qb = q_norm(qf);
             }

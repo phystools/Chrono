@@ -840,28 +840,42 @@ def from_newton(
 # ---------------------------------------------------------------------------
 # 3. MuJoCo-Warp / MJX / Brax / Universal `convert_from` Router
 # ---------------------------------------------------------------------------
-def from_mujoco_warp(mjw_or_mj_model: Any) -> tuple[ChronoModelData, PhysicsConfig, ConversionReport]:
+def from_mujoco_warp(
+    mjw_or_mj_model: Any,
+    *,
+    on_mesh: str = "warn",
+) -> tuple[ChronoModelData, PhysicsConfig, ConversionReport]:
     """Import a `mujoco.MjModel`, `mujoco_warp.Model` (via `.mj_model` / source XML), or MJX model."""
     src = getattr(mjw_or_mj_model, "mj_model", None) or getattr(mjw_or_mj_model, "model", None) or mjw_or_mj_model
-    md = extract_mujoco_model(src)
+    md = extract_mujoco_model(src, on_mesh=on_mesh)  # type: ignore[arg-type]
+    warns = [f"Skipped unsupported collision geom: {g}" for g in md.skipped_geoms]
+    warns += [f"Approximated collision geom as bbox: {g}" for g in md.proxy_geoms]
     report = ConversionReport(
         source_format="mujoco_warp",
         model_name="mujoco_model",
         nb=md.nb, nq=md.nq, nv=md.nv, nu=md.nu, n_geoms=md.n_rob_geom,
         mapped_features=["Direct MuJoCo / MuJoCo-Warp / MJX extraction"],
+        warnings=warns,
     )
     return md, PhysicsConfig.light(), report
 
 
-def from_brax(brax_sys_or_xml: Any) -> tuple[ChronoModelData, PhysicsConfig, ConversionReport]:
+def from_brax(
+    brax_sys_or_xml: Any,
+    *,
+    on_mesh: str = "warn",
+) -> tuple[ChronoModelData, PhysicsConfig, ConversionReport]:
     """Import a Brax `System` (via `.mj_model`) or Brax MJCF XML path/string directly into Chrono."""
     src = getattr(brax_sys_or_xml, "mj_model", brax_sys_or_xml)
-    md = extract_mujoco_model(src)
+    md = extract_mujoco_model(src, on_mesh=on_mesh)  # type: ignore[arg-type]
+    warns = [f"Skipped unsupported collision geom: {g}" for g in md.skipped_geoms]
+    warns += [f"Approximated collision geom as bbox: {g}" for g in md.proxy_geoms]
     report = ConversionReport(
         source_format="brax",
         model_name="brax_robot",
         nb=md.nb, nq=md.nq, nv=md.nv, nu=md.nu, n_geoms=md.n_rob_geom,
         mapped_features=["Brax MJCF / System.mj_model extraction"],
+        warnings=warns,
     )
     return md, PhysicsConfig.light(), report
 
@@ -934,26 +948,30 @@ def convert_from(
     characterization: RobotCharacterization | str | Path | None = None,
     floating_base: bool = True,
     add_floor: bool = True,
+    on_mesh: str = "warn",
 ) -> tuple[ChronoModelData, PhysicsConfig, ConversionReport]:
     """One-line universal importer from PhysX/Isaac USD, Newton/Warp, MuJoCo-Warp, Brax, URDF, SDF, or MJCF."""
     f = fmt.lower()
     if f in ("mujoco_warp", "mjw", "mjx"):
-        md, pcfg, report = from_mujoco_warp(source)
+        md, pcfg, report = from_mujoco_warp(source, on_mesh=on_mesh)
     elif f == "brax":
-        md, pcfg, report = from_brax(source)
+        md, pcfg, report = from_brax(source, on_mesh=on_mesh)
     elif f in ("newton", "warp") or (f == "auto" and (isinstance(source, dict) or hasattr(source, "body_mass"))):
         md, pcfg, report = from_newton(source, add_floor=add_floor)
     elif f == "auto" and hasattr(source, "mj_model"):
-        md, pcfg, report = from_mujoco_warp(source)
+        md, pcfg, report = from_mujoco_warp(source, on_mesh=on_mesh)
     else:
         xml, pcfg, meta = convert_to_mjcf(source, fmt=fmt, floating_base=floating_base, add_floor=add_floor)
-        md = extract_mujoco_model(xml)
+        md = extract_mujoco_model(xml, on_mesh=on_mesh)  # type: ignore[arg-type]
+        warns = list(meta["warnings"])
+        warns += [f"Skipped unsupported collision geom: {g}" for g in md.skipped_geoms]
+        warns += [f"Approximated collision geom as bbox: {g}" for g in md.proxy_geoms]
         report = ConversionReport(
             source_format=f if f != "auto" else meta["mapped_features"][0].split()[0].lower(),
             model_name=meta["model_name"],
             nb=md.nb, nq=md.nq, nv=md.nv, nu=md.nu, n_geoms=md.n_rob_geom,
             mapped_features=list(meta["mapped_features"]),
-            warnings=list(meta["warnings"]),
+            warnings=warns,
             mjcf_xml=xml,
         )
 

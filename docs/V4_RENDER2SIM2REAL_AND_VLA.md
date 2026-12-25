@@ -1,6 +1,6 @@
 # Chrono V4 & V4.1: Headless GPU Render2Sim2Real, 6-Family Non-PPO Model Zoo & Photorealistic VLM Evaluation
 
-**Chrono V4 & V4.1** (`v4.1.0-alpha.1`) extend Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a complete **Render2Sim2Real** visual simulation and **zero-copy GPU-accelerated embodied-AI** platform supporting **ACT**, **1-Step/2-Step Shortcut Consistency Flow & DDIM Diffusion**, **Vision-Language-Action (VLA)** models, **Latent World Models + GPU-Batched MPPI**, **FastTD3/SAC**, **Flash-SDPA Decision Transformers**, **live open-weights VLMs (`Qwen2.5-VL-7B-Instruct`)**, and **LeRobot** dataset export — backed by **`213` machine-checked Lean 4 theorems (`0 sorry`, `0 admit`)** and **`87/87` zero-spill GPU kernels** across all 6 NVIDIA generations and AMD RDNA2.
+**Chrono V4 & V4.1** (upgraded in `v4.2.4`) extend Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a complete **Render2Sim2Real** visual simulation and **zero-copy GPU-accelerated embodied-AI** platform supporting **ACT**, **1-Step/2-Step Shortcut Consistency Flow & DDIM Diffusion**, **Vision-Language-Action (VLA)** models, **Latent World Models + GPU-Batched MPPI**, **FastTD3/SAC**, **Flash-SDPA Decision Transformers**, **live open-weights VLMs (`Qwen2.5-VL-7B-Instruct`)**, and **LeRobot** dataset export — backed by **`222` machine-checked Lean 4 theorems (`0 sorry`, `0 admit`)** and **`113/113` zero-spill GPU kernels** across all 7 NVIDIA generations (`sm_75..sm_120`) and AMD `gfx1032..1103`.
 
 > **Try V4.1 in 1 Click on Google Colab:**
 > - [![Open In Colab: Non-PPO Fast Training](https://img.shields.io/badge/Colab-V4.1%20Non--PPO%20Fast%20Training-f9ab00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb) — Build CUDA, benchmark Render2Sim2Real & 1-Step Consistency Flow, and train a visuomotor policy in seconds.
@@ -108,9 +108,9 @@ policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n
 
 ---
 
-## 4. Machine-Checked Lean 4 Formal Proofs (`213` Total Theorems, `24` in V4)
+## 4. Machine-Checked Lean 4 Formal Proofs (`222` Total Theorems, `24` in V4)
 
-`proofs/lean4/ChronoProofs/Render2Sim2Real.lean` adds **24 zero-`sorry`, zero-external-dependency theorems** (`lake build` = `23/23` jobs, `0` warnings) verifying Chrono's optical, radiometric, and policy-safety invariants alongside the 189 rigid & V3 deformable theorems (`213` total):
+`proofs/lean4/ChronoProofs/Render2Sim2Real.lean` adds **24 zero-`sorry`, zero-external-dependency theorems** (`lake build` = `25/25` jobs, `0` warnings) verifying Chrono's optical, radiometric, and policy-safety invariants alongside the 198 rigid, MuJoCo contact-law & V3 deformable theorems (`222` total):
 
 1. **Pinhole Optics & Analytical Intersections (`9` theorems):** `pinholeFocal_pos`, `rayAt_zero`, `rayPlaneT_on_plane`, `rayPlaneT_pos`, `sphereNearT_le_sphereFarT`, `sphereNearT_on_quadratic`, `zBufMin_le_cur`, `zBufMin_le_new`, `zBufMin_nonneg`.
 2. **PBR Radiance, Reinhard Tone Mapping & Sensor Bounds (`8` theorems):** `lambertRadiance_nonneg`, `lambertRadiance_le_albedo`, `reinhardToneMap_denom_pos`, `reinhardToneMap_nonneg`, `reinhardToneMap_lt_one`, `reinhardToneMap_mono`, `clampDepthSensor_bounds`, `visualDR_exposure_nonneg`.
@@ -132,15 +132,15 @@ policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n
 
 Measured with `benchmarks/v4_render_and_vla_bench.py --backend cuda` (`16` rigid geoms, `+512`-tri deformable mesh):
 
-| Workload (`Res`, `Cams`, `B`) | V4.0 A100-40GB (`FPS` / `GPix/s`) | V4.1 A100-80GB (`FPS` / `GPix/s`) | A100 V4.0 → V4.1 | **V4.1 Blackwell RTX PRO 6000 (`sm_120`)** | Blackwell vs. V4.0 A100 |
-|---|---:|---:|---:|---:|---:|
-| `64×64`, `C=1`, `B=1,024` Rigid | `704,671` / `2.89` | `692,718` / `2.84` | `-1.7%` *(+GGX/PBR)* | **`2,320,899 FPS` (`9.51 GPix/s`)** | **`3.29×`** |
-| `64×64`, `C=1`, `B=1,024` **Rigid+Mesh512** | `332,048` / `1.36` | **`405,151` / `1.66`** | **`+22.0%`** | **`1,193,445 FPS` (`4.89 GPix/s`)** | **`3.59×`** |
-| `64×64`, `C=2`, `B=512` Rigid (Peak) | `747,138` / `3.06` | `733,838` / `3.01` | `-1.8%` *(+GGX/PBR)* | **`2,322,559 FPS` (`9.51 GPix/s`)** | **`3.11×`** |
-| `64×64`, `C=2`, `B=1,024` Rigid | `763,593` / `3.13` | `712,232` / `2.92` | `-6.7%` *(+GGX/PBR)* | **`2,285,864 FPS` (`9.36 GPix/s`)** | **`2.99×`** |
-| `64×64`, `C=2`, `B=1,024` **Rigid+Mesh512** | `376,851` / `1.54` | **`443,070` / `1.81`** | **`+17.6%`** | **`1,350,315 FPS` (`5.53 GPix/s`)** | **`3.58×`** |
-| `128×128`, `C=2`, `B=1,024` Rigid | `188,542` / `3.09` | `184,783` / `3.03` | `-2.0%` *(+GGX/PBR)* | **`607,250 FPS` (`9.95 GPix/s`)** | **`3.22×`** |
-| `128×128`, `C=2`, `B=1,024` **Rigid+Mesh512** | `117,668` / `1.93` | **`131,584` / `2.16`** | **`+11.8%`** | **`416,218 FPS` (`6.82 GPix/s`)** | **`3.54×`** |
+| Workload (`Res`, `Cams`, `B`) | V4.0 A100-40GB (`FPS` / `GPix/s`) | V4.1 A100-80GB (`FPS` / `GPix/s`) | Same-Silicon A100 V4.0 → V4.1 | **V4.1 Blackwell RTX PRO 6000 (`sm_120`, Standalone)** |
+|---|---:|---:|---:|---:|
+| `64×64`, `C=1`, `B=1,024` Rigid | `704,671` / `2.89` | `692,718` / `2.84` | `-1.7%` *(+GGX/PBR)* | **`2,320,899 FPS` (`9.51 GPix/s`)** |
+| `64×64`, `C=1`, `B=1,024` **Rigid+Mesh512** | `332,048` / `1.36` | **`405,151` / `1.66`** | **`+22.0%`** | **`1,193,445 FPS` (`4.89 GPix/s`)** |
+| `64×64`, `C=2`, `B=512` Rigid (Peak) | `747,138` / `3.06` | `733,838` / `3.01` | `-1.8%` *(+GGX/PBR)* | **`2,322,559 FPS` (`9.51 GPix/s`)** |
+| `64×64`, `C=2`, `B=1,024` Rigid | `763,593` / `3.13` | `712,232` / `2.92` | `-6.7%` *(+GGX/PBR)* | **`2,285,864 FPS` (`9.36 GPix/s`)** |
+| `64×64`, `C=2`, `B=1,024` **Rigid+Mesh512** | `376,851` / `1.54` | **`443,070` / `1.81`** | **`+17.6%`** | **`1,350,315 FPS` (`5.53 GPix/s`)** |
+| `128×128`, `C=2`, `B=1,024` Rigid | `188,542` / `3.09` | `184,783` / `3.03` | `-2.0%` *(+GGX/PBR)* | **`607,250 FPS` (`9.95 GPix/s`)** |
+| `128×128`, `C=2`, `B=1,024` **Rigid+Mesh512** | `117,668` / `1.93` | **`131,584` / `2.16`** | **`+11.8%`** | **`416,218 FPS` (`6.82 GPix/s`)** |
 
 *(Additional reference silicon from V4.0: `1× Tesla T4` `70W` hits **`261,072 FPS` (`1.07 GPix/s`)** at `64×64, B=64, C=2` and `64,325 FPS` at `128×128`; `1× AMD RX 6800S` ROCm smoke hits `20,202 FPS` rigid / `13,109 FPS` `+512`-tri mesh at `B=4`.)*
 
@@ -200,7 +200,7 @@ Two end-to-end **non-PPO** visuomotor policies were trained directly from headle
 ```bash
 python tests/audit_kernels.py                                                             # 87/87 CUDA/ROCm/Metal ABI, struct lockstep & LF check
 pytest tests/test_chrono_v3_soft_cloth.py tests/test_chrono_v4_render_vla.py tests/test_chrono_v41_models_and_opt.py -v  # 39/39 V3+V4+V4.1 tests
-cd proofs/lean4 && lake build                                                             # Build & verify all 213 zero-sorry Lean 4 theorems
+cd proofs/lean4 && lake build                                                             # Build & verify all 222 zero-sorry Lean 4 theorems
 python benchmarks/v4_render_and_vla_bench.py --backend auto                               # Batched GPU Render2Sim2Real FPS/GPix benchmark
 python benchmarks/v41_model_acceleration_bench.py --backend cuda --batches 64,256         # 6-Family Non-PPO Zero-Copy + BF16 + CUDA Graph bench
 python benchmarks/v41_photorealistic_vlm_eval.py                                          # Mitsuba 3 + Poly Haven CC0 + Qwen2.5-VL-7B eval suite

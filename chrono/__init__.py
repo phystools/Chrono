@@ -32,6 +32,7 @@ from .ml_ops import (
     ref_bias_act_bwd,
     ref_dwconv1d_ln,
     ref_hcd_full_pass,
+    ref_eval_linear_scan_sequence,
     ref_kron_fwht64,
     ref_linear_scan,
     ref_linear_scan_bwd,
@@ -118,6 +119,12 @@ from .importers import (
     newton_to_mjcf_xml,
     physx_usd_to_mjcf_xml,
 )
+from .kinematics import (
+    ManifoldGateConfig,
+    ManifoldGateState,
+    ValidManifoldReachabilityGate,
+    unit_orthogonal_hinge_project,
+)
 from .model_extractor import ChronoModelData, extract_mujoco_model
 from .model_zoo import (
     ACTPolicyAdapter,
@@ -196,12 +203,14 @@ from .torch_bridge import (
     ChronoGPUReplayBuffer,
     CompiledPolicyAccelerator,
     cuda_ptr_to_torch,
+    foreach_lerp_ema,
+    fp32_loss_outside_autocast,
     gpu_preprocess_rgbd,
     physics_to_torch_views,
     renderer_to_torch_views,
 )
 
-__version__ = "4.2.3"
+__version__ = "4.2.4"
 
 _LAZY_TORCH_MODELS = {
     "ACTPolicyNet",
@@ -259,6 +268,7 @@ __all__ = [
     "load_gemm_autotune_cache",
     "probe_linux_baremetal",
     "probe_vulkan_compute",
+    "ref_eval_linear_scan_sequence",
     "ref_linear_scan",
     "ref_linear_scan_bwd",
     "ref_linear_scan_stateful",
@@ -315,6 +325,8 @@ __all__ = [
     "GpuProfile",
     "LatentRSSMWorldModel",
     "LeRobotEpisodeWriter",
+    "ManifoldGateConfig",
+    "ManifoldGateState",
     "MeshMaterialSpec",
     "MotorConfig",
     "OffPolicySACAdapter",
@@ -328,6 +340,7 @@ __all__ = [
     "SoftBodyMaterial",
     "SoftBodyModelData",
     "SoftBodyReferenceSolver",
+    "ValidManifoldReachabilityGate",
     "VLAAdapter",
     "VLMPlannerAdapter",
     "VisualDRConfig",
@@ -353,6 +366,8 @@ __all__ = [
     "extract_semantic_bboxes_2d",
     "fedavg_state_dicts",
     "fit_motor_characterization_from_csv",
+    "foreach_lerp_ema",
+    "fp32_loss_outside_autocast",
     "from_brax",
     "from_mujoco_warp",
     "from_newton",
@@ -384,6 +399,7 @@ __all__ = [
     "sdf_to_mjcf_xml",
     "shared_lib_path",
     "translate_ptx_to_rdna2_hsaco",
+    "unit_orthogonal_hinge_project",
     "unpack_rigid_primitives",
     "urdf_to_mjcf_xml",
     "usda_to_mjcf_xml",

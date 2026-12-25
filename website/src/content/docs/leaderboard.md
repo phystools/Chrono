@@ -50,10 +50,10 @@ python benchmarks/many_contact_stress.py --backend auto
 | Workload | GPU Silicon | Backend | Batch `B` | Throughput (`env-steps/s`) | Substeps/s | Notes |
 |---|---|---|---:|---:|---:|---|
 | **78-Body / 83-DoF Humanoid** (raw physics) | **NVIDIA L4** (72W) | CUDA (`sm_89`) | `8,192` | **`1,456,014`** (`1.32M` acc.) | **`7.28M / s`** | `v2.0.0`, `tile=4096`, `k_aba` `~368 GB/s` (`123%` DRAM peak via L2) |
-| **78-Body / 79-DoF Humanoid** (raw physics) | **NVIDIA H100 80GB** | CUDA (`sm_90`) | `65,536` | **`4,810,000`** | **`24.05M / s`** | `53.6×` peak vs. CUDA-graphed `mujoco-warp 4.1.0` |
-| **78-Body / 79-DoF Humanoid** (raw physics) | **NVIDIA Tesla T4** (70W) | CUDA (`sm_75`) | `8,192` | **`414,802`** | **`2.07M / s`** | `26.9×` vs. CUDA-graphed `mujoco-warp 4.1.0` |
-| **78-Body Humanoid E2E RL** (Native FP8 DDP) | **4× NVIDIA H100 80GB** | CUDA (`sm_90`) | `262,144` | **`10,935,090`** | — | `100M` RL steps in **`9.1 s`** (`382×` vs. `1× H100` baseline) |
-| **78-Body Humanoid E2E RL** (Native FP8) | **1× NVIDIA H100 80GB** | CUDA (`sm_90`) | `65,536` | **`2,905,617`** | — | `100M` RL steps in **`34.4 s`** (`101.5×`) |
+| **78-Body / 79-DoF Humanoid** (raw physics) | **NVIDIA H100 80GB** | CUDA (`sm_90`) | `4,096` / `65,536` | **`807,996`** / **`4,810,000`** | `4.04M` / **`24.05M / s`** | **`9.84×`** same-GPU, same-batch (`B=4,096`) vs. `mujoco-warp 4.1.0`; `4.81M` high-batch peak |
+| **78-Body / 79-DoF Humanoid** (raw physics) | **NVIDIA Tesla T4** (70W) | CUDA (`sm_75`) | `4,096` / `8,192` | **`386,121`** / **`414,802`** | `1.93M` / **`2.07M / s`** | **`25.04×`** same-GPU, same-batch (`B=4,096`) vs. `mujoco-warp 4.1.0`; `414.8K` peak @ `B=8,192` |
+| **78-Body Humanoid E2E RL** (Native FP8 DDP) | **4× NVIDIA H100 80GB** | CUDA (`sm_90`) | `262,144` | **`10,935,090`** | — | `100M` RL steps in **`9.1 s`** (**`3.76×`** 4-GPU weak scaling vs. `1× H100`) |
+| **78-Body Humanoid E2E RL** (Native FP8) | **1× NVIDIA H100 80GB** | CUDA (`sm_90`) | `65,536` | **`2,905,617`** | — | `100M` RL steps in **`34.4 s`** (high-batch single-H100 peak) |
 | **78-Body Humanoid E2E RL** (iGPU Turbo, `256 MiB`) | **1× Tesla T4** (`CHRONO_IGPU_MODE=1`) | CUDA (`sm_75`) | `1,024` | **`93,119`** (`95.1K` peak) | — | Runs in **`256.4 MiB`** total VRAM |
 
 ---

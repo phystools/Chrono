@@ -21,7 +21,7 @@ inline float2 hs_ld_f2(const device float* p) {
 inline device float* hs_conf_ptr_mtl(const device HsStateDev& S, uint e, int c) {
     const ulong w32 = static_cast<ulong>(e >> 5);
     const ulong l32 = static_cast<ulong>(e & 31u);
-    return S.con_f + (((w32 * HS_MAX_CON + static_cast<ulong>(c)) << 5) + l32) * 12ul;
+    return S.con_f + (((w32 * HS_MAX_CON + static_cast<ulong>(c)) << 5) + l32) * 16ul;
 }
 inline device int* hs_wsk_ptr_mtl(const device HsStateDev& S, uint e, int c) {
     const ulong w32 = static_cast<ulong>(e >> 5);
@@ -105,6 +105,7 @@ kernel void hypersim_aba_substep_f32(
     const bool is_free = (M.body_jnt_type[0] == 0);
     const int q0_off = is_free ? 7 : 0;
     const int v0_off = is_free ? 6 : 0;
+    const int NR = (M.n_free_roots > 0) ? M.n_free_roots : (is_free ? 1 : 0);
     const float dt = M.dt;
     const float gz = (valid_e && S.dr_gravity_z) ? S.dr_gravity_z[e] : M.gravity_z;
     const float mass_sc = (valid_e && S.dr_mass_scale) ? S.dr_mass_scale[e] : 1.0f;
@@ -114,6 +115,9 @@ kernel void hypersim_aba_substep_f32(
     const int NBR = (M.n_br_slots > 0 && M.body_br_slot != nullptr) ? M.n_br_slots : NB;
     const int NBR6 = NBR * 6, NBR21 = NBR * 21;
     const device int* m_br_s = (M.n_br_slots > 0 && M.body_br_slot != nullptr) ? M.body_br_slot : nullptr;
+    const device int* m_qadr = M.body_qpos_adr;
+    const device int* m_vadr = M.body_dof_adr;
+    const device int* m_ridx = M.body_root_idx;
 
     const ulong w32 = static_cast<ulong>(e >> 5);
     const uint lane32 = e & 31u;
@@ -128,6 +132,7 @@ kernel void hypersim_aba_substep_f32(
     ulong sp_lo = 0ul, sp_hi = 0ul;
     float IAb[21];
     float pAb[6];
+    float acc_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
     if (valid_e) {
     // PASS 1 (Forward 0..NB-1): Register-carried FK, World-Origin S_b, vel, c_bias ONLY
@@ -137,37 +142,43 @@ kernel void hypersim_aba_substep_f32(
     float v_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
     for (int b = 0; b < NB; ++b) {
+        int p  = M.body_parent[b];
         int jt = M.body_jnt_type[b];
         float3s xb;
         float4s qb;
         float vb[6];
 
-        if (b == 0) {
-            if (is_free) {
-                xb = {SOA(S.qpos, 0, B, e), SOA(S.qpos, 1, B, e), SOA(S.qpos, 2, B, e)};
-                qb = q_norm({SOA(S.qpos, 3, B, e), SOA(S.qpos, 4, B, e), SOA(S.qpos, 5, B, e), SOA(S.qpos, 6, B, e)});
-                SOA(S.qpos, 3, B, e) = qb.w; SOA(S.qpos, 4, B, e) = qb.x;
-                SOA(S.qpos, 5, B, e) = qb.y; SOA(S.qpos, 6, B, e) = qb.z;
+        if (p < 0) {
+            if (jt == 0) {
+                int qa = m_qadr ? m_qadr[b] : 0;
+                int va = m_vadr ? m_vadr[b] : 0;
+                xb = {SOA(S.qpos, qa + 0, B, e), SOA(S.qpos, qa + 1, B, e), SOA(S.qpos, qa + 2, B, e)};
+                qb = q_norm({SOA(S.qpos, qa + 3, B, e), SOA(S.qpos, qa + 4, B, e), SOA(S.qpos, qa + 5, B, e), SOA(S.qpos, qa + 6, B, e)});
+                SOA(S.qpos, qa + 3, B, e) = qb.w; SOA(S.qpos, qa + 4, B, e) = qb.x;
+                SOA(S.qpos, qa + 5, B, e) = qb.y; SOA(S.qpos, qa + 6, B, e) = qb.z;
 
-                float3s vp_w = {SOA(S.qvel, 0, B, e), SOA(S.qvel, 1, B, e), SOA(S.qvel, 2, B, e)};
-                float3s w_loc = {SOA(S.qvel, 3, B, e), SOA(S.qvel, 4, B, e), SOA(S.qvel, 5, B, e)};
+                float3s vp_w = {SOA(S.qvel, va + 0, B, e), SOA(S.qvel, va + 1, B, e), SOA(S.qvel, va + 2, B, e)};
+                float3s w_loc = {SOA(S.qvel, va + 3, B, e), SOA(S.qvel, va + 4, B, e), SOA(S.qvel, va + 5, B, e)};
                 float3s w_w = q_rot(qb, w_loc);
                 float3s vO = v3_sub(vp_w, v3_cross(w_w, xb));
                 vb[0] = w_w.x; vb[1] = w_w.y; vb[2] = w_w.z;
                 vb[3] = vO.x;  vb[4] = vO.y;  vb[5] = vO.z;
             } else {
-                xb = {M.body_pos[0], M.body_pos[1], M.body_pos[2]};
-                float4s q_fixed = {M.body_quat[0], M.body_quat[1], M.body_quat[2], M.body_quat[3]};
+                xb = {M.body_pos[b*3+0], M.body_pos[b*3+1], M.body_pos[b*3+2]};
+                float4s q_fixed = {M.body_quat[b*4+0], M.body_quat[b*4+1], M.body_quat[b*4+2], M.body_quat[b*4+3]};
                 if (jt == 1) {
-                    int j = M.body_act_idx[0];
-                    float q_j = SOA(S.qpos, j, B, e);
-                    float qd_j = SOA(S.qvel, j, B, e);
-                    float3s ax_loc = {M.jnt_axis[0], M.jnt_axis[1], M.jnt_axis[2]};
+                    int j  = M.body_act_idx[b];
+                    int qa = m_qadr ? m_qadr[b] : (q0_off + j);
+                    int va = m_vadr ? m_vadr[b] : (v0_off + j);
+                    float q_j = SOA(S.qpos, qa, B, e);
+                    float qd_j = SOA(S.qvel, va, B, e);
+                    float3s ax_loc = {M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]};
                     qb = q_norm(q_mul(q_fixed, q_from_axis_angle(ax_loc, q_j)));
                     float3s ax_w = q_rot(qb, ax_loc);
                     float3s tr_w = v3_cross(xb, ax_w);
-                    P32(p_su, 0) = ax_w.x; P32(p_su, 1) = ax_w.y; P32(p_su, 2) = ax_w.z;
-                    P32(p_su, 3) = tr_w.x; P32(p_su, 4) = tr_w.y; P32(p_su, 5) = tr_w.z;
+                    device float* su_b = p_su + static_cast<ulong>(b) * 480ul;
+                    P32(su_b, 0) = ax_w.x; P32(su_b, 1) = ax_w.y; P32(su_b, 2) = ax_w.z;
+                    P32(su_b, 3) = tr_w.x; P32(su_b, 4) = tr_w.y; P32(su_b, 5) = tr_w.z;
                     vb[0] = ax_w.x * qd_j; vb[1] = ax_w.y * qd_j; vb[2] = ax_w.z * qd_j;
                     vb[3] = tr_w.x * qd_j; vb[4] = tr_w.y * qd_j; vb[5] = tr_w.z * qd_j;
                 } else {
@@ -176,7 +187,6 @@ kernel void hypersim_aba_substep_f32(
                 }
             }
         } else {
-            int p = M.body_parent[b];
             float3s xp;
             float4s qp;
             float vp[6];
@@ -196,9 +206,11 @@ kernel void hypersim_aba_substep_f32(
             float4s q_fixed = q_mul(qp, bq);
 
             if (jt == 1) {
-                int j = M.body_act_idx[b];
-                float q_j = SOA(S.qpos, q0_off + j, B, e);
-                float qd_j = SOA(S.qvel, v0_off + j, B, e);
+                int j  = M.body_act_idx[b];
+                int qa = m_qadr ? m_qadr[b] : (q0_off + j);
+                int va = m_vadr ? m_vadr[b] : (v0_off + j);
+                float q_j = SOA(S.qpos, qa, B, e);
+                float qd_j = SOA(S.qvel, va, B, e);
                 float3s ax_loc = {M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]};
                 qb = q_norm(q_mul(q_fixed, q_from_axis_angle(ax_loc, q_j)));
                 float3s ax_w = q_rot(qb, ax_loc);
@@ -346,24 +358,24 @@ kernel void hypersim_aba_substep_f32(
             }
         }
 
-        if (b == 0 && is_free) break;
-
         int p = M.body_parent[b];
         int jt = M.body_jnt_type[b];
         if (jt == 1) {
-            int j = M.body_act_idx[b];
+            int j  = M.body_act_idx[b];
+            int qa = m_qadr ? m_qadr[b] : (q0_off + j);
+            int va = m_vadr ? m_vadr[b] : (v0_off + j);
             device float* su_b = p_su + static_cast<ulong>(b) * 480ul;
             float Sb[6];
             for (int k = 0; k < 6; ++k) Sb[k] = P32(su_b, k);
             if (!skip_diag) {
-                SOA(S.qfrc_bias, v0_off + j, B, e) =
+                SOA(S.qfrc_bias, va, B, e) =
                     Sb[0]*f_rnea[0] + Sb[1]*f_rnea[1] + Sb[2]*f_rnea[2] +
                     Sb[3]*f_rnea[3] + Sb[4]*f_rnea[4] + Sb[5]*f_rnea[5];
             }
 
-            float q_j = SOA(S.qpos, q0_off + j, B, e);
+            float q_j = SOA(S.qpos, qa, B, e);
             if (S.dr_joint_offset != nullptr) q_j += SOA(S.dr_joint_offset, j, B, e);
-            float qd_j = SOA(S.qvel, v0_off + j, B, e);
+            float qd_j = SOA(S.qvel, va, B, e);
             bool is_hand_j = (NU == HS_NU) && ((j >= 22 && j < 44) || (j >= 51 && j < 73));
             float f_sc = (is_hand_j && S.dr_finger_scale) ? S.dr_finger_scale[e] : 1.0f;
             float kp_j = M.kp[j] * pd_sc * f_sc;
@@ -431,12 +443,13 @@ kernel void hypersim_aba_substep_f32(
             }
         }
 
-        if (p >= 0) {
-            if (p == b - 1) {
-                carry_b = p;
-            } else {
-                const int sp = m_br_s ? m_br_s[p] : p;
-                const bool p_sp = (!use_mask) || ((p < 64) ? (((sp_lo >> p) & 1ul) != 0ul) : (((sp_hi >> (p - 64)) & 1ul) != 0ul));
+        if (p >= 0 && p == b - 1) {
+            carry_b = p;
+        } else {
+            const int dst = (p >= 0) ? p : ((jt == 0) ? b : -1);
+            if (dst >= 0) {
+                const int sp = m_br_s ? m_br_s[dst] : dst;
+                const bool p_sp = (p >= 0) && ((!use_mask) || ((dst < 64) ? (((sp_lo >> dst) & 1ul) != 0ul) : (((sp_hi >> (dst - 64)) & 1ul) != 0ul)));
                 if (p_sp) {
                     for (int k = 0; k < 21; ++k) P32(p_IA, sp*21 + k) += IAb[k];
                     for (int k = 0; k < 6; ++k)  P32(p_pA, sp*6 + k)  += pAb[k];
@@ -446,15 +459,15 @@ kernel void hypersim_aba_substep_f32(
                 } else {
                     for (int k = 0; k < 21; ++k) P32(p_IA, sp*21 + k) = IAb[k];
                     for (int k = 0; k < 6; ++k)  P32(p_pA, sp*6 + k)  = pAb[k];
-                    if (!skip_diag) {
+                    if (p >= 0 && !skip_diag) {
                         for (int k = 0; k < 6; ++k) P32(p_acc, sp*6 + k) = f_rnea[k];
                     }
-                    if (p < 64) sp_lo |= (1ul << p);
-                    else sp_hi |= (1ul << (p - 64));
+                    if (p >= 0) {
+                        if (dst < 64) sp_lo |= (1ul << dst);
+                        else sp_hi |= (1ul << (dst - 64));
+                    }
                 }
-                carry_b = -1;
             }
-        } else {
             carry_b = -1;
         }
     }
@@ -463,64 +476,73 @@ kernel void hypersim_aba_substep_f32(
 
     if (!valid_e) return;
 
-    // ROOT SOLVE (in-place Cholesky on register IAb; v5.1 ZERO duplicate DRAM writes!)
-    float acc_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    if (is_free) {
-        float rhs0[6];
-        for (int k = 0; k < 6; ++k) rhs0[k] = -pAb[k];
-        sym6_cholesky_factor(IAb, IAb);
-        sym6_cholesky_solve_L(IAb, rhs0, acc_prev);
-        device float* p_Lroot_e = S.L_root + ((w32 * 21ul) << 5) + static_cast<ulong>(lane32) * 21ul;
-        for (int k = 0; k < 21; ++k) {
-            p_Lroot_e[k] = IAb[k];
+    // PASS 2b (Post-Pass-2 Free-Root Cholesky Solve)
+    if (NR > 0) {
+        device float* p_IA_r = S.IA + ((w32 * static_cast<ulong>(NBR21)) << 5);
+        device float* p_pA_r = S.pA + ((w32 * static_cast<ulong>(NBR6))  << 5);
+        for (int r = 0; r < NR; ++r) {
+            int rb = M.free_root_body ? M.free_root_body[r] : 0;
+            int va = m_vadr ? m_vadr[rb] : 0;
+            const int sb = m_br_s ? m_br_s[rb] : rb;
+            device float* p_Lroot_er = S.L_root
+                + (((w32 * static_cast<ulong>(NR) + static_cast<ulong>(r)) * 21ul) << 5)
+                + static_cast<ulong>(lane32) * 21ul;
+            device float* su_rb = p_su + static_cast<ulong>(rb) * 480ul;
+            float IAr[21], rhs_r[6], acc_r[6];
+            for (int k = 0; k < 21; ++k) IAr[k] = P32(p_IA_r, sb*21 + k);
+            for (int k = 0; k < 6; ++k)  rhs_r[k] = -P32(p_pA_r, sb*6 + k);
+            sym6_cholesky_factor(IAr, IAr);
+            sym6_cholesky_solve_L(IAr, rhs_r, acc_r);
+            for (int k = 0; k < 21; ++k) p_Lroot_er[k] = IAr[k];
+            for (int k = 0; k < 6; ++k)  P32(su_rb, 6 + k) = acc_r[k];
+            for (int k = 0; k < 6; ++k)  P32(p_acc, sb*6 + k) = acc_r[k];
+
+            float3s xr  = {P32(p_xpos, rb*3+0), P32(p_xpos, rb*3+1), P32(p_xpos, rb*3+2)};
+            float4s qr  = {P32(p_xquat, rb*4+0), P32(p_xquat, rb*4+1), P32(p_xquat, rb*4+2), P32(p_xquat, rb*4+3)};
+            float3s wr  = {P32(p_vel, rb*6+0), P32(p_vel, rb*6+1), P32(p_vel, rb*6+2)};
+            float3s vpr = {SOA(S.qvel, va + 0, B, e), SOA(S.qvel, va + 1, B, e), SOA(S.qvel, va + 2, B, e)};
+            float3s alpha0   = {acc_r[0], acc_r[1], acc_r[2]};
+            float3s a0_O     = {acc_r[3], acc_r[4], acc_r[5]};
+            float3s a_pelvis = v3_add(a0_O, v3_add(v3_cross(alpha0, xr), v3_cross(wr, vpr)));
+            float3s alpha_loc = q_rot_inv(qr, alpha0);
+
+            SOA(S.qvel, va + 0, B, e) += dt * a_pelvis.x;
+            SOA(S.qvel, va + 1, B, e) += dt * a_pelvis.y;
+            SOA(S.qvel, va + 2, B, e) += dt * a_pelvis.z;
+            SOA(S.qvel, va + 3, B, e) += dt * alpha_loc.x;
+            SOA(S.qvel, va + 4, B, e) += dt * alpha_loc.y;
+            SOA(S.qvel, va + 5, B, e) += dt * alpha_loc.z;
         }
-
-        float3s x0 = {P32(p_xpos, 0), P32(p_xpos, 1), P32(p_xpos, 2)};
-        float4s q0 = {P32(p_xquat, 0), P32(p_xquat, 1), P32(p_xquat, 2), P32(p_xquat, 3)};
-        float3s w0 = {P32(p_vel, 0), P32(p_vel, 1), P32(p_vel, 2)};
-        float3s vp0 = {SOA(S.qvel, 0, B, e), SOA(S.qvel, 1, B, e), SOA(S.qvel, 2, B, e)};
-        float3s alpha0 = {acc_prev[0], acc_prev[1], acc_prev[2]};
-        float3s a0_O = {acc_prev[3], acc_prev[4], acc_prev[5]};
-        float3s a_pelvis = v3_add(a0_O, v3_add(v3_cross(alpha0, x0), v3_cross(w0, vp0)));
-        float3s alpha_loc = q_rot_inv(q0, alpha0);
-
-        SOA(S.qvel, 0, B, e) += dt * a_pelvis.x;
-        SOA(S.qvel, 1, B, e) += dt * a_pelvis.y;
-        SOA(S.qvel, 2, B, e) += dt * a_pelvis.z;
-        SOA(S.qvel, 3, B, e) += dt * alpha_loc.x;
-        SOA(S.qvel, 4, B, e) += dt * alpha_loc.y;
-        SOA(S.qvel, 5, B, e) += dt * alpha_loc.z;
-    } else if (M.body_jnt_type[0] == 1) {
-        int j0 = M.body_act_idx[0];
-        float qdd0 = hs_clampf(P32(p_su, 14), -2000.0f, 2000.0f);
-        for (int k = 0; k < 6; ++k) acc_prev[k] = P32(p_su, k) * qdd0;
-        float qv0 = SOA(S.qvel, j0, B, e) + dt * qdd0;
-        SOA(S.qvel, j0, B, e) = qv0;
-        P32(p_su, 13) = qv0;
-    }
-    if (!use_mask || ((sp_lo & 1ul) != 0ul)) {
-        for (int k = 0; k < 6; ++k) P32(p_acc, k) = acc_prev[k];
     }
 
-    // PASS 3 (Forward 1..NB-1): Register-Carried vel_prev + acc_prev + Branch-Slot S.acc!
-    float vel_prev[6];
-    for (int k = 0; k < 6; ++k) vel_prev[k] = P32(p_vel, k);
-    for (int b = 1; b < NB; ++b) {
-        int p = M.body_parent[b];
+    // PASS 3 (Forward 0..NB-1): Register-Carried vel_prev + acc_prev + Branch-Slot S.acc!
+    float vel_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    for (int b = 0; b < NB; ++b) {
+        int p  = M.body_parent[b];
+        int jt = M.body_jnt_type[b];
+        if (p < 0 && jt == 0) {
+            device float* su_rb = p_su + static_cast<ulong>(b) * 480ul;
+            for (int k = 0; k < 6; ++k) acc_prev[k] = P32(su_rb, 6 + k);
+            for (int k = 0; k < 6; ++k) vel_prev[k] = P32(p_vel, b*6 + k);
+            continue;
+        }
         float apc[6], vp[6];
-        if (p == b - 1) {
+        if (p < 0) {
+            for (int k = 0; k < 6; ++k) { apc[k] = 0.0f; vp[k] = 0.0f; }
+        } else if (p == b - 1) {
             for (int k = 0; k < 6; ++k) { apc[k] = acc_prev[k]; vp[k] = vel_prev[k]; }
         } else {
             const int sp = m_br_s ? m_br_s[p] : p;
             for (int k = 0; k < 6; ++k) { apc[k] = P32(p_acc, sp*6 + k); vp[k] = P32(p_vel, p*6 + k); }
         }
-        if (M.body_jnt_type[b] == 1) {
-            int j = M.body_act_idx[b];
+        if (jt == 1) {
+            int j  = M.body_act_idx[b];
+            int va = m_vadr ? m_vadr[b] : (v0_off + j);
             device float* su_b = p_su + static_cast<ulong>(b) * 480ul;
             float Sb[6], Ud[6];
             for (int k = 0; k < 6; ++k) Sb[k] = P32(su_b, k);
             for (int k = 0; k < 6; ++k) Ud[k] = P32(su_b, 6 + k);
-            float qd_j = SOA(S.qvel, v0_off + j, B, e);
+            float qd_j = SOA(S.qvel, va, B, e);
             float3s wp  = {vp[0], vp[1], vp[2]};
             float3s vOp = {vp[3], vp[4], vp[5]};
             float3s vJw = {Sb[0] * qd_j, Sb[1] * qd_j, Sb[2] * qd_j};
@@ -536,15 +558,17 @@ kernel void hypersim_aba_substep_f32(
             float qdd = hs_clampf(P32(su_b, 14) - dot_u, -2000.0f, 2000.0f);
             for (int k = 0; k < 6; ++k) acc_prev[k] = fma(Sb[k], qdd, apc[k]);
             float qv_free = qd_j + dt * qdd;
-            SOA(S.qvel, v0_off + j, B, e) = qv_free;
+            SOA(S.qvel, va, B, e) = qv_free;
             P32(su_b, 13) = qv_free;
         } else {
             for (int k = 0; k < 6; ++k) { acc_prev[k] = apc[k]; vel_prev[k] = vp[k]; }
         }
         const bool b_sp = (!use_mask) || ((b < 64) ? (((sp_lo >> b) & 1ul) != 0ul) : (((sp_hi >> (b - 64)) & 1ul) != 0ul));
-        if (b_sp) {
+        if (b_sp || (p < 0 && m_br_s != nullptr && m_br_s[b] >= 0)) {
             const int sb = m_br_s ? m_br_s[b] : b;
-            for (int k = 0; k < 6; ++k) P32(p_acc, sb*6 + k) = acc_prev[k];
+            if (sb >= 0) {
+                for (int k = 0; k < 6; ++k) P32(p_acc, sb*6 + k) = acc_prev[k];
+            }
         }
     }
 }
@@ -736,7 +760,7 @@ struct HsConAcc {
 
 inline void push_con_mtl(
     const device HsStateDev& S, uint B, uint e, thread HsConAcc& acc,
-    int b, int g, int etag, float3s cp, float3s nw, float depth, float mu)
+    int b, int g, int etag, float3s cp, float3s nw, float depth, float mu, float4 c3)
 {
     (void)B;
     if (depth <= 0.0f) return;
@@ -767,14 +791,16 @@ inline void push_con_mtl(
         acc.nc += 1;
     }
     device float* cf = hs_conf_ptr_mtl(S, e, slot);
-    *(device float4*)(cf + 0) = float4(cp.x, cp.y, cp.z, depth);
-    *(device float4*)(cf + 4) = float4(nw.x, nw.y, nw.z, mu);
+    *(device float4*)(cf + 0)  = float4(cp.x, cp.y, cp.z, depth);
+    *(device float4*)(cf + 4)  = float4(nw.x, nw.y, nw.z, mu);
     cf[8] = as_type<float>(hs_pack_ci_mtl(b, g, etag));
+    *(device float4*)(cf + 12) = c3;
 }
 
 inline void box_vs_floor_mtl(
     const device HsStateDev& S, uint B, uint e, thread HsConAcc& acc,
-    int b, int g, float3s gpos, float4s gquat, float3s gsz, float fl_z, float mu)
+    int b, int g, float3s gpos, float4s gquat, float3s gsz, float fl_z, float mu,
+    float margin, const device float* sr, const device float* si, float dt)
 {
     float3s ax = q_rot(gquat, {gsz.x, 0.0f, 0.0f});
     float3s ay = q_rot(gquat, {0.0f, gsz.y, 0.0f});
@@ -796,11 +822,125 @@ inline void box_vs_floor_mtl(
         float su = (ci & 1) ? 1.0f : -1.0f;
         float sv = (ci & 2) ? 1.0f : -1.0f;
         float3s pt = v3_add(base, v3_add(v3_mul(u_ax, su), v3_mul(v_ax, sv)));
-        float d = fl_z - pt.z;
+        float pen = fl_z - pt.z;
+        float d = pen + margin;
         if (d > 0.0f) {
-            push_con_mtl(S, B, e, acc, b, g, HS_ENV_FLOOR, {pt.x, pt.y, fl_z}, {0.0f, 0.0f, 1.0f}, d, mu);
+            float4 c3 = (sr && si)
+                ? hs_make_c3_mujoco_mtl(-1, sr[0], sr[1], si[0], si[1], si[2], si[3], si[4], dt, d)
+                : hs_make_c3_legacy_mtl(-1);
+            push_con_mtl(S, B, e, acc, b, g, HS_ENV_FLOOR, {pt.x, pt.y, fl_z - 0.5f * pen}, {0.0f, 0.0f, 1.0f}, d, mu, c3);
         }
     }
+}
+
+struct BoxObbHitMtl { float d; float3s n; float3s cp; };
+
+inline void closest_pts_seg_seg_mtl(
+    float3s p1, float3s d1, float3s p2, float3s d2,
+    thread float& s1_out, thread float& s2_out)
+{
+    float3s r = v3_sub(p1, p2);
+    float a = v3_dot(d1, d1);
+    float e = v3_dot(d2, d2);
+    float f = v3_dot(d2, r);
+    float s = 0.0f, t = 0.0f;
+    if (a <= 1e-12f && e <= 1e-12f) {
+        s = 0.0f; t = 0.0f;
+    } else if (a <= 1e-12f) {
+        s = 0.0f;
+        t = hs_clampf(f / e, -1.0f, 1.0f);
+    } else {
+        float c = v3_dot(d1, r);
+        if (e <= 1e-12f) {
+            t = 0.0f;
+            s = hs_clampf(-c / a, -1.0f, 1.0f);
+        } else {
+            float b = v3_dot(d1, d2);
+            float denom = a * e - b * b;
+            s = (denom > 1e-12f) ? hs_clampf((b * f - c * e) / denom, -1.0f, 1.0f) : 0.0f;
+            float tnom = b * s + f;
+            if (tnom < -e) {
+                t = -1.0f;
+                s = hs_clampf((-b - c) / a, -1.0f, 1.0f);
+            } else if (tnom > e) {
+                t = 1.0f;
+                s = hs_clampf((b - c) / a, -1.0f, 1.0f);
+            } else {
+                t = tnom / e;
+            }
+        }
+    }
+    s1_out = s;
+    s2_out = t;
+}
+
+inline BoxObbHitMtl rob_geom_vs_rob_geom_mtl(
+    int t1, float3s p1, float4s q1, float3s sz1,
+    int t2, float3s p2, float4s q2, float3s sz2,
+    float margin)
+{
+    BoxObbHitMtl res = {-1.0f, {0.0f, 0.0f, 1.0f}, p1};
+    const float m_pos = fmax(margin, 0.0f);
+    if (t1 != 6 && t2 != 6) {
+        float3s d1 = (t1 == 2) ? float3s{0.0f, 0.0f, 0.0f} : q_rot(q1, {0.0f, 0.0f, sz1.y});
+        float3s d2 = (t2 == 2) ? float3s{0.0f, 0.0f, 0.0f} : q_rot(q2, {0.0f, 0.0f, sz2.y});
+        float s1, s2;
+        closest_pts_seg_seg_mtl(p1, d1, p2, d2, s1, s2);
+        float3s c1 = v3_add(p1, v3_mul(d1, s1));
+        float3s c2 = v3_add(p2, v3_mul(d2, s2));
+        float3s diff = v3_sub(c1, c2);
+        float d2v = v3_dot(diff, diff);
+        float rsum = sz1.x + sz2.x;
+        float rlim = rsum + margin;
+        if (rlim <= 0.0f || d2v >= rlim * rlim) return res;
+        float3s nw;
+        float dist;
+        if (d2v > 1e-12f) {
+            float inv_d = rsqrt(d2v);
+            dist = d2v * inv_d;
+            nw = v3_mul(diff, inv_d);
+        } else {
+            dist = 0.0f;
+            nw = {0.0f, 0.0f, 1.0f};
+        }
+        float pen = rsum - dist;
+        res.d  = pen + margin;
+        res.n  = nw;
+        res.cp = v3_add(c2, v3_mul(nw, sz2.x - 0.5f * pen));
+        return res;
+    }
+    if (t2 == 6 && t1 != 6) {
+        float3s sz1_m = sz1;
+        sz1_m.x += m_pos;
+        float3s z1 = (t1 == 2) ? float3s{0.0f, 0.0f, 0.0f} : q_rot(q1, {0.0f, 0.0f, sz1.y});
+        float3s nw, cp;
+        float d = rob_geom_vs_obb_mtl(t1, p1, q1, z1, sz1_m, v3_sub(p1, p2), p2, q2, sz2, nw, cp);
+        if (margin < 0.0f) d += margin;
+        if (d > 0.0f) { res.d = d; res.n = nw; res.cp = cp; }
+        return res;
+    }
+    if (t1 == 6 && t2 != 6) {
+        float3s sz2_m = sz2;
+        sz2_m.x += m_pos;
+        float3s z2 = (t2 == 2) ? float3s{0.0f, 0.0f, 0.0f} : q_rot(q2, {0.0f, 0.0f, sz2.y});
+        float3s nw, cp;
+        float d = rob_geom_vs_obb_mtl(t2, p2, q2, z2, sz2_m, v3_sub(p2, p1), p1, q1, sz1, nw, cp);
+        if (margin < 0.0f) d += margin;
+        if (d > 0.0f) { res.d = d; res.n = {-nw.x, -nw.y, -nw.z}; res.cp = cp; }
+        return res;
+    }
+    float3s sz2_m = {sz2.x + m_pos, sz2.y + m_pos, sz2.z + m_pos};
+    float3s sz1_m = {sz1.x + m_pos, sz1.y + m_pos, sz1.z + m_pos};
+    float3s n12, cp12, n21, cp21;
+    float d12 = rob_geom_vs_obb_mtl(6, p1, q1, {0.0f, 0.0f, 0.0f}, sz1, v3_sub(p1, p2), p2, q2, sz2_m, n12, cp12);
+    float d21 = rob_geom_vs_obb_mtl(6, p2, q2, {0.0f, 0.0f, 0.0f}, sz2, v3_sub(p2, p1), p1, q1, sz1_m, n21, cp21);
+    if (margin < 0.0f) { d12 += margin; d21 += margin; }
+    if (d12 >= d21) {
+        res.d = d12; res.n = n12; res.cp = cp12;
+        return res;
+    }
+    res.d = d21; res.n = {-n21.x, -n21.y, -n21.z}; res.cp = cp21;
+    return res;
 }
 
 struct Args_hypersim_narrowphase_f32 {
@@ -871,7 +1011,13 @@ kernel void hypersim_narrowphase_f32(
         float3s zax_w = {0.0f, 0.0f, 0.0f};
         bool gquat_valid = (gtype == 2);
 
-        if (has_fl && (gpos.z - r_rob_l1 < fl_z)) {
+        const int fl_act = (M.rg_floor_active != nullptr) ? M.rg_floor_active[g] : 1;
+        const float fl_mg = (M.rg_floor_margin != nullptr) ? M.rg_floor_margin[g] : 0.0f;
+        if (has_fl && fl_act && (gpos.z - r_rob_l1 < fl_z + fmax(fl_mg, 0.0f))) {
+            const float base_mu = (M.rg_floor_mu != nullptr) ? M.rg_floor_mu[g] : M.floor_mu;
+            const float fl_mu = base_mu * fric_sc;
+            const device float* fl_sr = M.rg_floor_solref ? (M.rg_floor_solref + g * 2) : nullptr;
+            const device float* fl_si = M.rg_floor_solimp ? (M.rg_floor_solimp + g * 5) : nullptr;
             if (!gquat_valid) {
                 gquat = q_mul(qb, {M.rg_quat[g*4+0], M.rg_quat[g*4+1], M.rg_quat[g*4+2], M.rg_quat[g*4+3]});
                 if (gtype == 3 || gtype == 5) zax_w = q_rot(gquat, {0.0f, 0.0f, gsz.y});
@@ -880,16 +1026,33 @@ kernel void hypersim_narrowphase_f32(
             if (gtype == 3 || gtype == 5) {
                 float3s ep0 = v3_sub(gpos, zax_w);
                 float3s ep1 = v3_add(gpos, zax_w);
-                float d0 = fl_z - (ep0.z - gsz.x);
-                float d1 = fl_z - (ep1.z - gsz.x);
-                if (d0 > 0.0f) push_con_mtl(S, B, e, acc, b, g, HS_ENV_FLOOR, {ep0.x, ep0.y, fl_z}, {0.0f, 0.0f, 1.0f}, d0, M.floor_mu * fric_sc);
-                if (d1 > 0.0f) push_con_mtl(S, B, e, acc, b, g, HS_ENV_FLOOR, {ep1.x, ep1.y, fl_z}, {0.0f, 0.0f, 1.0f}, d1, M.floor_mu * fric_sc);
+                float pen0 = fl_z - (ep0.z - gsz.x);
+                float pen1 = fl_z - (ep1.z - gsz.x);
+                float d0 = pen0 + fl_mg;
+                float d1 = pen1 + fl_mg;
+                if (d0 > 0.0f) {
+                    float4 c3 = (fl_sr && fl_si)
+                        ? hs_make_c3_mujoco_mtl(-1, fl_sr[0], fl_sr[1], fl_si[0], fl_si[1], fl_si[2], fl_si[3], fl_si[4], M.dt, d0)
+                        : hs_make_c3_legacy_mtl(-1);
+                    push_con_mtl(S, B, e, acc, b, g, HS_ENV_FLOOR, {ep0.x, ep0.y, fl_z - 0.5f * pen0}, {0.0f, 0.0f, 1.0f}, d0, fl_mu, c3);
+                }
+                if (d1 > 0.0f) {
+                    float4 c3 = (fl_sr && fl_si)
+                        ? hs_make_c3_mujoco_mtl(-1, fl_sr[0], fl_sr[1], fl_si[0], fl_si[1], fl_si[2], fl_si[3], fl_si[4], M.dt, d1)
+                        : hs_make_c3_legacy_mtl(-1);
+                    push_con_mtl(S, B, e, acc, b, g, HS_ENV_FLOOR, {ep1.x, ep1.y, fl_z - 0.5f * pen1}, {0.0f, 0.0f, 1.0f}, d1, fl_mu, c3);
+                }
             } else if (gtype == 6) {
-                box_vs_floor_mtl(S, B, e, acc, b, g, gpos, gquat, gsz, fl_z, M.floor_mu * fric_sc);
+                box_vs_floor_mtl(S, B, e, acc, b, g, gpos, gquat, gsz, fl_z, fl_mu, fl_mg, fl_sr, fl_si, M.dt);
             } else {
-                float3s cp;
-                float d = rob_geom_vs_floor_mtl(gtype, gpos, gquat, gsz, fl_z, cp);
-                if (d > 0.0f) push_con_mtl(S, B, e, acc, b, g, HS_ENV_FLOOR, cp, {0.0f, 0.0f, 1.0f}, d, M.floor_mu * fric_sc);
+                float pen = fl_z - (gpos.z - gsz.x);
+                float d = pen + fl_mg;
+                if (d > 0.0f) {
+                    float4 c3 = (fl_sr && fl_si)
+                        ? hs_make_c3_mujoco_mtl(-1, fl_sr[0], fl_sr[1], fl_si[0], fl_si[1], fl_si[2], fl_si[3], fl_si[4], M.dt, d)
+                        : hs_make_c3_legacy_mtl(-1);
+                    push_con_mtl(S, B, e, acc, b, g, HS_ENV_FLOOR, {gpos.x, gpos.y, fl_z - 0.5f * pen}, {0.0f, 0.0f, 1.0f}, d, fl_mu, c3);
+                }
             }
         }
 
@@ -950,9 +1113,34 @@ kernel void hypersim_narrowphase_f32(
             const float jit_pm = (pass == 0) ? env_jit_pm : 0.0f;
             const uint jit_seed = (pass == 0) ? env_jit_seed : 0u;
             float best_wd = -1.0f;
+            float best_wmu = M.wall_mu;
+            float4 best_wc3 = hs_make_c3_legacy_mtl(-1);
             float3s best_wn = {0.0f, -1.0f, 0.0f}, best_wcp = gpos;
             for (int k = 0; k < n_cand; ++k) {
                 int oi = linear_scan ? (lin_off + k) : idx_list[k];
+                int rw_pid = -1;
+                float pair_mg = 0.0f;
+                if (pass == 1) {
+                    if (M.n_rw_pairs > 0 && M.rw_rg != nullptr && M.rw_wg != nullptr) {
+                        for (int ri = 0; ri < M.n_rw_pairs; ++ri) {
+                            if (M.rw_rg[ri] == g && M.rw_wg[ri] == oi) { rw_pid = ri; break; }
+                        }
+                    }
+                    if (rw_pid >= 0) {
+                        pair_mg = M.rw_margin ? M.rw_margin[rw_pid] : 0.0f;
+                    } else {
+                        if (M.rg_contype != nullptr && M.rg_conaffinity != nullptr &&
+                            M.wg_contype != nullptr && M.wg_conaffinity != nullptr) {
+                            int rct = M.rg_contype[g], rca = M.rg_conaffinity[g];
+                            int wct = M.wg_contype[oi], wca = M.wg_conaffinity[oi];
+                            if (((rct & wca) == 0) && ((wct & rca) == 0)) continue;
+                        }
+                        float rm = M.rg_margin ? M.rg_margin[g] : 0.0f;
+                        float wm = M.wg_margin ? M.wg_margin[oi] : 0.0f;
+                        pair_mg = fmax(rm, wm);
+                    }
+                }
+                const float mg_pad = fmax(pair_mg, 0.0f);
                 float3s oc = (pass == 0)
                     ? float3s{M.hg_pos[oi*3+0], M.hg_pos[oi*3+1], M.hg_pos[oi*3+2]}
                     : float3s{M.wg_pos[oi*3+0], M.wg_pos[oi*3+1], M.wg_pos[oi*3+2]};
@@ -961,9 +1149,9 @@ kernel void hypersim_narrowphase_f32(
                 int hslot = -1;
                 if (m_oa != nullptr) {
                     float4 ab = *(const device float4*)(m_oa + oi * 4);
-                    if (fabs(dc.x) >= r_rob_l1 + ab.x + jit_pm ||
-                        fabs(dc.y) >= r_rob_l1 + ab.y + jit_pm ||
-                        fabs(dc.z) >= r_rob_l1 + ab.z + jit_pm) continue;
+                    if (fabs(dc.x) >= r_rob_l1 + ab.x + jit_pm + mg_pad ||
+                        fabs(dc.y) >= r_rob_l1 + ab.y + jit_pm + mg_pad ||
+                        fabs(dc.z) >= r_rob_l1 + ab.z + jit_pm + mg_pad) continue;
                     if (pass == 0) {
                         hslot = M.hg_slot[oi];
                         if (jit_pm > 0.0f && hslot >= 0) {
@@ -978,12 +1166,14 @@ kernel void hypersim_narrowphase_f32(
                                 fabs(dc.z) >= r_rob_l1 + ab.z) continue;
                         }
                     }
-                    float dc2 = v3_dot(dc, dc);
-                    float diff_r = dc2 - r_rob2 - ab.w;
-                    if (diff_r >= 0.0f && diff_r * diff_r >= 4.0f * r_rob2 * ab.w) continue;
+                    if (mg_pad == 0.0f) {
+                        float dc2 = v3_dot(dc, dc);
+                        float diff_r = dc2 - r_rob2 - ab.w;
+                        if (diff_r >= 0.0f && diff_r * diff_r >= 4.0f * r_rob2 * ab.w) continue;
+                    }
                     oh = (pass == 0)
-                        ? float3s{M.hg_size[oi*3+0], M.hg_size[oi*3+1], M.hg_size[oi*3+2]}
-                        : float3s{M.wg_size[oi*3+0], M.wg_size[oi*3+1], M.wg_size[oi*3+2]};
+                        ? float3s{M.hg_size[oi*3+0] + mg_pad, M.hg_size[oi*3+1] + mg_pad, M.hg_size[oi*3+2] + mg_pad}
+                        : float3s{M.wg_size[oi*3+0] + mg_pad, M.wg_size[oi*3+1] + mg_pad, M.wg_size[oi*3+2] + mg_pad};
                 } else {
                     if (pass == 0) {
                         hslot = M.hg_slot[oi];
@@ -997,8 +1187,8 @@ kernel void hypersim_narrowphase_f32(
                         }
                     }
                     oh = (pass == 0)
-                        ? float3s{M.hg_size[oi*3+0], M.hg_size[oi*3+1], M.hg_size[oi*3+2]}
-                        : float3s{M.wg_size[oi*3+0], M.wg_size[oi*3+1], M.wg_size[oi*3+2]};
+                        ? float3s{M.hg_size[oi*3+0] + mg_pad, M.hg_size[oi*3+1] + mg_pad, M.hg_size[oi*3+2] + mg_pad}
+                        : float3s{M.wg_size[oi*3+0] + mg_pad, M.wg_size[oi*3+1] + mg_pad, M.wg_size[oi*3+2] + mg_pad};
                     float r_l1 = r_rob_l1 + oh.x + oh.y + oh.z;
                     if (fabs(dc.x) >= r_l1 || fabs(dc.y) >= r_l1 || fabs(dc.z) >= r_l1) continue;
                     float dc2 = v3_dot(dc, dc);
@@ -1017,16 +1207,97 @@ kernel void hypersim_narrowphase_f32(
                     : float4s{M.wg_quat[oi*4+0], M.wg_quat[oi*4+1], M.wg_quat[oi*4+2], M.wg_quat[oi*4+3]};
                 float3s nw, cp;
                 float d = rob_geom_vs_obb_mtl(gtype, gpos, gquat, zax_w, gsz, dc, oc, oq, oh, nw, cp);
+                if (pair_mg < 0.0f) d += pair_mg;
                 if (d > 0.0f) {
                     if (pass == 0) {
-                        push_con_mtl(S, B, e, acc, b, g, hslot, cp, nw, d, M.hold_mu * fric_sc);
+                        push_con_mtl(S, B, e, acc, b, g, hslot, cp, nw, d, M.hold_mu * fric_sc, hs_make_c3_legacy_mtl(-1));
                     } else if (d > best_wd) {
                         best_wd = d; best_wn = nw; best_wcp = cp;
+                        if (rw_pid >= 0) {
+                            best_wmu = (M.rw_mu ? M.rw_mu[rw_pid] : M.wall_mu) * fric_sc;
+                            const device float* sr = M.rw_solref + rw_pid * 2;
+                            const device float* si = M.rw_solimp + rw_pid * 5;
+                            best_wc3 = hs_make_c3_mujoco_mtl(-1, sr[0], sr[1], si[0], si[1], si[2], si[3], si[4], M.dt, d);
+                        } else if (M.rg_solref != nullptr && M.wg_solref != nullptr) {
+                            int rp = M.rg_priority ? M.rg_priority[g] : 0;
+                            int wp = M.wg_priority ? M.wg_priority[oi] : 0;
+                            float rmu = M.rg_friction ? M.rg_friction[g * 3] : M.wall_mu;
+                            float wmu = M.wg_mu_arr ? M.wg_mu_arr[oi] : M.wall_mu;
+                            const device float* rsr = M.rg_solref + g * 2;
+                            const device float* wsr = M.wg_solref + oi * 2;
+                            const device float* rsi = M.rg_solimp + g * 5;
+                            const device float* wsi = M.wg_solimp + oi * 5;
+                            float sr0, sr1, s0, s1, s2, s3, s4;
+                            if (rp > wp) {
+                                best_wmu = rmu * fric_sc;
+                                sr0 = rsr[0]; sr1 = rsr[1];
+                                s0 = rsi[0]; s1 = rsi[1]; s2 = rsi[2]; s3 = rsi[3]; s4 = rsi[4];
+                            } else if (wp > rp) {
+                                best_wmu = wmu * fric_sc;
+                                sr0 = wsr[0]; sr1 = wsr[1];
+                                s0 = wsi[0]; s1 = wsi[1]; s2 = wsi[2]; s3 = wsi[3]; s4 = wsi[4];
+                            } else {
+                                best_wmu = fmax(rmu, wmu) * fric_sc;
+                                float rm_w = M.rg_solmix ? M.rg_solmix[g] : 1.0f;
+                                float wm_w = M.wg_solmix ? M.wg_solmix[oi] : 1.0f;
+                                float mix = (rm_w + wm_w > 1e-12f) ? (rm_w / (rm_w + wm_w)) : 0.5f;
+                                if (rsr[0] > 0.0f && wsr[0] > 0.0f && rsr[1] > 0.0f && wsr[1] > 0.0f) {
+                                    sr0 = mix * rsr[0] + (1.0f - mix) * wsr[0];
+                                    sr1 = mix * rsr[1] + (1.0f - mix) * wsr[1];
+                                } else {
+                                    sr0 = fmin(rsr[0], wsr[0]);
+                                    sr1 = fmin(rsr[1], wsr[1]);
+                                }
+                                s0 = mix * rsi[0] + (1.0f - mix) * wsi[0];
+                                s1 = mix * rsi[1] + (1.0f - mix) * wsi[1];
+                                s2 = mix * rsi[2] + (1.0f - mix) * wsi[2];
+                                s3 = mix * rsi[3] + (1.0f - mix) * wsi[3];
+                                s4 = mix * rsi[4] + (1.0f - mix) * wsi[4];
+                            }
+                            best_wc3 = hs_make_c3_mujoco_mtl(-1, sr0, sr1, s0, s1, s2, s3, s4, M.dt, d);
+                        } else {
+                            best_wmu = M.wall_mu;
+                            best_wc3 = hs_make_c3_legacy_mtl(-1);
+                        }
                     }
                 }
             }
             if (pass == 1 && best_wd > 0.0f) {
-                push_con_mtl(S, B, e, acc, b, g, HS_ENV_WALL, best_wcp, best_wn, best_wd, M.wall_mu);
+                push_con_mtl(S, B, e, acc, b, g, HS_ENV_WALL, best_wcp, best_wn, best_wd, best_wmu, best_wc3);
+            }
+        }
+    }
+    if (M.n_dyn_pairs > 0 && M.dp_g1 != nullptr && M.dp_g2 != nullptr) {
+        for (int pi = 0; pi < M.n_dyn_pairs; ++pi) {
+            int g1 = M.dp_g1[pi], g2 = M.dp_g2[pi];
+            int b1 = M.rg_body[g1], b2 = M.rg_body[g2];
+            float3s xb1 = {P32(p_xpos_n, b1*3+0), P32(p_xpos_n, b1*3+1), P32(p_xpos_n, b1*3+2)};
+            float4s qb1 = {P32(p_xquat_n, b1*4+0), P32(p_xquat_n, b1*4+1), P32(p_xquat_n, b1*4+2), P32(p_xquat_n, b1*4+3)};
+            float3s xb2 = {P32(p_xpos_n, b2*3+0), P32(p_xpos_n, b2*3+1), P32(p_xpos_n, b2*3+2)};
+            float4s qb2 = {P32(p_xquat_n, b2*4+0), P32(p_xquat_n, b2*4+1), P32(p_xquat_n, b2*4+2), P32(p_xquat_n, b2*4+3)};
+            float3s gp1 = {M.rg_pos[g1*3+0], M.rg_pos[g1*3+1], M.rg_pos[g1*3+2]};
+            float3s gp2 = {M.rg_pos[g2*3+0], M.rg_pos[g2*3+1], M.rg_pos[g2*3+2]};
+            float3s p1 = (gp1.x == 0.0f && gp1.y == 0.0f && gp1.z == 0.0f) ? xb1 : v3_add(xb1, q_rot(qb1, gp1));
+            float3s p2 = (gp2.x == 0.0f && gp2.y == 0.0f && gp2.z == 0.0f) ? xb2 : v3_add(xb2, q_rot(qb2, gp2));
+            int t1 = M.rg_type[g1], t2 = M.rg_type[g2];
+            float3s sz1 = {M.rg_size[g1*3+0], M.rg_size[g1*3+1], M.rg_size[g1*3+2]};
+            float3s sz2 = {M.rg_size[g2*3+0], M.rg_size[g2*3+1], M.rg_size[g2*3+2]};
+            float r1 = (t1 == 2) ? sz1.x : ((t1 == 6) ? (sz1.x + sz1.y + sz1.z) : (sz1.x + sz1.y));
+            float r2 = (t2 == 2) ? sz2.x : ((t2 == 6) ? (sz2.x + sz2.y + sz2.z) : (sz2.x + sz2.y));
+            float mg = M.dp_margin ? M.dp_margin[pi] : 0.0f;
+            float rlim = r1 + r2 + fmax(mg, 0.0f);
+            float3s dc = v3_sub(p1, p2);
+            if (v3_dot(dc, dc) >= rlim * rlim) continue;
+            float4s q1 = (t1 == 2) ? qb1 : q_mul(qb1, {M.rg_quat[g1*4+0], M.rg_quat[g1*4+1], M.rg_quat[g1*4+2], M.rg_quat[g1*4+3]});
+            float4s q2 = (t2 == 2) ? qb2 : q_mul(qb2, {M.rg_quat[g2*4+0], M.rg_quat[g2*4+1], M.rg_quat[g2*4+2], M.rg_quat[g2*4+3]});
+            BoxObbHitMtl h = rob_geom_vs_rob_geom_mtl(t1, p1, q1, sz1, t2, p2, q2, sz2, mg);
+            if (h.d > 0.0f) {
+                float mu_p = (M.dp_mu ? M.dp_mu[pi] : 1.0f) * fric_sc;
+                float4 c3 = (M.dp_solref && M.dp_solimp)
+                    ? hs_make_c3_mujoco_mtl(hs_pack_b2g2_mtl(b2, g2), M.dp_solref[pi*2+0], M.dp_solref[pi*2+1],
+                                            M.dp_solimp[pi*5+0], M.dp_solimp[pi*5+1], M.dp_solimp[pi*5+2], M.dp_solimp[pi*5+3], M.dp_solimp[pi*5+4], M.dt, h.d)
+                    : hs_make_c3_legacy_mtl(hs_pack_b2g2_mtl(b2, g2));
+                push_con_mtl(S, B, e, acc, b1, g1, HS_ENV_DYN, h.cp, h.n, h.d, mu_p, c3);
             }
         }
     }
@@ -1081,24 +1352,33 @@ struct alignas(16) HsDelassusRegTG {
 
     float cp[NC_PAD * 3];
     float u_dir[BLK_T * 3];
+    float v_des[BLK_T];
     int   cb[NC_PAD];
     int   cd[NC_PAD];
+    int   cb2[NC_PAD];
+    int   cd2[NC_PAD];
 
     union {
         struct {
-            alignas(16) float   sf[BLK_T];
-            alignas(16) int     sb[BLK_T];
-            float               su[21];
-        } p1;
-        struct {
-            alignas(16) float   y[6][BLK_T];
-        } p1b;
+            alignas(16) float f2[6][BLK_T];
+            union {
+                struct {
+                    alignas(16) float   sf[BLK_T];
+                    alignas(16) int     sb[BLK_T];
+                    alignas(16) float   sf2[BLK_T];
+                    alignas(16) int     sb2[BLK_T];
+                    float               su[21];
+                } p1;
+                struct {
+                    alignas(16) float   y[6][BLK_T];
+                } p1b;
+            } sub;
+        } ph1;
         struct {
             alignas(16) float   x[BLK_T];
             float               sf[BLK_T];
             float               pinv[NC_PAD];
             float               p_sc[NC_PAD];
-            float               vn_des[NC_PAD];
             float               cf[NC_PAD];
         } p2;
     } s;
@@ -1356,8 +1636,10 @@ inline void hs_delassus_spg_reg_core(
     const int NB = M.nb;
     const device int* m_parent   = M.body_parent;
     const device int* m_jnt_type = M.body_jnt_type;
-    const bool is_free = (m_jnt_type[0] == 0);
-    const int stop_b = is_free ? 0 : -1;
+    const int NR = (M.n_free_roots > 0) ? M.n_free_roots : ((m_jnt_type[0] == 0) ? 1 : 0);
+    const float stiff_sc  = S.dr_stiff_scale ? S.dr_stiff_scale[e] : 1.0f;
+    const float cfm_rel   = 0.032f / fmax(stiff_sc, 0.5f);
+    const float baum_gain = clamp(22.0f * stiff_sc, 12.0f, 32.0f);
 
     const int n_d = nc * 3;
     const bool valid_k = (static_cast<int>(tid) < n_d);
@@ -1365,30 +1647,42 @@ inline void hs_delassus_spg_reg_core(
 
     const ulong w32_e = static_cast<ulong>(e >> 5);
     const uint  l32_e = e & 31u;
-    const device float* p_su_e      = S.U_aba  + ((w32_e * static_cast<ulong>(NB) * 15ul) << 5) + l32_e;
-    const device float* p_Lroot_e   = S.L_root + ((w32_e * 21ul) << 5) + static_cast<ulong>(l32_e) * 21ul;
+    const device float* p_su_e = S.U_aba + ((w32_e * static_cast<ulong>(NB) * 15ul) << 5) + l32_e;
 
     float my_depth = 0.0f;
     float my_mu    = 1.0f;
+    float my_imp_d = 0.0f;
     int   my_ckey  = 0;
+    int   my_has_b2 = 0;
 
     if (static_cast<int>(tid) < nc) {
         int c  = static_cast<int>(tid);
         const device float* cf_c = hs_conf_ptr_mtl(S, e, c);
         float4 c0 = *(const device float4*)(cf_c + 0);
         float4 c1 = *(const device float4*)(cf_c + 4);
+        float4 c3 = *(const device float4*)(cf_c + 12);
         uint pk = as_type<uint>(cf_c[8]);
-        my_ckey = static_cast<int>(pk);
-        int cb_c = hs_unpack_cb_mtl(pk);
-        sm.cb[c] = cb_c;
+        int b2_g2 = as_type<int>(c3.x);
+        int cb_c  = hs_unpack_cb_mtl(pk);
+        int cb2_c = (b2_g2 >= 0) ? (b2_g2 & 0xFFFF) : -1;
+        my_ckey = (b2_g2 >= 0) ? static_cast<int>(pk ^ (static_cast<uint>(b2_g2) * 2654435761u)) : static_cast<int>(pk);
+        my_has_b2 = (cb2_c >= 0) ? 1 : 0;
+        sm.cb[c]  = cb_c;
+        sm.cb2[c] = cb2_c;
         int d_c = 0;
-        for (int cur = cb_c; cur > stop_b; cur = m_parent[cur]) ++d_c;
+        for (int cur = cb_c; cur >= 0 && m_jnt_type[cur] != 0; cur = m_parent[cur]) ++d_c;
         sm.cd[c] = d_c;
+        int d2_c = 0;
+        if (cb2_c >= 0) {
+            for (int cur = cb2_c; cur >= 0 && m_jnt_type[cur] != 0; cur = m_parent[cur]) ++d2_c;
+        }
+        sm.cd2[c] = d2_c;
 
         float3s P  = {c0.x, c0.y, c0.z};
         float3s nw = {c1.x, c1.y, c1.z};
         my_depth = c0.w;
         my_mu    = c1.w;
+        my_imp_d = c3.w;
         float3s t1, t2;
         build_tangent_basis_mtl(nw, t1, t2);
 
@@ -1397,7 +1691,28 @@ inline void hs_delassus_spg_reg_core(
         sm.u_dir[d0 + 0] = nw.x; sm.u_dir[d0 + 1] = nw.y; sm.u_dir[d0 + 2] = nw.z;
         sm.u_dir[d0 + 3] = t1.x; sm.u_dir[d0 + 4] = t1.y; sm.u_dir[d0 + 5] = t1.z;
         sm.u_dir[d0 + 6] = t2.x; sm.u_dir[d0 + 7] = t2.y; sm.u_dir[d0 + 8] = t2.z;
+
+        if (my_imp_d > 0.0f) {
+            const device float* p_vel_e = S.vel + ((w32_e * static_cast<ulong>(NB) * 6ul) << 5) + l32_e;
+            float3s w1  = {p_vel_e[static_cast<ulong>(cb_c*6+0) << 5], p_vel_e[static_cast<ulong>(cb_c*6+1) << 5], p_vel_e[static_cast<ulong>(cb_c*6+2) << 5]};
+            float3s vO1 = {p_vel_e[static_cast<ulong>(cb_c*6+3) << 5], p_vel_e[static_cast<ulong>(cb_c*6+4) << 5], p_vel_e[static_cast<ulong>(cb_c*6+5) << 5]};
+            float3s v_pt = v3_add(vO1, v3_cross(w1, P));
+            if (cb2_c >= 0) {
+                float3s w2  = {p_vel_e[static_cast<ulong>(cb2_c*6+0) << 5], p_vel_e[static_cast<ulong>(cb2_c*6+1) << 5], p_vel_e[static_cast<ulong>(cb2_c*6+2) << 5]};
+                float3s vO2 = {p_vel_e[static_cast<ulong>(cb2_c*6+3) << 5], p_vel_e[static_cast<ulong>(cb2_c*6+4) << 5], p_vel_e[static_cast<ulong>(cb2_c*6+5) << 5]};
+                v_pt = v3_sub(v_pt, v3_add(vO2, v3_cross(w2, P)));
+            }
+            float one_m_dtB = 1.0f - M.dt * c3.z;
+            sm.v_des[c * 3 + 0] = one_m_dtB * v3_dot(nw, v_pt) + M.dt * (c3.y * stiff_sc) * my_depth;
+            sm.v_des[c * 3 + 1] = one_m_dtB * v3_dot(t1, v_pt);
+            sm.v_des[c * 3 + 2] = one_m_dtB * v3_dot(t2, v_pt);
+        } else {
+            sm.v_des[c * 3 + 0] = clamp(baum_gain * my_depth, 0.0f, 1.0f);
+            sm.v_des[c * 3 + 1] = 0.0f;
+            sm.v_des[c * 3 + 2] = 0.0f;
+        }
     }
+    const bool has_dyn2 = (hs_blk_reduce_max_i32<N_WARPS>(my_has_b2, wid, lane, sm) > 0);
     hs_blk_sync<N_WARPS>();
 
     float w[MAX_ND];
@@ -1410,6 +1725,8 @@ inline void hs_delassus_spg_reg_core(
         float f0 = 0.0f, f1 = 0.0f, f2 = 0.0f, f3 = 0.0f, f4 = 0.0f, f5 = 0.0f;
         int cur_b = -1;
         int cur_d = 0;
+        int cur_b2 = -1;
+        int cur_d2 = 0;
         float3s P_me = {0.0f, 0.0f, 0.0f};
         float3s u_me = {0.0f, 0.0f, 0.0f};
 
@@ -1421,11 +1738,27 @@ inline void hs_delassus_spg_reg_core(
             float3s tO = v3_cross(P_me, u_me);
             f0 = tO.x; f1 = tO.y; f2 = tO.z;
             f3 = u_me.x; f4 = u_me.y; f5 = u_me.z;
+            if (has_dyn2) {
+                cur_b2 = sm.cb2[c_me];
+                cur_d2 = sm.cd2[c_me];
+                if (cur_b2 >= 0) {
+                    sm.s.ph1.f2[0][tid] = -f0; sm.s.ph1.f2[1][tid] = -f1; sm.s.ph1.f2[2][tid] = -f2;
+                    sm.s.ph1.f2[3][tid] = -f3; sm.s.ph1.f2[4][tid] = -f4; sm.s.ph1.f2[5][tid] = -f5;
+                }
+            }
         }
 
         for (;;) {
-            int d = hs_blk_reduce_max_i32<N_WARPS>(cur_d, wid, lane, sm);
+            int my_dmax = (cur_d > cur_d2) ? cur_d : cur_d2;
+            int d = hs_blk_reduce_max_i32<N_WARPS>(my_dmax, wid, lane, sm);
             if (d <= 0) break;
+
+            if (has_dyn2 && cur_b2 >= 0 && cur_b == cur_b2 && cur_d == d && cur_d2 == d) {
+                f0 += sm.s.ph1.f2[0][tid]; f1 += sm.s.ph1.f2[1][tid]; f2 += sm.s.ph1.f2[2][tid];
+                f3 += sm.s.ph1.f2[3][tid]; f4 += sm.s.ph1.f2[4][tid]; f5 += sm.s.ph1.f2[5][tid];
+                cur_b2 = -1;
+                cur_d2 = 0;
+            }
 
             const bool act = (cur_d == d);
             const int my_b = cur_b;
@@ -1453,89 +1786,171 @@ inline void hs_delassus_spg_reg_core(
             }
             if (act) {
                 cur_b = par;
-                cur_d = (par > stop_b) ? (cur_d - 1) : 0;
+                cur_d = (par >= 0 && m_jnt_type[par] != 0) ? (cur_d - 1) : 0;
             }
-            if (N_WARPS == 1) {
-                uint m_any = hs_simd_ballot32(act_jnt);
-                if (m_any != 0u) {
-                    sm.s.p1.sf[tid] = act_jnt ? sf : 0.0f;
-                    sm.s.p1.sb[tid] = act_jnt ? my_b : -1;
-                    hs_blk_sync<1>();
-                    if (act_jnt) {
-                        const threadgroup float4* sf4 = reinterpret_cast<const threadgroup float4*>(sm.s.p1.sf);
-                        const threadgroup int4*   sb4 = reinterpret_cast<const threadgroup int4*>(sm.s.p1.sb);
-                        HsWarp32<0, MAX_ND>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+
+            const bool act2 = (has_dyn2 && cur_d2 == d);
+            const int my_b2 = cur_b2;
+            const int jt2   = act2 ? m_jnt_type[my_b2] : 0;
+            const int par2  = act2 ? m_parent[my_b2]   : -1;
+            const bool act2_jnt = (act2 && jt2 == 1);
+            float sf2 = 0.0f, dsf2 = 0.0f;
+            if (act2_jnt) {
+                const device float* su_b = p_su_e + static_cast<ulong>(my_b2) * 480ul;
+                const float S0 = su_b[0u << 5], S1 = su_b[1u << 5], S2 = su_b[2u << 5];
+                const float S3 = su_b[3u << 5], S4 = su_b[4u << 5], S5 = su_b[5u << 5];
+                float g0 = sm.s.ph1.f2[0][tid], g1 = sm.s.ph1.f2[1][tid], g2 = sm.s.ph1.f2[2][tid];
+                float g3 = sm.s.ph1.f2[3][tid], g4 = sm.s.ph1.f2[4][tid], g5 = sm.s.ph1.f2[5][tid];
+                sf2 = fma(S0, g0, fma(S1, g1, fma(S2, g2, fma(S3, g3, fma(S4, g4, S5 * g5)))));
+                float3s S_ax = {S0, S1, S2};
+                float3s S_tr = {S3, S4, S5};
+                const float qdf = su_b[13u << 5];
+                jv = fma(-v3_dot(u_me, v3_add(S_tr, v3_cross(S_ax, P_me))), qdf, jv);
+                sm.s.ph1.f2[0][tid] = fma(-su_b[6u  << 5], sf2, g0);
+                sm.s.ph1.f2[1][tid] = fma(-su_b[7u  << 5], sf2, g1);
+                sm.s.ph1.f2[2][tid] = fma(-su_b[8u  << 5], sf2, g2);
+                sm.s.ph1.f2[3][tid] = fma(-su_b[9u  << 5], sf2, g3);
+                sm.s.ph1.f2[4][tid] = fma(-su_b[10u << 5], sf2, g4);
+                sm.s.ph1.f2[5][tid] = fma(-su_b[11u << 5], sf2, g5);
+                dsf2 = su_b[12u << 5] * sf2;
+                w_diag = fma(dsf2, sf2, w_diag);
+            }
+            if (act2) {
+                cur_b2 = par2;
+                cur_d2 = (par2 >= 0 && m_jnt_type[par2] != 0) ? (cur_d2 - 1) : 0;
+            }
+
+            if (!has_dyn2) {
+                if (N_WARPS == 1) {
+                    uint m_any = hs_simd_ballot32(act_jnt);
+                    if (m_any != 0u) {
+                        sm.s.ph1.sub.p1.sf[tid] = act_jnt ? sf : 0.0f;
+                        sm.s.ph1.sub.p1.sb[tid] = act_jnt ? my_b : -1;
+                        hs_blk_sync<1>();
+                        if (act_jnt) {
+                            const threadgroup float4* sf4 = reinterpret_cast<const threadgroup float4*>(sm.s.ph1.sub.p1.sf);
+                            const threadgroup int4*   sb4 = reinterpret_cast<const threadgroup int4*>(sm.s.ph1.sub.p1.sb);
+                            HsWarp32<0, MAX_ND>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                        }
+                        hs_blk_sync<1>();
                     }
-                    hs_blk_sync<1>();
+                } else {
+                    sm.s.ph1.sub.p1.sf[tid] = act_jnt ? sf : 0.0f;
+                    sm.s.ph1.sub.p1.sb[tid] = act_jnt ? my_b : -1;
+                    hs_blk_sync<N_WARPS>();
+                    if (act_jnt) {
+                        const threadgroup float4* sf4 = reinterpret_cast<const threadgroup float4*>(sm.s.ph1.sub.p1.sf);
+                        const threadgroup int4*   sb4 = reinterpret_cast<const threadgroup int4*>(sm.s.ph1.sub.p1.sb);
+                        HsWarp32<0,  MAX_ND>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                        HsWarp32<32, MAX_ND>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                        HsWarp32<64, MAX_ND>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                    }
+                    hs_blk_sync<N_WARPS>();
                 }
             } else {
-                sm.s.p1.sf[tid] = act_jnt ? sf : 0.0f;
-                sm.s.p1.sb[tid] = act_jnt ? my_b : -1;
+                sm.s.ph1.sub.p1.sf[tid]  = act_jnt  ? sf    : 0.0f;
+                sm.s.ph1.sub.p1.sb[tid]  = act_jnt  ? my_b  : -1;
+                sm.s.ph1.sub.p1.sf2[tid] = act2_jnt ? sf2   : 0.0f;
+                sm.s.ph1.sub.p1.sb2[tid] = act2_jnt ? my_b2 : -1;
                 hs_blk_sync<N_WARPS>();
+                const threadgroup float4* sf4  = reinterpret_cast<const threadgroup float4*>(sm.s.ph1.sub.p1.sf);
+                const threadgroup int4*   sb4  = reinterpret_cast<const threadgroup int4*>(sm.s.ph1.sub.p1.sb);
+                const threadgroup float4* sf24 = reinterpret_cast<const threadgroup float4*>(sm.s.ph1.sub.p1.sf2);
+                const threadgroup int4*   sb24 = reinterpret_cast<const threadgroup int4*>(sm.s.ph1.sub.p1.sb2);
                 if (act_jnt) {
-                    const threadgroup float4* sf4 = reinterpret_cast<const threadgroup float4*>(sm.s.p1.sf);
-                    const threadgroup int4*   sb4 = reinterpret_cast<const threadgroup int4*>(sm.s.p1.sb);
-                    HsWarp32<0,  MAX_ND>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
-                    HsWarp32<32, MAX_ND>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
-                    HsWarp32<64, MAX_ND>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                    HsWarp32<0,  MAX_ND>::rank1_sb(w, dsf, sf4,  sb4,  my_b, n_d);
+                    HsWarp32<0,  MAX_ND>::rank1_sb(w, dsf, sf24, sb24, my_b, n_d);
+                    HsWarp32<32, MAX_ND>::rank1_sb(w, dsf, sf4,  sb4,  my_b, n_d);
+                    HsWarp32<32, MAX_ND>::rank1_sb(w, dsf, sf24, sb24, my_b, n_d);
+                    HsWarp32<64, MAX_ND>::rank1_sb(w, dsf, sf4,  sb4,  my_b, n_d);
+                    HsWarp32<64, MAX_ND>::rank1_sb(w, dsf, sf24, sb24, my_b, n_d);
+                }
+                if (act2_jnt) {
+                    HsWarp32<0,  MAX_ND>::rank1_sb(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    HsWarp32<0,  MAX_ND>::rank1_sb(w, dsf2, sf24, sb24, my_b2, n_d);
+                    HsWarp32<32, MAX_ND>::rank1_sb(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    HsWarp32<32, MAX_ND>::rank1_sb(w, dsf2, sf24, sb24, my_b2, n_d);
+                    HsWarp32<64, MAX_ND>::rank1_sb(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    HsWarp32<64, MAX_ND>::rank1_sb(w, dsf2, sf24, sb24, my_b2, n_d);
                 }
                 hs_blk_sync<N_WARPS>();
             }
         }
 
-        if (is_free) {
-            if (tid < 21u) sm.s.p1.su[tid] = p_Lroot_e[tid];
-            if (tid == 0u) {
-                const device float* p_xp = S.xpos  + ((w32_e * static_cast<ulong>(NB) * 3ul) << 5) + l32_e;
-                const device float* p_xq = S.xquat + ((w32_e * static_cast<ulong>(NB) * 4ul) << 5) + l32_e;
-                float3s x0   = {p_xp[0u << 5], p_xp[1u << 5], p_xp[2u << 5]};
-                float4s q0   = {p_xq[0u << 5], p_xq[1u << 5], p_xq[2u << 5], p_xq[3u << 5]};
-                float3s vp0  = {S.qvel[0ul * B + e], S.qvel[1ul * B + e], S.qvel[2ul * B + e]};
-                float3s w0_w = q_rot(q0, {S.qvel[3ul * B + e], S.qvel[4ul * B + e], S.qvel[5ul * B + e]});
-                float3s vO0  = v3_sub(vp0, v3_cross(w0_w, x0));
-                sm.root_v[0] = w0_w.x; sm.root_v[1] = w0_w.y; sm.root_v[2] = w0_w.z;
-                sm.root_v[3] = vO0.x;  sm.root_v[4] = vO0.y;  sm.root_v[5] = vO0.z;
-            }
-            hs_blk_sync<N_WARPS>();
-            float3s w0_w = {sm.root_v[0], sm.root_v[1], sm.root_v[2]};
-            float3s vO0  = {sm.root_v[3], sm.root_v[4], sm.root_v[5]};
-
-            float yv[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-            if (valid_k && cur_b == 0) {
-                jv += v3_dot(u_me, v3_add(vO0, v3_cross(w0_w, P_me)));
-                const threadgroup float* L = sm.s.p1.su;
-                yv[0] = f0 * L[0];
-                yv[1] = fma(-L[1], yv[0], f1) * L[6];
-                yv[2] = fma(-L[7], yv[1], fma(-L[2], yv[0], f2)) * L[11];
-                yv[3] = fma(-L[12], yv[2], fma(-L[8], yv[1], fma(-L[3], yv[0], f3))) * L[15];
-                yv[4] = fma(-L[16], yv[3], fma(-L[13], yv[2], fma(-L[9], yv[1], fma(-L[4], yv[0], f4)))) * L[18];
-                yv[5] = fma(-L[19], yv[4], fma(-L[17], yv[3], fma(-L[14], yv[2], fma(-L[10], yv[1], fma(-L[5], yv[0], f5))))) * L[20];
-                w_diag = fma(yv[0], yv[0], fma(yv[1], yv[1], fma(yv[2], yv[2],
-                         fma(yv[3], yv[3], fma(yv[4], yv[4], fma(yv[5], yv[5], w_diag))))));
-            }
-            hs_blk_sync<N_WARPS>();
-            sm.s.p1b.y[0][tid] = yv[0]; sm.s.p1b.y[1][tid] = yv[1]; sm.s.p1b.y[2][tid] = yv[2];
-            sm.s.p1b.y[3][tid] = yv[3]; sm.s.p1b.y[4][tid] = yv[4]; sm.s.p1b.y[5][tid] = yv[5];
-            hs_blk_sync<N_WARPS>();
-
-            if (valid_k) {
-                for (int m = 0; m < 6; ++m) {
-                    float ym = yv[m];
-                    const threadgroup float4* ym4 = reinterpret_cast<const threadgroup float4*>(sm.s.p1b.y[m]);
-                    HsWarp32<0, MAX_ND>::root1m(w, ym, ym4, n_d);
-                    HsWarp32<32, MAX_ND>::root1m(w, ym, ym4, n_d);
-                    HsWarp32<64, MAX_ND>::root1m(w, ym, ym4, n_d);
+        if (NR > 0) {
+            const device int* m_vadr = M.body_dof_adr;
+            for (int r = 0; r < NR; ++r) {
+                const int rb = (M.free_root_body != nullptr) ? M.free_root_body[r] : 0;
+                const bool t1 = (valid_k && cur_b == rb);
+                const bool t2 = (valid_k && has_dyn2 && cur_b2 == rb);
+                if (NR > 1) {
+                    if (hs_blk_reduce_max_i32<N_WARPS>((t1 || t2) ? 1 : 0, wid, lane, sm) == 0) continue;
                 }
+                if (tid < 21u) {
+                    const device float* p_Lroot_er = S.L_root
+                        + (((w32_e * static_cast<ulong>(NR) + static_cast<ulong>(r)) * 21ul) << 5)
+                        + static_cast<ulong>(l32_e) * 21ul;
+                    sm.s.ph1.sub.p1.su[tid] = p_Lroot_er[tid];
+                }
+                if (tid == 0u) {
+                    const device float* p_xp = S.xpos  + ((w32_e * static_cast<ulong>(NB) * 3ul) << 5) + l32_e;
+                    const device float* p_xq = S.xquat + ((w32_e * static_cast<ulong>(NB) * 4ul) << 5) + l32_e;
+                    int va = m_vadr ? m_vadr[rb] : 0;
+                    float3s xr   = {p_xp[static_cast<ulong>(rb*3+0) << 5], p_xp[static_cast<ulong>(rb*3+1) << 5], p_xp[static_cast<ulong>(rb*3+2) << 5]};
+                    float4s qr   = {p_xq[static_cast<ulong>(rb*4+0) << 5], p_xq[static_cast<ulong>(rb*4+1) << 5], p_xq[static_cast<ulong>(rb*4+2) << 5], p_xq[static_cast<ulong>(rb*4+3) << 5]};
+                    float3s vpr  = {SOA(S.qvel, va + 0, B, e), SOA(S.qvel, va + 1, B, e), SOA(S.qvel, va + 2, B, e)};
+                    float3s wr_w = q_rot(qr, {SOA(S.qvel, va + 3, B, e), SOA(S.qvel, va + 4, B, e), SOA(S.qvel, va + 5, B, e)});
+                    float3s vOr  = v3_sub(vpr, v3_cross(wr_w, xr));
+                    sm.root_v[0] = wr_w.x; sm.root_v[1] = wr_w.y; sm.root_v[2] = wr_w.z;
+                    sm.root_v[3] = vOr.x;  sm.root_v[4] = vOr.y;  sm.root_v[5] = vOr.z;
+                }
+                hs_blk_sync<N_WARPS>();
+                float3s wr_w = {sm.root_v[0], sm.root_v[1], sm.root_v[2]};
+                float3s vOr  = {sm.root_v[3], sm.root_v[4], sm.root_v[5]};
+
+                float yv[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                if (t1 || t2) {
+                    float vr_dot = v3_dot(u_me, v3_add(vOr, v3_cross(wr_w, P_me)));
+                    float fr0 = 0.0f, fr1 = 0.0f, fr2 = 0.0f, fr3 = 0.0f, fr4 = 0.0f, fr5 = 0.0f;
+                    if (t1) {
+                        jv += vr_dot;
+                        fr0 += f0; fr1 += f1; fr2 += f2; fr3 += f3; fr4 += f4; fr5 += f5;
+                    }
+                    if (t2) {
+                        jv -= vr_dot;
+                        fr0 += sm.s.ph1.f2[0][tid]; fr1 += sm.s.ph1.f2[1][tid]; fr2 += sm.s.ph1.f2[2][tid];
+                        fr3 += sm.s.ph1.f2[3][tid]; fr4 += sm.s.ph1.f2[4][tid]; fr5 += sm.s.ph1.f2[5][tid];
+                    }
+                    const threadgroup float* L = sm.s.ph1.sub.p1.su;
+                    yv[0] = fr0 * L[0];
+                    yv[1] = fma(-L[1], yv[0], fr1) * L[6];
+                    yv[2] = fma(-L[7], yv[1], fma(-L[2], yv[0], fr2)) * L[11];
+                    yv[3] = fma(-L[12], yv[2], fma(-L[8], yv[1], fma(-L[3], yv[0], fr3))) * L[15];
+                    yv[4] = fma(-L[16], yv[3], fma(-L[13], yv[2], fma(-L[9], yv[1], fma(-L[4], yv[0], fr4)))) * L[18];
+                    yv[5] = fma(-L[19], yv[4], fma(-L[17], yv[3], fma(-L[14], yv[2], fma(-L[10], yv[1], fma(-L[5], yv[0], fr5))))) * L[20];
+                    w_diag = fma(yv[0], yv[0], fma(yv[1], yv[1], fma(yv[2], yv[2],
+                             fma(yv[3], yv[3], fma(yv[4], yv[4], fma(yv[5], yv[5], w_diag))))));
+                }
+                hs_blk_sync<N_WARPS>();
+                sm.s.ph1.sub.p1b.y[0][tid] = yv[0]; sm.s.ph1.sub.p1b.y[1][tid] = yv[1]; sm.s.ph1.sub.p1b.y[2][tid] = yv[2];
+                sm.s.ph1.sub.p1b.y[3][tid] = yv[3]; sm.s.ph1.sub.p1b.y[4][tid] = yv[4]; sm.s.ph1.sub.p1b.y[5][tid] = yv[5];
+                hs_blk_sync<N_WARPS>();
+
+                if (valid_k) {
+                    for (int m = 0; m < 6; ++m) {
+                        float ym = yv[m];
+                        const threadgroup float4* ym4 = reinterpret_cast<const threadgroup float4*>(sm.s.ph1.sub.p1b.y[m]);
+                        HsWarp32<0, MAX_ND>::root1m(w, ym, ym4, n_d);
+                        HsWarp32<32, MAX_ND>::root1m(w, ym, ym4, n_d);
+                        HsWarp32<64, MAX_ND>::root1m(w, ym, ym4, n_d);
+                    }
+                }
+                hs_blk_sync<N_WARPS>();
             }
-            hs_blk_sync<N_WARPS>();
         }
     }
 
-    // PHASE 2: Diagonal CFM + Warm-Start + Register-Resident SPG!
-    const float stiff_sc  = S.dr_stiff_scale ? S.dr_stiff_scale[e] : 1.0f;
-    const float cfm_rel   = 0.032f / fmax(stiff_sc, 0.5f);
-    const float baum_gain = clamp(22.0f * stiff_sc, 12.0f, 32.0f);
-
+    // PHASE 2: Exact MuJoCo solref/solimp Regularization + Warm-Start + Register-Resident SPG!
     sm.s.p2.sf[tid] = w_diag;
     sm.s.p2.x[tid]  = (M.physics_mode != 0 && valid_k) ? jv : 0.0f;
     hs_blk_sync<N_WARPS>();
@@ -1544,8 +1959,9 @@ inline void hs_delassus_spg_reg_core(
         int c = static_cast<int>(tid);
         float wn = sm.s.p2.sf[c * 3 + 0], w1 = sm.s.p2.sf[c * 3 + 1], w2 = sm.s.p2.sf[c * 3 + 2];
         float w_blk = fmax(wn, 0.5f * (w1 + w2));
-        float cf_c = w_blk * cfm_rel + 1e-6f;
-        float vn_target = clamp(baum_gain * my_depth, 0.0f, 1.0f);
+        float cf_c = (my_imp_d > 0.0f)
+            ? (((1.0f - my_imp_d) / my_imp_d) * fmax(wn, 1e-6f) / fmax(stiff_sc, 0.5f) + 1e-7f)
+            : (w_blk * cfm_rel + 1e-6f);
         if (M.physics_mode != 0) {
             float vn_c = sm.s.p2.x[c * 3 + 0];
             float vt1  = sm.s.p2.x[c * 3 + 1];
@@ -1555,13 +1971,16 @@ inline void hs_delassus_spg_reg_core(
             if (M.contact_restitution > 0.0f) {
                 float v_app = fmax(0.0f, -vn_c);
                 cf_c *= (1.0f + M.contact_restitution * fmin(v_app, 5.0f) * 0.25f);
-                vn_target = fmax(0.0f, vn_target - M.contact_restitution * fmax(0.0f, vn_c) * 0.15f);
+                if (my_imp_d <= 0.0f) {
+                    sm.v_des[c * 3 + 0] = fmax(0.0f, sm.v_des[c * 3 + 0] - M.contact_restitution * fmax(0.0f, vn_c) * 0.15f);
+                } else {
+                    sm.v_des[c * 3 + 0] -= M.contact_restitution * fmax(0.0f, vn_c) * 0.15f;
+                }
             }
         }
-        sm.s.p2.cf[c]     = cf_c;
-        sm.s.p2.pinv[c]   = 1.0f / (w_blk + cf_c);
-        sm.s.p2.p_sc[c]   = w_blk + cf_c;
-        sm.s.p2.vn_des[c] = vn_target;
+        sm.s.p2.cf[c]   = cf_c;
+        sm.s.p2.pinv[c] = 1.0f / (w_blk + cf_c);
+        sm.s.p2.p_sc[c] = w_blk + cf_c;
     }
     hs_blk_sync<N_WARPS>();
     if (M.physics_mode != 0) {
@@ -1571,8 +1990,7 @@ inline void hs_delassus_spg_reg_core(
 
     float b_rhs = 0.0f, pinv_r = 0.0f, psc_r = 0.0f, cf_r = 0.0f;
     if (valid_k) {
-        float vn_des = (static_cast<int>(tid) == c_me * 3) ? sm.s.p2.vn_des[c_me] : 0.0f;
-        b_rhs  = vn_des - jv;
+        b_rhs  = sm.v_des[tid] - jv;
         pinv_r = sm.s.p2.pinv[c_me];
         psc_r  = sm.s.p2.p_sc[c_me];
         cf_r   = sm.s.p2.cf[c_me];
@@ -1812,8 +2230,8 @@ inline void hs_delassus_spg_reg_core(
                     tO = v3_add(tO, hs_rot_contact_couple_mtl(x0_fin, c_rot, 1.5f * mu_r, mu_r, nw, t1, t2, wb));
                 }
             }
-            sm.s.p1b.y[0][c] = tO.x; sm.s.p1b.y[1][c] = tO.y; sm.s.p1b.y[2][c] = tO.z;
-            sm.s.p1b.y[3][c] = F.x;  sm.s.p1b.y[4][c] = F.y;  sm.s.p1b.y[5][c] = F.z;
+            sm.s.ph1.sub.p1b.y[0][c] = tO.x; sm.s.ph1.sub.p1b.y[1][c] = tO.y; sm.s.ph1.sub.p1b.y[2][c] = tO.z;
+            sm.s.ph1.sub.p1b.y[3][c] = F.x;  sm.s.ph1.sub.p1b.y[4][c] = F.y;  sm.s.ph1.sub.p1b.y[5][c] = F.z;
         }
         hs_blk_sync<N_WARPS>();
         if (tid == 0u) {
@@ -1825,14 +2243,20 @@ inline void hs_delassus_spg_reg_core(
             for (int c = 0; c < nc; ++c) {
                 int cb = sm.cb[c];
                 if (cb < 0) continue;
-                float3s tO = {sm.s.p1b.y[0][c], sm.s.p1b.y[1][c], sm.s.p1b.y[2][c]};
-                float3s F  = {sm.s.p1b.y[3][c], sm.s.p1b.y[4][c], sm.s.p1b.y[5][c]};
+                float3s tO = {sm.s.ph1.sub.p1b.y[0][c], sm.s.ph1.sub.p1b.y[1][c], sm.s.ph1.sub.p1b.y[2][c]};
+                float3s F  = {sm.s.ph1.sub.p1b.y[3][c], sm.s.ph1.sub.p1b.y[4][c], sm.s.ph1.sub.p1b.y[5][c]};
                 if (cb == acc_cb) {
                     acc_tO = v3_add(acc_tO, tO);
                     acc_F  = v3_add(acc_F,  F);
                 } else {
                     hs_flush_imp_p32_mtl(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                     acc_cb = cb; acc_tO = tO; acc_F = F;
+                }
+                int cb2 = sm.cb2[c];
+                if (cb2 >= 0) {
+                    hs_flush_imp_p32_mtl(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
+                    acc_cb = -1; acc_tO = {0.0f, 0.0f, 0.0f}; acc_F = {0.0f, 0.0f, 0.0f};
+                    hs_flush_imp_p32_mtl(p_pA_w32, l32_e, true, cb2, {-tO.x, -tO.y, -tO.z}, {-F.x, -F.y, -F.z}, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                 }
             }
             hs_flush_imp_p32_mtl(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
@@ -1861,24 +2285,33 @@ inline void hs_delassus_spg_reg_core(
 struct HsDelassusReg5TG {
     float cp[6 * 3];
     float u_dir[16 * 3];
+    float v_des[16];
     int   cb[6];
     int   cd[6];
+    int   cb2[6];
+    int   cd2[6];
     float root_v[6];
     union {
         struct {
-            alignas(16) float sf[16];
-            alignas(16) int   sb[16];
-            float             su[21];
-        } p1;
-        struct {
-            alignas(16) float y[6][16];
-        } p1b;
+            alignas(16) float f2[6][16];
+            union {
+                struct {
+                    alignas(16) float sf[16];
+                    alignas(16) int   sb[16];
+                    alignas(16) float sf2[16];
+                    alignas(16) int   sb2[16];
+                    float             su[21];
+                } p1;
+                struct {
+                    alignas(16) float y[6][16];
+                } p1b;
+            } sub;
+        } ph1;
         struct {
             alignas(16) float x[16];
             float             sf[16];
             float             pinv[6];
             float             p_sc[6];
-            float             vn_des[6];
             float             cf[6];
         } p2;
     } s;
@@ -1945,8 +2378,10 @@ inline void hs_delassus_spg_reg5_core_mtl(
     const int NB = M.nb;
     const device int* m_parent   = M.body_parent;
     const device int* m_jnt_type = M.body_jnt_type;
-    const bool is_free = (m_jnt_type[0] == 0);
-    const int stop_b = is_free ? 0 : -1;
+    const int NR = (M.n_free_roots > 0) ? M.n_free_roots : ((m_jnt_type[0] == 0) ? 1 : 0);
+    const float stiff_sc  = S.dr_stiff_scale ? S.dr_stiff_scale[e] : 1.0f;
+    const float cfm_rel   = 0.032f / fmax(stiff_sc, 0.5f);
+    const float baum_gain = clamp(22.0f * stiff_sc, 12.0f, 32.0f);
 
     const int n_d = nc * 3;
     const bool valid_k = (static_cast<int>(stid) < n_d);
@@ -1957,25 +2392,38 @@ inline void hs_delassus_spg_reg5_core_mtl(
 
     float my_depth = 0.0f;
     float my_mu    = 1.0f;
+    float my_imp_d = 0.0f;
     int   my_ckey  = 0;
+    int   my_has_b2 = 0;
 
     if (static_cast<int>(stid) < nc) {
         int c = static_cast<int>(stid);
         const device float* cf_c = hs_conf_ptr_mtl(S, e, c);
         float4 c0 = hs_ld_f4(cf_c + 0);
         float4 c1 = hs_ld_f4(cf_c + 4);
+        float4 c3 = hs_ld_f4(cf_c + 12);
         uint pk = as_type<uint>(cf_c[8]);
-        my_ckey = static_cast<int>(pk);
-        int cb_c = hs_unpack_cb_mtl(pk);
-        sm.cb[c] = cb_c;
+        int b2_g2 = as_type<int>(c3.x);
+        int cb_c  = hs_unpack_cb_mtl(pk);
+        int cb2_c = (b2_g2 >= 0) ? (b2_g2 & 0xFFFF) : -1;
+        my_ckey = (b2_g2 >= 0) ? static_cast<int>(pk ^ (static_cast<uint>(b2_g2) * 2654435761u)) : static_cast<int>(pk);
+        my_has_b2 = (cb2_c >= 0) ? 1 : 0;
+        sm.cb[c]  = cb_c;
+        sm.cb2[c] = cb2_c;
         int d_c = 0;
-        for (int cur = cb_c; cur > stop_b; cur = m_parent[cur]) ++d_c;
+        for (int cur = cb_c; cur >= 0 && m_jnt_type[cur] != 0; cur = m_parent[cur]) ++d_c;
         sm.cd[c] = d_c;
+        int d2_c = 0;
+        if (cb2_c >= 0) {
+            for (int cur = cb2_c; cur >= 0 && m_jnt_type[cur] != 0; cur = m_parent[cur]) ++d2_c;
+        }
+        sm.cd2[c] = d2_c;
 
         float3s P  = {c0.x, c0.y, c0.z};
         float3s nw = {c1.x, c1.y, c1.z};
         my_depth = c0.w;
         my_mu    = c1.w;
+        my_imp_d = c3.w;
         float3s t1, t2;
         build_tangent_basis_mtl(nw, t1, t2);
 
@@ -1984,7 +2432,28 @@ inline void hs_delassus_spg_reg5_core_mtl(
         sm.u_dir[d0 + 0] = nw.x; sm.u_dir[d0 + 1] = nw.y; sm.u_dir[d0 + 2] = nw.z;
         sm.u_dir[d0 + 3] = t1.x; sm.u_dir[d0 + 4] = t1.y; sm.u_dir[d0 + 5] = t1.z;
         sm.u_dir[d0 + 6] = t2.x; sm.u_dir[d0 + 7] = t2.y; sm.u_dir[d0 + 8] = t2.z;
+
+        if (my_imp_d > 0.0f) {
+            const device float* p_vel_e = S.vel + ((w32_e * static_cast<ulong>(NB) * 6ul) << 5) + l32_e;
+            float3s w1  = {p_vel_e[static_cast<ulong>(cb_c*6+0) << 5], p_vel_e[static_cast<ulong>(cb_c*6+1) << 5], p_vel_e[static_cast<ulong>(cb_c*6+2) << 5]};
+            float3s vO1 = {p_vel_e[static_cast<ulong>(cb_c*6+3) << 5], p_vel_e[static_cast<ulong>(cb_c*6+4) << 5], p_vel_e[static_cast<ulong>(cb_c*6+5) << 5]};
+            float3s v_pt = v3_add(vO1, v3_cross(w1, P));
+            if (cb2_c >= 0) {
+                float3s w2  = {p_vel_e[static_cast<ulong>(cb2_c*6+0) << 5], p_vel_e[static_cast<ulong>(cb2_c*6+1) << 5], p_vel_e[static_cast<ulong>(cb2_c*6+2) << 5]};
+                float3s vO2 = {p_vel_e[static_cast<ulong>(cb2_c*6+3) << 5], p_vel_e[static_cast<ulong>(cb2_c*6+4) << 5], p_vel_e[static_cast<ulong>(cb2_c*6+5) << 5]};
+                v_pt = v3_sub(v_pt, v3_add(vO2, v3_cross(w2, P)));
+            }
+            float one_m_dtB = 1.0f - M.dt * c3.z;
+            sm.v_des[c * 3 + 0] = one_m_dtB * v3_dot(nw, v_pt) + M.dt * (c3.y * stiff_sc) * my_depth;
+            sm.v_des[c * 3 + 1] = one_m_dtB * v3_dot(t1, v_pt);
+            sm.v_des[c * 3 + 2] = one_m_dtB * v3_dot(t2, v_pt);
+        } else {
+            sm.v_des[c * 3 + 0] = clamp(baum_gain * my_depth, 0.0f, 1.0f);
+            sm.v_des[c * 3 + 1] = 0.0f;
+            sm.v_des[c * 3 + 2] = 0.0f;
+        }
     }
+    const bool has_dyn2 = (hs_sw16_reduce_max_i32_mtl(my_has_b2) > 0);
     simdgroup_barrier(mem_flags::mem_threadgroup);
 
     float w[15];
@@ -1997,6 +2466,8 @@ inline void hs_delassus_spg_reg5_core_mtl(
         float f0 = 0.0f, f1 = 0.0f, f2 = 0.0f, f3 = 0.0f, f4 = 0.0f, f5 = 0.0f;
         int cur_b = -1;
         int cur_d = 0;
+        int cur_b2 = -1;
+        int cur_d2 = 0;
         float3s P_me = {0.0f, 0.0f, 0.0f};
         float3s u_me = {0.0f, 0.0f, 0.0f};
 
@@ -2008,11 +2479,27 @@ inline void hs_delassus_spg_reg5_core_mtl(
             float3s tO = v3_cross(P_me, u_me);
             f0 = tO.x; f1 = tO.y; f2 = tO.z;
             f3 = u_me.x; f4 = u_me.y; f5 = u_me.z;
+            if (has_dyn2) {
+                cur_b2 = sm.cb2[c_me];
+                cur_d2 = sm.cd2[c_me];
+                if (cur_b2 >= 0) {
+                    sm.s.ph1.f2[0][stid] = -f0; sm.s.ph1.f2[1][stid] = -f1; sm.s.ph1.f2[2][stid] = -f2;
+                    sm.s.ph1.f2[3][stid] = -f3; sm.s.ph1.f2[4][stid] = -f4; sm.s.ph1.f2[5][stid] = -f5;
+                }
+            }
         }
 
         for (;;) {
-            int d = hs_sw16_reduce_max_i32_mtl(cur_d);
+            int my_dmax = (cur_d > cur_d2) ? cur_d : cur_d2;
+            int d = hs_sw16_reduce_max_i32_mtl(my_dmax);
             if (d <= 0) break;
+
+            if (has_dyn2 && cur_b2 >= 0 && cur_b == cur_b2 && cur_d == d && cur_d2 == d) {
+                f0 += sm.s.ph1.f2[0][stid]; f1 += sm.s.ph1.f2[1][stid]; f2 += sm.s.ph1.f2[2][stid];
+                f3 += sm.s.ph1.f2[3][stid]; f4 += sm.s.ph1.f2[4][stid]; f5 += sm.s.ph1.f2[5][stid];
+                cur_b2 = -1;
+                cur_d2 = 0;
+            }
 
             const bool act = (cur_d == d);
             const int my_b = cur_b;
@@ -2040,81 +2527,164 @@ inline void hs_delassus_spg_reg5_core_mtl(
             }
             if (act) {
                 cur_b = par;
-                cur_d = (par > stop_b) ? (cur_d - 1) : 0;
+                cur_d = (par >= 0 && m_jnt_type[par] != 0) ? (cur_d - 1) : 0;
             }
-            uint m_any = hs_sw16_ballot_mtl(act_jnt, half_in_w32);
-            if (m_any != 0u) {
-                sm.s.p1.sf[stid] = act_jnt ? sf : 0.0f;
-                sm.s.p1.sb[stid] = act_jnt ? my_b : -1;
+
+            const bool act2 = (has_dyn2 && cur_d2 == d);
+            const int my_b2 = cur_b2;
+            const int jt2   = act2 ? m_jnt_type[my_b2] : 0;
+            const int par2  = act2 ? m_parent[my_b2]   : -1;
+            const bool act2_jnt = (act2 && jt2 == 1);
+            float sf2 = 0.0f, dsf2 = 0.0f;
+            if (act2_jnt) {
+                const device float* su_b = p_su_e + static_cast<ulong>(my_b2) * 480ul;
+                const float S0 = su_b[0u << 5], S1 = su_b[1u << 5], S2 = su_b[2u << 5];
+                const float S3 = su_b[3u << 5], S4 = su_b[4u << 5], S5 = su_b[5u << 5];
+                float g0 = sm.s.ph1.f2[0][stid], g1 = sm.s.ph1.f2[1][stid], g2 = sm.s.ph1.f2[2][stid];
+                float g3 = sm.s.ph1.f2[3][stid], g4 = sm.s.ph1.f2[4][stid], g5 = sm.s.ph1.f2[5][stid];
+                sf2 = fma(S0, g0, fma(S1, g1, fma(S2, g2, fma(S3, g3, fma(S4, g4, S5 * g5)))));
+                float3s S_ax = {S0, S1, S2};
+                float3s S_tr = {S3, S4, S5};
+                const float qdf = su_b[13u << 5];
+                jv = fma(-v3_dot(u_me, v3_add(S_tr, v3_cross(S_ax, P_me))), qdf, jv);
+                sm.s.ph1.f2[0][stid] = fma(-su_b[6u  << 5], sf2, g0);
+                sm.s.ph1.f2[1][stid] = fma(-su_b[7u  << 5], sf2, g1);
+                sm.s.ph1.f2[2][stid] = fma(-su_b[8u  << 5], sf2, g2);
+                sm.s.ph1.f2[3][stid] = fma(-su_b[9u  << 5], sf2, g3);
+                sm.s.ph1.f2[4][stid] = fma(-su_b[10u << 5], sf2, g4);
+                sm.s.ph1.f2[5][stid] = fma(-su_b[11u << 5], sf2, g5);
+                dsf2 = su_b[12u << 5] * sf2;
+                w_diag = fma(dsf2, sf2, w_diag);
+            }
+            if (act2) {
+                cur_b2 = par2;
+                cur_d2 = (par2 >= 0 && m_jnt_type[par2] != 0) ? (cur_d2 - 1) : 0;
+            }
+
+            if (!has_dyn2) {
+                uint m_any = hs_sw16_ballot_mtl(act_jnt, half_in_w32);
+                if (m_any != 0u) {
+                    sm.s.ph1.sub.p1.sf[stid] = act_jnt ? sf : 0.0f;
+                    sm.s.ph1.sub.p1.sb[stid] = act_jnt ? my_b : -1;
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    if (act_jnt) {
+                        const threadgroup float4* sf4 = reinterpret_cast<const threadgroup float4*>(sm.s.ph1.sub.p1.sf);
+                        const threadgroup int4*   sb4 = reinterpret_cast<const threadgroup int4*>(sm.s.ph1.sub.p1.sb);
+                        HsChunk4<0,  15>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                        HsChunk4<4,  15>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                        HsChunk4<8,  15>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                        HsChunk4<12, 15>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                }
+            } else {
+                sm.s.ph1.sub.p1.sf[stid]  = act_jnt  ? sf    : 0.0f;
+                sm.s.ph1.sub.p1.sb[stid]  = act_jnt  ? my_b  : -1;
+                sm.s.ph1.sub.p1.sf2[stid] = act2_jnt ? sf2   : 0.0f;
+                sm.s.ph1.sub.p1.sb2[stid] = act2_jnt ? my_b2 : -1;
                 simdgroup_barrier(mem_flags::mem_threadgroup);
+                const threadgroup float4* sf4  = reinterpret_cast<const threadgroup float4*>(sm.s.ph1.sub.p1.sf);
+                const threadgroup int4*   sb4  = reinterpret_cast<const threadgroup int4*>(sm.s.ph1.sub.p1.sb);
+                const threadgroup float4* sf24 = reinterpret_cast<const threadgroup float4*>(sm.s.ph1.sub.p1.sf2);
+                const threadgroup int4*   sb24 = reinterpret_cast<const threadgroup int4*>(sm.s.ph1.sub.p1.sb2);
                 if (act_jnt) {
-                    const threadgroup float4* sf4 = reinterpret_cast<const threadgroup float4*>(sm.s.p1.sf);
-                    const threadgroup int4*   sb4 = reinterpret_cast<const threadgroup int4*>(sm.s.p1.sb);
-                    HsChunk4<0,  15>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
-                    HsChunk4<4,  15>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
-                    HsChunk4<8,  15>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
-                    HsChunk4<12, 15>::rank1_sb(w, dsf, sf4, sb4, my_b, n_d);
+                    HsChunk4<0,  15>::rank1_sb(w, dsf, sf4,  sb4,  my_b, n_d);
+                    HsChunk4<4,  15>::rank1_sb(w, dsf, sf4,  sb4,  my_b, n_d);
+                    HsChunk4<8,  15>::rank1_sb(w, dsf, sf4,  sb4,  my_b, n_d);
+                    HsChunk4<12, 15>::rank1_sb(w, dsf, sf4,  sb4,  my_b, n_d);
+                    HsChunk4<0,  15>::rank1_sb(w, dsf, sf24, sb24, my_b, n_d);
+                    HsChunk4<4,  15>::rank1_sb(w, dsf, sf24, sb24, my_b, n_d);
+                    HsChunk4<8,  15>::rank1_sb(w, dsf, sf24, sb24, my_b, n_d);
+                    HsChunk4<12, 15>::rank1_sb(w, dsf, sf24, sb24, my_b, n_d);
+                }
+                if (act2_jnt) {
+                    HsChunk4<0,  15>::rank1_sb(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    HsChunk4<4,  15>::rank1_sb(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    HsChunk4<8,  15>::rank1_sb(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    HsChunk4<12, 15>::rank1_sb(w, dsf2, sf4,  sb4,  my_b2, n_d);
+                    HsChunk4<0,  15>::rank1_sb(w, dsf2, sf24, sb24, my_b2, n_d);
+                    HsChunk4<4,  15>::rank1_sb(w, dsf2, sf24, sb24, my_b2, n_d);
+                    HsChunk4<8,  15>::rank1_sb(w, dsf2, sf24, sb24, my_b2, n_d);
+                    HsChunk4<12, 15>::rank1_sb(w, dsf2, sf24, sb24, my_b2, n_d);
                 }
                 simdgroup_barrier(mem_flags::mem_threadgroup);
             }
         }
 
-        if (is_free) {
-            const device float* p_Lroot_e = S.L_root + ((w32_e * 21ul) << 5) + static_cast<ulong>(l32_e) * 21ul;
-            sm.s.p1.su[stid] = p_Lroot_e[stid];
-            if (stid < 5u) sm.s.p1.su[16u + stid] = p_Lroot_e[16u + stid];
-            if (stid == 0u) {
-                const device float* p_xp = S.xpos  + ((w32_e * static_cast<ulong>(NB) * 3ul) << 5) + l32_e;
-                const device float* p_xq = S.xquat + ((w32_e * static_cast<ulong>(NB) * 4ul) << 5) + l32_e;
-                float3s x0   = {p_xp[0u << 5], p_xp[1u << 5], p_xp[2u << 5]};
-                float4s q0   = {p_xq[0u << 5], p_xq[1u << 5], p_xq[2u << 5], p_xq[3u << 5]};
-                float3s vp0  = {SOA(S.qvel, 0, B, e), SOA(S.qvel, 1, B, e), SOA(S.qvel, 2, B, e)};
-                float3s w0_w = q_rot(q0, {SOA(S.qvel, 3, B, e), SOA(S.qvel, 4, B, e), SOA(S.qvel, 5, B, e)});
-                float3s vO0  = v3_sub(vp0, v3_cross(w0_w, x0));
-                sm.root_v[0] = w0_w.x; sm.root_v[1] = w0_w.y; sm.root_v[2] = w0_w.z;
-                sm.root_v[3] = vO0.x;  sm.root_v[4] = vO0.y;  sm.root_v[5] = vO0.z;
-            }
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-            float3s w0_w = {sm.root_v[0], sm.root_v[1], sm.root_v[2]};
-            float3s vO0  = {sm.root_v[3], sm.root_v[4], sm.root_v[5]};
+        if (NR > 0) {
+            const device int* m_vadr = M.body_dof_adr;
+            for (int r = 0; r < NR; ++r) {
+                const int rb = (M.free_root_body != nullptr) ? M.free_root_body[r] : 0;
+                const bool t1 = (valid_k && cur_b == rb);
+                const bool t2 = (valid_k && has_dyn2 && cur_b2 == rb);
+                if (NR > 1) {
+                    if (hs_sw16_reduce_max_i32_mtl((t1 || t2) ? 1 : 0) == 0) continue;
+                }
+                const device float* p_Lroot_er = S.L_root
+                    + (((w32_e * static_cast<ulong>(NR) + static_cast<ulong>(r)) * 21ul) << 5)
+                    + static_cast<ulong>(l32_e) * 21ul;
+                sm.s.ph1.sub.p1.su[stid] = p_Lroot_er[stid];
+                if (stid < 5u) sm.s.ph1.sub.p1.su[16u + stid] = p_Lroot_er[16u + stid];
+                if (stid == 0u) {
+                    const device float* p_xp = S.xpos  + ((w32_e * static_cast<ulong>(NB) * 3ul) << 5) + l32_e;
+                    const device float* p_xq = S.xquat + ((w32_e * static_cast<ulong>(NB) * 4ul) << 5) + l32_e;
+                    int va = m_vadr ? m_vadr[rb] : 0;
+                    float3s xr   = {p_xp[static_cast<ulong>(rb*3+0) << 5], p_xp[static_cast<ulong>(rb*3+1) << 5], p_xp[static_cast<ulong>(rb*3+2) << 5]};
+                    float4s qr   = {p_xq[static_cast<ulong>(rb*4+0) << 5], p_xq[static_cast<ulong>(rb*4+1) << 5], p_xq[static_cast<ulong>(rb*4+2) << 5], p_xq[static_cast<ulong>(rb*4+3) << 5]};
+                    float3s vpr  = {SOA(S.qvel, va + 0, B, e), SOA(S.qvel, va + 1, B, e), SOA(S.qvel, va + 2, B, e)};
+                    float3s wr_w = q_rot(qr, {SOA(S.qvel, va + 3, B, e), SOA(S.qvel, va + 4, B, e), SOA(S.qvel, va + 5, B, e)});
+                    float3s vOr  = v3_sub(vpr, v3_cross(wr_w, xr));
+                    sm.root_v[0] = wr_w.x; sm.root_v[1] = wr_w.y; sm.root_v[2] = wr_w.z;
+                    sm.root_v[3] = vOr.x;  sm.root_v[4] = vOr.y;  sm.root_v[5] = vOr.z;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                float3s wr_w = {sm.root_v[0], sm.root_v[1], sm.root_v[2]};
+                float3s vOr  = {sm.root_v[3], sm.root_v[4], sm.root_v[5]};
 
-            float yv[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-            if (valid_k && cur_b == 0) {
-                jv += v3_dot(u_me, v3_add(vO0, v3_cross(w0_w, P_me)));
-                const threadgroup float* L = sm.s.p1.su;
-                yv[0] = f0 * L[0];
-                yv[1] = fma(-L[1], yv[0], f1) * L[6];
-                yv[2] = fma(-L[7], yv[1], fma(-L[2], yv[0], f2)) * L[11];
-                yv[3] = fma(-L[12], yv[2], fma(-L[8], yv[1], fma(-L[3], yv[0], f3))) * L[15];
-                yv[4] = fma(-L[16], yv[3], fma(-L[13], yv[2], fma(-L[9], yv[1], fma(-L[4], yv[0], f4)))) * L[18];
-                yv[5] = fma(-L[19], yv[4], fma(-L[17], yv[3], fma(-L[14], yv[2], fma(-L[10], yv[1], fma(-L[5], yv[0], f5))))) * L[20];
-                w_diag = fma(yv[0], yv[0], fma(yv[1], yv[1], fma(yv[2], yv[2],
-                         fma(yv[3], yv[3], fma(yv[4], yv[4], fma(yv[5], yv[5], w_diag))))));
-            }
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-            sm.s.p1b.y[0][stid] = yv[0]; sm.s.p1b.y[1][stid] = yv[1]; sm.s.p1b.y[2][stid] = yv[2];
-            sm.s.p1b.y[3][stid] = yv[3]; sm.s.p1b.y[4][stid] = yv[4]; sm.s.p1b.y[5][stid] = yv[5];
-            simdgroup_barrier(mem_flags::mem_threadgroup);
+                float yv[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+                if (t1 || t2) {
+                    float vr_dot = v3_dot(u_me, v3_add(vOr, v3_cross(wr_w, P_me)));
+                    float fr0 = 0.0f, fr1 = 0.0f, fr2 = 0.0f, fr3 = 0.0f, fr4 = 0.0f, fr5 = 0.0f;
+                    if (t1) {
+                        jv += vr_dot;
+                        fr0 += f0; fr1 += f1; fr2 += f2; fr3 += f3; fr4 += f4; fr5 += f5;
+                    }
+                    if (t2) {
+                        jv -= vr_dot;
+                        fr0 += sm.s.ph1.f2[0][stid]; fr1 += sm.s.ph1.f2[1][stid]; fr2 += sm.s.ph1.f2[2][stid];
+                        fr3 += sm.s.ph1.f2[3][stid]; fr4 += sm.s.ph1.f2[4][stid]; fr5 += sm.s.ph1.f2[5][stid];
+                    }
+                    const threadgroup float* L = sm.s.ph1.sub.p1.su;
+                    yv[0] = fr0 * L[0];
+                    yv[1] = fma(-L[1], yv[0], fr1) * L[6];
+                    yv[2] = fma(-L[7], yv[1], fma(-L[2], yv[0], fr2)) * L[11];
+                    yv[3] = fma(-L[12], yv[2], fma(-L[8], yv[1], fma(-L[3], yv[0], fr3))) * L[15];
+                    yv[4] = fma(-L[16], yv[3], fma(-L[13], yv[2], fma(-L[9], yv[1], fma(-L[4], yv[0], fr4)))) * L[18];
+                    yv[5] = fma(-L[19], yv[4], fma(-L[17], yv[3], fma(-L[14], yv[2], fma(-L[10], yv[1], fma(-L[5], yv[0], fr5))))) * L[20];
+                    w_diag = fma(yv[0], yv[0], fma(yv[1], yv[1], fma(yv[2], yv[2],
+                             fma(yv[3], yv[3], fma(yv[4], yv[4], fma(yv[5], yv[5], w_diag))))));
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                sm.s.ph1.sub.p1b.y[0][stid] = yv[0]; sm.s.ph1.sub.p1b.y[1][stid] = yv[1]; sm.s.ph1.sub.p1b.y[2][stid] = yv[2];
+                sm.s.ph1.sub.p1b.y[3][stid] = yv[3]; sm.s.ph1.sub.p1b.y[4][stid] = yv[4]; sm.s.ph1.sub.p1b.y[5][stid] = yv[5];
+                simdgroup_barrier(mem_flags::mem_threadgroup);
 
-            if (valid_k) {
-                for (int m = 0; m < 6; ++m) {
-                    const float ym = yv[m];
-                    const threadgroup float4* ym4 = reinterpret_cast<const threadgroup float4*>(sm.s.p1b.y[m]);
-                    { float4 s = ym4[0]; w[0]  = fma(ym, s.x, w[0]);  w[1]  = fma(ym, s.y, w[1]);  w[2]  = fma(ym, s.z, w[2]);  w[3]  = fma(ym, s.w, w[3]); }
-                    { float4 s = ym4[1]; w[4]  = fma(ym, s.x, w[4]);  w[5]  = fma(ym, s.y, w[5]);  w[6]  = fma(ym, s.z, w[6]);  w[7]  = fma(ym, s.w, w[7]); }
-                    { float4 s = ym4[2]; w[8]  = fma(ym, s.x, w[8]);  w[9]  = fma(ym, s.y, w[9]);  w[10] = fma(ym, s.z, w[10]); w[11] = fma(ym, s.w, w[11]); }
-                    if (n_d > 12) {
-                        float4 s = ym4[3]; w[12] = fma(ym, s.x, w[12]); w[13] = fma(ym, s.y, w[13]); w[14] = fma(ym, s.z, w[14]);
+                if (valid_k) {
+                    for (int m = 0; m < 6; ++m) {
+                        const float ym = yv[m];
+                        const threadgroup float4* ym4 = reinterpret_cast<const threadgroup float4*>(sm.s.ph1.sub.p1b.y[m]);
+                        { float4 s = ym4[0]; w[0]  = fma(ym, s.x, w[0]);  w[1]  = fma(ym, s.y, w[1]);  w[2]  = fma(ym, s.z, w[2]);  w[3]  = fma(ym, s.w, w[3]); }
+                        { float4 s = ym4[1]; w[4]  = fma(ym, s.x, w[4]);  w[5]  = fma(ym, s.y, w[5]);  w[6]  = fma(ym, s.z, w[6]);  w[7]  = fma(ym, s.w, w[7]); }
+                        { float4 s = ym4[2]; w[8]  = fma(ym, s.x, w[8]);  w[9]  = fma(ym, s.y, w[9]);  w[10] = fma(ym, s.z, w[10]); w[11] = fma(ym, s.w, w[11]); }
+                        if (n_d > 12) {
+                            float4 s = ym4[3]; w[12] = fma(ym, s.x, w[12]); w[13] = fma(ym, s.y, w[13]); w[14] = fma(ym, s.z, w[14]);
+                        }
                     }
                 }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
             }
-            simdgroup_barrier(mem_flags::mem_threadgroup);
         }
     }
-
-    const float stiff_sc  = S.dr_stiff_scale ? S.dr_stiff_scale[e] : 1.0f;
-    const float cfm_rel   = 0.032f / fmax(stiff_sc, 0.5f);
-    const float baum_gain = clamp(22.0f * stiff_sc, 12.0f, 32.0f);
 
     sm.s.p2.sf[stid] = w_diag;
     sm.s.p2.x[stid]  = (M.physics_mode != 0 && valid_k) ? jv : 0.0f;
@@ -2126,8 +2696,9 @@ inline void hs_delassus_spg_reg5_core_mtl(
         float w1 = sm.s.p2.sf[c * 3 + 1];
         float w2 = sm.s.p2.sf[c * 3 + 2];
         float w_blk = fmax(wn, 0.5f * (w1 + w2));
-        float cf_c = w_blk * cfm_rel + 1e-6f;
-        float vn_target = clamp(baum_gain * my_depth, 0.0f, 1.0f);
+        float cf_c = (my_imp_d > 0.0f)
+            ? (((1.0f - my_imp_d) / my_imp_d) * fmax(wn, 1e-6f) / fmax(stiff_sc, 0.5f) + 1e-7f)
+            : (w_blk * cfm_rel + 1e-6f);
         if (M.physics_mode != 0) {
             float vn_c = sm.s.p2.x[c * 3 + 0];
             float vt1  = sm.s.p2.x[c * 3 + 1];
@@ -2137,13 +2708,16 @@ inline void hs_delassus_spg_reg5_core_mtl(
             if (M.contact_restitution > 0.0f) {
                 float v_app = fmax(0.0f, -vn_c);
                 cf_c *= (1.0f + M.contact_restitution * fmin(v_app, 5.0f) * 0.25f);
-                vn_target = fmax(0.0f, vn_target - M.contact_restitution * fmax(0.0f, vn_c) * 0.15f);
+                if (my_imp_d <= 0.0f) {
+                    sm.v_des[c * 3 + 0] = fmax(0.0f, sm.v_des[c * 3 + 0] - M.contact_restitution * fmax(0.0f, vn_c) * 0.15f);
+                } else {
+                    sm.v_des[c * 3 + 0] -= M.contact_restitution * fmax(0.0f, vn_c) * 0.15f;
+                }
             }
         }
-        sm.s.p2.cf[c]     = cf_c;
-        sm.s.p2.pinv[c]   = 1.0f / (w_blk + cf_c);
-        sm.s.p2.p_sc[c]   = w_blk + cf_c;
-        sm.s.p2.vn_des[c] = vn_target;
+        sm.s.p2.cf[c]   = cf_c;
+        sm.s.p2.pinv[c] = 1.0f / (w_blk + cf_c);
+        sm.s.p2.p_sc[c] = w_blk + cf_c;
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
     if (M.physics_mode != 0) {
@@ -2153,8 +2727,7 @@ inline void hs_delassus_spg_reg5_core_mtl(
 
     float b_rhs = 0.0f, pinv_r = 0.0f, psc_r = 0.0f, cf_r = 0.0f;
     if (valid_k) {
-        float vn_des = (static_cast<int>(stid) == c_me * 3) ? sm.s.p2.vn_des[c_me] : 0.0f;
-        b_rhs  = vn_des - jv;
+        b_rhs  = sm.v_des[stid] - jv;
         pinv_r = sm.s.p2.pinv[c_me];
         psc_r  = sm.s.p2.p_sc[c_me];
         cf_r   = sm.s.p2.cf[c_me];
@@ -2354,8 +2927,8 @@ inline void hs_delassus_spg_reg5_core_mtl(
                     tO = v3_add(tO, hs_rot_contact_couple_mtl(x0_fin, c_rot, 1.5f * mu_r, mu_r, nw, t1, t2, wb));
                 }
             }
-            sm.s.p1b.y[0][c] = tO.x; sm.s.p1b.y[1][c] = tO.y; sm.s.p1b.y[2][c] = tO.z;
-            sm.s.p1b.y[3][c] = F.x;  sm.s.p1b.y[4][c] = F.y;  sm.s.p1b.y[5][c] = F.z;
+            sm.s.ph1.sub.p1b.y[0][c] = tO.x; sm.s.ph1.sub.p1b.y[1][c] = tO.y; sm.s.ph1.sub.p1b.y[2][c] = tO.z;
+            sm.s.ph1.sub.p1b.y[3][c] = F.x;  sm.s.ph1.sub.p1b.y[4][c] = F.y;  sm.s.ph1.sub.p1b.y[5][c] = F.z;
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
         if (stid == 0u) {
@@ -2367,14 +2940,20 @@ inline void hs_delassus_spg_reg5_core_mtl(
             for (int c = 0; c < nc; ++c) {
                 int cb = sm.cb[c];
                 if (cb < 0) continue;
-                float3s tO = {sm.s.p1b.y[0][c], sm.s.p1b.y[1][c], sm.s.p1b.y[2][c]};
-                float3s F  = {sm.s.p1b.y[3][c], sm.s.p1b.y[4][c], sm.s.p1b.y[5][c]};
+                float3s tO = {sm.s.ph1.sub.p1b.y[0][c], sm.s.ph1.sub.p1b.y[1][c], sm.s.ph1.sub.p1b.y[2][c]};
+                float3s F  = {sm.s.ph1.sub.p1b.y[3][c], sm.s.ph1.sub.p1b.y[4][c], sm.s.ph1.sub.p1b.y[5][c]};
                 if (cb == acc_cb) {
                     acc_tO = v3_add(acc_tO, tO);
                     acc_F  = v3_add(acc_F,  F);
                 } else {
                     hs_flush_imp_p32_mtl(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                     acc_cb = cb; acc_tO = tO; acc_F = F;
+                }
+                int cb2 = sm.cb2[c];
+                if (cb2 >= 0) {
+                    hs_flush_imp_p32_mtl(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
+                    acc_cb = -1; acc_tO = {0.0f, 0.0f, 0.0f}; acc_F = {0.0f, 0.0f, 0.0f};
+                    hs_flush_imp_p32_mtl(p_pA_w32, l32_e, true, cb2, {-tO.x, -tO.y, -tO.z}, {-F.x, -F.y, -F.z}, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                 }
             }
             hs_flush_imp_p32_mtl(p_pA_w32, l32_e, true, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
@@ -2528,12 +3107,11 @@ kernel void hypersim_epilogue_euler_f32(
 
     const bool valid_e = (e < a.e_end && e < B);
     const int NB = M.nb;
-    const int NU = (M.nq > 0) ? M.nu : HS_NU;
     const int NB6 = NB * 6, NB15 = NB * 15;
     const bool is_free = (M.body_jnt_type[0] == 0);
     const int q0_off = is_free ? 7 : 0;
     const int v0_off = is_free ? 6 : 0;
-    const int cur_min = is_free ? 1 : 0;
+    const int NR = (M.n_free_roots > 0) ? M.n_free_roots : (is_free ? 1 : 0);
     const float dt = M.dt;
     const bool use_mask = (NB <= 128);
     const bool has_lim = (M.jnt_lo != nullptr && M.jnt_hi != nullptr);
@@ -2546,6 +3124,9 @@ kernel void hypersim_epilogue_euler_f32(
     const device int* m_parent   = M.body_parent;
     const device int* m_jnt_type = M.body_jnt_type;
     const device int* m_act_idx  = M.body_act_idx;
+    const device int* m_qadr     = M.body_qpos_adr;
+    const device int* m_vadr     = M.body_dof_adr;
+    const device int* m_ridx     = M.body_root_idx;
 
     const int spg_act = valid_e ? hs_spg_active_ptr(S, B)[e] : 0;
     const bool do_apply = (spg_act != 0);
@@ -2587,6 +3168,8 @@ kernel void hypersim_epilogue_euler_f32(
                     float x0 = cf_c[9], x1 = cf_c[10], x2 = cf_c[11];
                     if (x0 == 0.0f && x1 == 0.0f && x2 == 0.0f) continue;
                     int cb = hs_unpack_cb_mtl(as_type<uint>(cf_c[8]));
+                    int b2_g2 = as_type<int>(cf_c[12]);
+                    int cb2 = (b2_g2 >= 0) ? (b2_g2 & 0xFFFF) : -1;
                     float3s P  = {cf_c[0], cf_c[1], cf_c[2]};
                     float3s nw = {cf_c[4], cf_c[5], cf_c[6]};
                     float3s t1, t2;
@@ -2613,6 +3196,11 @@ kernel void hypersim_epilogue_euler_f32(
                         hs_flush_imp_p32_mtl(p_pA, lane32, use_mask, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
                         acc_cb = cb; acc_tO = tO; acc_F = F;
                     }
+                    if (cb2 >= 0) {
+                        hs_flush_imp_p32_mtl(p_pA, lane32, use_mask, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
+                        acc_cb = -1; acc_tO = {0.0f, 0.0f, 0.0f}; acc_F = {0.0f, 0.0f, 0.0f};
+                        hs_flush_imp_p32_mtl(p_pA, lane32, use_mask, cb2, {-tO.x, -tO.y, -tO.z}, {-F.x, -F.y, -F.z}, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
+                    }
                 }
                 hs_flush_imp_p32_mtl(p_pA, lane32, use_mask, acc_cb, acc_tO, acc_F, act_lo, act_hi, dirty_lo, dirty_hi, m_parent);
             }
@@ -2627,7 +3215,7 @@ kernel void hypersim_epilogue_euler_f32(
             ulong m1 = use_mask ? w_hi : 0ul;
             ulong m0 = use_mask ? w_lo : 0ul;
             int b_lin = NB - 1;
-            while (use_mask ? (m1 || m0) : (b_lin >= cur_min)) {
+            while (use_mask ? (m1 || m0) : (b_lin >= 0)) {
                 int b;
                 bool lane_do;
                 if (!use_mask) {
@@ -2636,16 +3224,17 @@ kernel void hypersim_epilogue_euler_f32(
                     int bi = simd_broadcast_first(63 - hs_clz64(m1));
                     m1 &= ~(1ul << bi);
                     b = 64 + bi;
-                    lane_do = do_apply && (((act_hi >> bi) & 1ul) != 0ul) && (b >= cur_min);
+                    lane_do = do_apply && (((act_hi >> bi) & 1ul) != 0ul);
                 } else {
                     b = simd_broadcast_first(63 - hs_clz64(m0));
                     m0 &= ~(1ul << b);
-                    lane_do = do_apply && (((act_lo >> b) & 1ul) != 0ul) && (b >= cur_min);
+                    lane_do = do_apply && (((act_lo >> b) & 1ul) != 0ul);
                 }
                 if (!lane_do) continue;
                 const uint bu = static_cast<uint>(simd_broadcast_first(b));
-                int p  = simd_broadcast_first(m_parent[bu]);
                 int jt = simd_broadcast_first(m_jnt_type[bu]);
+                if (jt == 0) continue;
+                int p  = simd_broadcast_first(m_parent[bu]);
                 bool has_c_fb = (fb_body == b);
                 bool has_d_fb = (!use_mask) || ((b < 64) ? (((dirty_lo >> b) & 1ul) != 0ul) : (((dirty_hi >> (b - 64)) & 1ul) != 0ul));
                 if (!has_c_fb && !has_d_fb) {
@@ -2677,7 +3266,7 @@ kernel void hypersim_epilogue_euler_f32(
                     }
                 }
                 if (p >= 0) {
-                    if (p == b - 1) {
+                    if (p == b - 1 && m_jnt_type[p] != 0) {
                         for (int k = 0; k < 6; ++k) fb_reg[k] = fb[k];
                         fb_body = p;
                     } else {
@@ -2698,54 +3287,9 @@ kernel void hypersim_epilogue_euler_f32(
         }
 
         if (do_apply) {
-            float dv_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-            if (is_free) {
-                float f0[6];
-                bool has_c0 = (fb_body == 0);
-                bool has_d0 = (!use_mask) || ((dirty_lo & 1ul) != 0ul);
-                for (int k = 0; k < 6; ++k) f0[k] = has_c0 ? fb_reg[k] : 0.0f;
-                if (has_d0) {
-                    for (int k = 0; k < 6; ++k) f0[k] += p_pA[(static_cast<uint>(k) << 5) + lane32];
-                }
-                sym6_cholesky_solve_L_phys32(S.L_root, e, f0, dv_prev);
-                const device float* p_xp = S.xpos  + ((w32 * static_cast<ulong>(NB) * 3ul) << 5);
-                const device float* p_xq = S.xquat + ((w32 * static_cast<ulong>(NB) * 4ul) << 5);
-                float3s x0 = {P32(p_xp, 0), P32(p_xp, 1), P32(p_xp, 2)};
-                float4s q0 = {P32(p_xq, 0), P32(p_xq, 1), P32(p_xq, 2), P32(p_xq, 3)};
-                float3s dw0_w   = {dv_prev[0], dv_prev[1], dv_prev[2]};
-                float3s dv0_O   = {dv_prev[3], dv_prev[4], dv_prev[5]};
-                float3s dvp0    = v3_add(dv0_O, v3_cross(dw0_w, x0));
-                float3s dw0_loc = q_rot_inv(q0, dw0_w);
-                float vx = S.qvel[0ul * B + e] + dvp0.x;
-                float vy = S.qvel[1ul * B + e] + dvp0.y;
-                float vz = S.qvel[2ul * B + e] + dvp0.z;
-                float wx = S.qvel[3ul * B + e] + dw0_loc.x;
-                float wy = S.qvel[4ul * B + e] + dw0_loc.y;
-                float wz = S.qvel[5ul * B + e] + dw0_loc.z;
-                S.qvel[0ul * B + e] = vx; S.qvel[1ul * B + e] = vy; S.qvel[2ul * B + e] = vz;
-                S.qvel[3ul * B + e] = wx; S.qvel[4ul * B + e] = wy; S.qvel[5ul * B + e] = wz;
-                S.qpos[0ul * B + e] = x0.x + dt * vx;
-                S.qpos[1ul * B + e] = x0.y + dt * vy;
-                S.qpos[2ul * B + e] = x0.z + dt * vz;
-                float4s q0_n = q_integrate_local(q0, {wx, wy, wz}, dt);
-                S.qpos[3ul * B + e] = q0_n.w; S.qpos[4ul * B + e] = q0_n.x;
-                S.qpos[5ul * B + e] = q0_n.y; S.qpos[6ul * B + e] = q0_n.z;
-            } else if (m_jnt_type[0] == 1) {
-                int j0 = m_act_idx[0];
-                bool act0 = (!use_mask) || ((act_lo & 1ul) != 0ul);
-                float dq0 = act0 ? P32(p_su, 14) : 0.0f;
-                for (int k = 0; k < 6; ++k) dv_prev[k] = P32(p_su, k) * dq0;
-                float qv0 = clamp(S.qvel[static_cast<ulong>(j0) * B + e] + dq0, -40.0f, 40.0f);
-                float qn0 = S.qpos[static_cast<ulong>(j0) * B + e] + dt * qv0;
-                if (has_lim) {
-                    float lo = M.jnt_lo[j0], hi = M.jnt_hi[j0];
-                    if (qn0 < lo) { qn0 = lo; if (qv0 < 0.0f) qv0 = 0.0f; }
-                    else if (qn0 > hi) { qn0 = hi; if (qv0 > 0.0f) qv0 = 0.0f; }
-                }
-                S.qpos[static_cast<ulong>(j0) * B + e] = qn0;
-                S.qvel[static_cast<ulong>(j0) * B + e] = qv0;
-            }
-            for (int k = 0; k < 6; ++k) p_acc[(static_cast<uint>(k) << 5) + lane32] = dv_prev[k];
+            const device float* p_xp = S.xpos  + ((w32 * static_cast<ulong>(NB) * 3ul) << 5);
+            const device float* p_xq = S.xquat + ((w32 * static_cast<ulong>(NB) * 4ul) << 5);
+            const int nr_eff = (NR > 0) ? NR : 1;
 
             ulong br_lo = M.br_lo, br_hi = M.br_hi;
             ulong ch_lo = M.ch_lo, ch_hi = M.ch_hi;
@@ -2758,41 +3302,87 @@ kernel void hypersim_epilogue_euler_f32(
                         if (pp != bb - 1) {
                             if (pp < 64) br_lo |= (1ul << pp); else br_hi |= (1ul << (pp - 64));
                         }
+                    } else {
+                        if (bb < 64) br_lo |= (1ul << bb); else br_hi |= (1ul << (bb - 64));
                     }
                 }
             }
 
-            for (int b = 1; b < NB; ++b) {
-                int p = m_parent[b];
+            float dv_prev[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            for (int b = 0; b < NB; ++b) {
+                int jt = m_jnt_type[b];
+                int p  = m_parent[b];
                 float dvb[6];
-                if (p < 0) {
-                    for (int k = 0; k < 6; ++k) dvb[k] = 0.0f;
-                } else if (p == b - 1) {
-                    for (int k = 0; k < 6; ++k) dvb[k] = dv_prev[k];
-                } else {
-                    const int sp = m_br_s ? m_br_s[p] : p;
-                    for (int k = 0; k < 6; ++k) dvb[k] = p_acc[(static_cast<ulong>(sp * 6 + k) << 5) + lane32];
-                }
                 const bool has_ch = (!use_mask) || ((b < 64) ? (((ch_lo >> b) & 1ul) != 0ul) : (((ch_hi >> (b - 64)) & 1ul) != 0ul));
-                if (m_jnt_type[b] == 1) {
-                    int j = m_act_idx[b];
-                    const device float* su_b = p_su + static_cast<ulong>(b) * 480ul;
-                    float dot_u = fma(P32(su_b, 6), dvb[0], fma(P32(su_b, 7), dvb[1], fma(P32(su_b, 8), dvb[2],
-                                  fma(P32(su_b, 9), dvb[3], fma(P32(su_b, 10), dvb[4], P32(su_b, 11) * dvb[5])))));
-                    bool act_b = (!use_mask) || ((b < 64) ? (((act_lo >> b) & 1ul) != 0ul) : (((act_hi >> (b - 64)) & 1ul) != 0ul));
-                    float ub = act_b ? P32(su_b, 14) : 0.0f;
-                    float dqj = ub - dot_u;
-                    float qv = clamp(S.qvel[static_cast<ulong>(v0_off + j) * B + e] + dqj, -40.0f, 40.0f);
-                    float qn = S.qpos[static_cast<ulong>(q0_off + j) * B + e] + dt * qv;
-                    if (has_lim) {
-                        float lo = M.jnt_lo[j], hi = M.jnt_hi[j];
-                        if (qn < lo) { qn = lo; if (qv < 0.0f) qv = 0.0f; }
-                        else if (qn > hi) { qn = hi; if (qv > 0.0f) qv = 0.0f; }
+
+                if (jt == 0) {
+                    int qa = m_qadr ? m_qadr[b] : 0;
+                    int va = m_vadr ? m_vadr[b] : 0;
+                    int r  = m_ridx ? m_ridx[b] : 0;
+                    bool has_db = (!use_mask) || ((b < 64) ? (((dirty_lo >> b) & 1ul) != 0ul) : (((dirty_hi >> (b - 64)) & 1ul) != 0ul));
+                    float3s xb = {P32(p_xp, b*3+0), P32(p_xp, b*3+1), P32(p_xp, b*3+2)};
+                    float4s qb = {P32(p_xq, b*4+0), P32(p_xq, b*4+1), P32(p_xq, b*4+2), P32(p_xq, b*4+3)};
+                    float vx = SOA(S.qvel, va + 0, B, e);
+                    float vy = SOA(S.qvel, va + 1, B, e);
+                    float vz = SOA(S.qvel, va + 2, B, e);
+                    float wx = SOA(S.qvel, va + 3, B, e);
+                    float wy = SOA(S.qvel, va + 4, B, e);
+                    float wz = SOA(S.qvel, va + 5, B, e);
+                    if (has_db) {
+                        const device float* pa_b = p_pA + static_cast<ulong>(b) * 192ul;
+                        float fr[6] = {
+                            pa_b[(0u << 5) + lane32], pa_b[(1u << 5) + lane32], pa_b[(2u << 5) + lane32],
+                            pa_b[(3u << 5) + lane32], pa_b[(4u << 5) + lane32], pa_b[(5u << 5) + lane32]
+                        };
+                        sym6_cholesky_solve_L_root_mtl(S.L_root, e, r, nr_eff, fr, dvb);
+                        float3s dwr_w   = {dvb[0], dvb[1], dvb[2]};
+                        float3s dvr_O   = {dvb[3], dvb[4], dvb[5]};
+                        float3s dvpr    = v3_add(dvr_O, v3_cross(dwr_w, xb));
+                        float3s dwr_loc = q_rot_inv(qb, dwr_w);
+                        vx += dvpr.x; vy += dvpr.y; vz += dvpr.z;
+                        wx += dwr_loc.x; wy += dwr_loc.y; wz += dwr_loc.z;
+                        SOA(S.qvel, va + 0, B, e) = vx; SOA(S.qvel, va + 1, B, e) = vy; SOA(S.qvel, va + 2, B, e) = vz;
+                        SOA(S.qvel, va + 3, B, e) = wx; SOA(S.qvel, va + 4, B, e) = wy; SOA(S.qvel, va + 5, B, e) = wz;
+                    } else {
+                        for (int k = 0; k < 6; ++k) dvb[k] = 0.0f;
                     }
-                    S.qpos[static_cast<ulong>(q0_off + j) * B + e] = qn;
-                    S.qvel[static_cast<ulong>(v0_off + j) * B + e] = qv;
-                    if (has_ch) {
-                        for (int k = 0; k < 6; ++k) dvb[k] = fma(P32(su_b, k), dqj, dvb[k]);
+                    SOA(S.qpos, qa + 0, B, e) = xb.x + dt * vx;
+                    SOA(S.qpos, qa + 1, B, e) = xb.y + dt * vy;
+                    SOA(S.qpos, qa + 2, B, e) = xb.z + dt * vz;
+                    float4s qb_n = q_integrate_local(qb, {wx, wy, wz}, dt);
+                    SOA(S.qpos, qa + 3, B, e) = qb_n.w; SOA(S.qpos, qa + 4, B, e) = qb_n.x;
+                    SOA(S.qpos, qa + 5, B, e) = qb_n.y; SOA(S.qpos, qa + 6, B, e) = qb_n.z;
+                } else {
+                    if (p < 0) {
+                        for (int k = 0; k < 6; ++k) dvb[k] = 0.0f;
+                    } else if (p == b - 1) {
+                        for (int k = 0; k < 6; ++k) dvb[k] = dv_prev[k];
+                    } else {
+                        const int sp = m_br_s ? m_br_s[p] : p;
+                        for (int k = 0; k < 6; ++k) dvb[k] = p_acc[(static_cast<ulong>(sp * 6 + k) << 5) + lane32];
+                    }
+                    if (jt == 1) {
+                        int j  = m_act_idx[b];
+                        int qa = m_qadr ? m_qadr[b] : (q0_off + j);
+                        int va = m_vadr ? m_vadr[b] : (v0_off + j);
+                        const device float* su_b = p_su + static_cast<ulong>(b) * 480ul;
+                        float dot_u = fma(P32(su_b, 6), dvb[0], fma(P32(su_b, 7), dvb[1], fma(P32(su_b, 8), dvb[2],
+                                      fma(P32(su_b, 9), dvb[3], fma(P32(su_b, 10), dvb[4], P32(su_b, 11) * dvb[5])))));
+                        bool act_b = (!use_mask) || ((b < 64) ? (((act_lo >> b) & 1ul) != 0ul) : (((act_hi >> (b - 64)) & 1ul) != 0ul));
+                        float ub = act_b ? P32(su_b, 14) : 0.0f;
+                        float dqj = ub - dot_u;
+                        float qv = clamp(SOA(S.qvel, va, B, e) + dqj, -40.0f, 40.0f);
+                        float qn = SOA(S.qpos, qa, B, e) + dt * qv;
+                        if (has_lim) {
+                            float lo = M.jnt_lo[j], hi = M.jnt_hi[j];
+                            if (qn < lo) { qn = lo; if (qv < 0.0f) qv = 0.0f; }
+                            else if (qn > hi) { qn = hi; if (qv > 0.0f) qv = 0.0f; }
+                        }
+                        SOA(S.qpos, qa, B, e) = qn;
+                        SOA(S.qvel, va, B, e) = qv;
+                        if (has_ch) {
+                            for (int k = 0; k < 6; ++k) dvb[k] = fma(P32(su_b, k), dqj, dvb[k]);
+                        }
                     }
                 }
                 if (has_ch) {
@@ -2800,7 +3390,9 @@ kernel void hypersim_epilogue_euler_f32(
                     const bool is_br = (!use_mask) || ((b < 64) ? (((br_lo >> b) & 1ul) != 0ul) : (((br_hi >> (b - 64)) & 1ul) != 0ul));
                     if (is_br) {
                         const int sb = m_br_s ? m_br_s[b] : b;
-                        for (int k = 0; k < 6; ++k) p_acc[(static_cast<ulong>(sb * 6 + k) << 5) + lane32] = dvb[k];
+                        if (sb >= 0) {
+                            for (int k = 0; k < 6; ++k) p_acc[(static_cast<ulong>(sb * 6 + k) << 5) + lane32] = dvb[k];
+                        }
                     }
                 }
             }
@@ -2810,27 +3402,32 @@ kernel void hypersim_epilogue_euler_f32(
 
     if (!valid_e) return;
 
-    if (is_free) {
-        S.qpos[0ul * B + e] += dt * S.qvel[0ul * B + e];
-        S.qpos[1ul * B + e] += dt * S.qvel[1ul * B + e];
-        S.qpos[2ul * B + e] += dt * S.qvel[2ul * B + e];
-        float4s q0_c = {S.qpos[3ul * B + e], S.qpos[4ul * B + e], S.qpos[5ul * B + e], S.qpos[6ul * B + e]};
-        float3s w0_c = {S.qvel[3ul * B + e], S.qvel[4ul * B + e], S.qvel[5ul * B + e]};
-        float4s q0_n = q_integrate_local(q0_c, w0_c, dt);
-        S.qpos[3ul * B + e] = q0_n.w; S.qpos[4ul * B + e] = q0_n.x;
-        S.qpos[5ul * B + e] = q0_n.y; S.qpos[6ul * B + e] = q0_n.z;
-    }
-    if (NU > 0) {
-        for (int j = 0; j < NU; ++j) {
-            float qv = clamp(S.qvel[static_cast<ulong>(v0_off + j) * B + e], -40.0f, 40.0f);
-            float qn = S.qpos[static_cast<ulong>(q0_off + j) * B + e] + dt * qv;
+    for (int b = 0; b < NB; ++b) {
+        int jt = m_jnt_type[b];
+        if (jt == 0) {
+            int qa = m_qadr ? m_qadr[b] : 0;
+            int va = m_vadr ? m_vadr[b] : 0;
+            SOA(S.qpos, qa + 0, B, e) += dt * SOA(S.qvel, va + 0, B, e);
+            SOA(S.qpos, qa + 1, B, e) += dt * SOA(S.qvel, va + 1, B, e);
+            SOA(S.qpos, qa + 2, B, e) += dt * SOA(S.qvel, va + 2, B, e);
+            float4s q0_c = {SOA(S.qpos, qa + 3, B, e), SOA(S.qpos, qa + 4, B, e), SOA(S.qpos, qa + 5, B, e), SOA(S.qpos, qa + 6, B, e)};
+            float3s w0_c = {SOA(S.qvel, va + 3, B, e), SOA(S.qvel, va + 4, B, e), SOA(S.qvel, va + 5, B, e)};
+            float4s q0_n = q_integrate_local(q0_c, w0_c, dt);
+            SOA(S.qpos, qa + 3, B, e) = q0_n.w; SOA(S.qpos, qa + 4, B, e) = q0_n.x;
+            SOA(S.qpos, qa + 5, B, e) = q0_n.y; SOA(S.qpos, qa + 6, B, e) = q0_n.z;
+        } else if (jt == 1) {
+            int j  = m_act_idx[b];
+            int qa = m_qadr ? m_qadr[b] : (q0_off + j);
+            int va = m_vadr ? m_vadr[b] : (v0_off + j);
+            float qv = clamp(SOA(S.qvel, va, B, e), -40.0f, 40.0f);
+            float qn = SOA(S.qpos, qa, B, e) + dt * qv;
             if (has_lim) {
                 float lo = M.jnt_lo[j], hi = M.jnt_hi[j];
                 if (qn < lo) { qn = lo; if (qv < 0.0f) qv = 0.0f; }
                 else if (qn > hi) { qn = hi; if (qv > 0.0f) qv = 0.0f; }
             }
-            S.qpos[static_cast<ulong>(q0_off + j) * B + e] = qn;
-            S.qvel[static_cast<ulong>(v0_off + j) * B + e] = qv;
+            SOA(S.qpos, qa, B, e) = qn;
+            SOA(S.qvel, va, B, e) = qv;
         }
     }
 }
@@ -2872,32 +3469,37 @@ kernel void hypersim_record_contacts_f32(
     int prev_b = -1;
     float3s x_prev = {0.0f, 0.0f, 0.0f};
     float4s q_prev = {1.0f, 0.0f, 0.0f, 0.0f};
+    const device int* m_qadr_r = M.body_qpos_adr;
     for (int b = 0; b < M.nb; ++b) {
+        int p  = M.body_parent[b];
+        int jt = M.body_jnt_type[b];
         float3s xb;
         float4s qb;
-        if (b == 0) {
-            if (is_free) {
-                xb = {SOA(S.qpos, 0, B, e), SOA(S.qpos, 1, B, e), SOA(S.qpos, 2, B, e)};
-                qb = q_norm({SOA(S.qpos, 3, B, e), SOA(S.qpos, 4, B, e), SOA(S.qpos, 5, B, e), SOA(S.qpos, 6, B, e)});
+        if (p < 0) {
+            if (jt == 0) {
+                int qa = m_qadr_r ? m_qadr_r[b] : 0;
+                xb = {SOA(S.qpos, qa + 0, B, e), SOA(S.qpos, qa + 1, B, e), SOA(S.qpos, qa + 2, B, e)};
+                qb = q_norm({SOA(S.qpos, qa + 3, B, e), SOA(S.qpos, qa + 4, B, e), SOA(S.qpos, qa + 5, B, e), SOA(S.qpos, qa + 6, B, e)});
             } else {
-                xb = {M.body_pos[0], M.body_pos[1], M.body_pos[2]};
-                float4s qf = {M.body_quat[0], M.body_quat[1], M.body_quat[2], M.body_quat[3]};
-                if (M.body_jnt_type[0] == 1) {
-                    int j = M.body_act_idx[0];
-                    qb = q_norm(q_mul(qf, q_from_axis_angle({M.jnt_axis[0], M.jnt_axis[1], M.jnt_axis[2]}, SOA(S.qpos, j, B, e))));
+                xb = {M.body_pos[b*3+0], M.body_pos[b*3+1], M.body_pos[b*3+2]};
+                float4s qf = {M.body_quat[b*4+0], M.body_quat[b*4+1], M.body_quat[b*4+2], M.body_quat[b*4+3]};
+                if (jt == 1) {
+                    int j  = M.body_act_idx[b];
+                    int qa = m_qadr_r ? m_qadr_r[b] : (q0_off + j);
+                    qb = q_norm(q_mul(qf, q_from_axis_angle({M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]}, SOA(S.qpos, qa, B, e))));
                 } else {
                     qb = q_norm(qf);
                 }
             }
         } else {
-            int p = M.body_parent[b];
             float3s xp = (p == prev_b) ? x_prev : float3s{P32(p_xpos, p*3+0), P32(p_xpos, p*3+1), P32(p_xpos, p*3+2)};
             float4s qp = (p == prev_b) ? q_prev : float4s{P32(p_xquat, p*4+0), P32(p_xquat, p*4+1), P32(p_xquat, p*4+2), P32(p_xquat, p*4+3)};
             xb = v3_add(xp, q_rot(qp, {M.body_pos[b*3+0], M.body_pos[b*3+1], M.body_pos[b*3+2]}));
             float4s qf = q_mul(qp, {M.body_quat[b*4+0], M.body_quat[b*4+1], M.body_quat[b*4+2], M.body_quat[b*4+3]});
-            if (M.body_jnt_type[b] == 1) {
-                int j = M.body_act_idx[b];
-                qb = q_norm(q_mul(qf, q_from_axis_angle({M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]}, SOA(S.qpos, q0_off + j, B, e))));
+            if (jt == 1) {
+                int j  = M.body_act_idx[b];
+                int qa = m_qadr_r ? m_qadr_r[b] : (q0_off + j);
+                qb = q_norm(q_mul(qf, q_from_axis_angle({M.jnt_axis[b*3+0], M.jnt_axis[b*3+1], M.jnt_axis[b*3+2]}, SOA(S.qpos, qa, B, e))));
             } else {
                 qb = q_norm(qf);
             }
