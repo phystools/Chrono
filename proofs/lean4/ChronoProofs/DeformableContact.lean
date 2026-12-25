@@ -301,5 +301,211 @@ theorem twoWay_multiContact_momentum_conserved {n : Nat}
       funext i; exact twoWay_angular_momentum_conserved (r i) (J i)
     rw [h, vsum_zero]
 
+/-! ### 4. Conservative CTA Tile-AABB Culling & Atomic-Free Vertex-Gather Cloth Aero -/
+
+/-- Absolute value `|x| = max(x, -x)` in `ChronoReal R`. -/
+def rabs (x : R) : R := rmax x (-x)
+
+/-- Strict 1D separation of intervals `[aMin, aMax]` and `[bMin, bMax]`. -/
+def intervalDisjoint1D (aMin aMax bMin bMax : R) : Prop :=
+  aMax < bMin ∨ bMax < aMin
+
+theorem r_lt_of_lt_of_le {a b c : R} (h1 : a < b) (h2 : b ≤ c) : a < c := by
+  have hle : a ≤ c := r_le_trans (r_le_of_lt h1) h2
+  apply r_lt_of_le_of_ne hle
+  intro heq
+  rw [← heq] at h2
+  exact r_not_le_of_lt h1 h2
+
+theorem r_lt_of_le_of_lt {a b c : R} (h1 : a ≤ b) (h2 : b < c) : a < c := by
+  have hle : a ≤ c := r_le_trans h1 (r_le_of_lt h2)
+  apply r_lt_of_le_of_ne hle
+  intro heq
+  rw [heq] at h1
+  exact r_not_le_of_lt h2 h1
+
+theorem r_add_lt_add_right {a b : R} (h : a < b) (c : R) : a + c < b + c := by
+  apply r_lt_of_le_of_ne (r_add_le_add_right (r_le_of_lt h) c)
+  intro heq
+  have h1 : a = b := by
+    have h2 := congrArg (fun x => x + (-c)) heq
+    rw [r_add_assoc, r_add_assoc, r_add_right_neg, r_add_zero, r_add_zero] at h2
+    exact h2
+  exact r_ne_of_lt h h1
+
+theorem intervalDisjoint1D_sep {p c ext ctaMin ctaMax h : R}
+    (hlo : ctaMin ≤ p) (hhi : p ≤ ctaMax)
+    (hdisj : intervalDisjoint1D (c - ext) (c + ext) (ctaMin - h) (ctaMax + h)) :
+    ext + h < rabs (p - c) := by
+  unfold rabs
+  cases hdisj with
+  | inl hlt =>
+    have h1 : c + ext < p - h := r_lt_of_lt_of_le hlt (r_add_le_add_right hlo (-h))
+    have h2 : (c + ext) + (h + -c) < (p - h) + (h + -c) := r_add_lt_add_right h1 (h + -c)
+    have hlhs' : (c + ext) + (h + -c) = ext + h := by
+      rw [r_add_comm h (-c), ← r_add_assoc (c + ext) (-c) h,
+          r_add_comm c ext, r_add_assoc ext c (-c), r_add_right_neg, r_add_zero]
+    have hrhs' : (p - h) + (h + -c) = p - c := by
+      rw [r_sub_eq_add_neg, r_sub_eq_add_neg, ← r_add_assoc (p + -h) h (-c),
+          r_add_assoc p (-h) h, r_add_left_neg, r_add_zero]
+    rw [hlhs', hrhs'] at h2
+    exact r_lt_of_lt_of_le h2 (r_le_rmax_left (p - c) (-(p - c)))
+  | inr hlt =>
+    have h1 : p + h < c - ext := r_lt_of_le_of_lt (r_add_le_add_right hhi h) hlt
+    have h2 : (p + h) + (ext + -p) < (c - ext) + (ext + -p) := r_add_lt_add_right h1 (ext + -p)
+    have hlhs' : (p + h) + (ext + -p) = ext + h := by
+      rw [r_add_comm ext (-p), ← r_add_assoc (p + h) (-p) ext,
+          r_add_comm p h, r_add_assoc h p (-p), r_add_right_neg, r_add_zero, r_add_comm]
+    have hrhs' : (c - ext) + (ext + -p) = -(p - c) := by
+      have hsub : (c - ext) + (ext + -p) = c + -p := by
+        rw [r_sub_eq_add_neg, ← r_add_assoc (c + -ext) ext (-p),
+            r_add_assoc c (-ext) ext, r_add_left_neg, r_add_zero]
+      rw [hsub]
+      symm
+      apply r_neg_eq_of_add_eq_zero
+      rw [r_sub_eq_add_neg, r_add_assoc, ← r_add_assoc (-c) c (-p),
+          r_add_left_neg, r_zero_add, r_add_right_neg]
+    rw [hlhs', hrhs'] at h2
+    exact r_lt_of_lt_of_le h2 (r_le_rmax_right (p - c) (-(p - c)))
+
+theorem axis_sep_implies_no_contact {px cx ex ctaMin ctaMax h phi : R}
+    (hlo : ctaMin ≤ px) (hhi : px ≤ ctaMax)
+    (hsdf : rabs (px - cx) - ex ≤ phi)
+    (hdisj : intervalDisjoint1D (cx - ex) (cx + ex) (ctaMin - h) (ctaMax + h)) :
+    h < phi ∧ h - phi < (0 : R) := by
+  have hsep : ex + h < rabs (px - cx) := intervalDisjoint1D_sep hlo hhi hdisj
+  have h1 : (ex + h) + (-ex) < rabs (px - cx) + (-ex) := r_add_lt_add_right hsep (-ex)
+  have hlhs : (ex + h) + (-ex) = h := by
+    rw [r_add_comm ex h, r_add_assoc, r_add_right_neg, r_add_zero]
+  rw [hlhs] at h1
+  have hlt : h < phi := r_lt_of_lt_of_le h1 hsdf
+  have hpen : h - phi < (0 : R) := by
+    have h2 := r_add_lt_add_right hlt (-phi)
+    rw [r_add_right_neg] at h2
+    exact h2
+  exact ⟨hlt, hpen⟩
+
+/-- Formal soundness of SMEM Tile-AABB Culling in `chrono_soft_contact_f32`:
+    If vertex `p` lies inside the CTA AABB `[ctaMin, ctaMax]`, the primitive SDF satisfies the
+    1-Lipschitz coordinate bounds `|p_k - c_k| - ext_k ≤ phi` (`k ∈ {x, y, z}`), and the rigid
+    world AABB `[c - ext, c + ext]` is strictly separated from the `halfThick`-expanded CTA AABB
+    along ANY coordinate axis, then `halfThick < phi` (penetration `halfThick - phi < 0`),
+    proving SMEM tile culling NEVER drops an active contact. -/
+theorem aabbCull_sdf_conservative
+    {p c ext ctaMin ctaMax : Vec3 R} {halfThick phi : R}
+    (hpMin : ctaMin.x ≤ p.x ∧ ctaMin.y ≤ p.y ∧ ctaMin.z ≤ p.z)
+    (hpMax : p.x ≤ ctaMax.x ∧ p.y ≤ ctaMax.y ∧ p.z ≤ ctaMax.z)
+    (hsdf  : rabs (p.x - c.x) - ext.x ≤ phi ∧
+             rabs (p.y - c.y) - ext.y ≤ phi ∧
+             rabs (p.z - c.z) - ext.z ≤ phi)
+    (hcull : intervalDisjoint1D (c.x - ext.x) (c.x + ext.x) (ctaMin.x - halfThick) (ctaMax.x + halfThick) ∨
+             intervalDisjoint1D (c.y - ext.y) (c.y + ext.y) (ctaMin.y - halfThick) (ctaMax.y + halfThick) ∨
+             intervalDisjoint1D (c.z - ext.z) (c.z + ext.z) (ctaMin.z - halfThick) (ctaMax.z + halfThick)) :
+    halfThick < phi ∧ halfThick - phi < (0 : R) := by
+  cases hcull with
+  | inl hx => exact axis_sep_implies_no_contact hpMin.1 hpMax.1 hsdf.1 hx
+  | inr hyz =>
+    cases hyz with
+    | inl hy => exact axis_sep_implies_no_contact hpMin.2.1 hpMax.2.1 hsdf.2.1 hy
+    | inr hz => exact axis_sep_implies_no_contact hpMin.2.2 hpMax.2.2 hsdf.2.2 hz
+
+/-- Scalar multiplication of a 3D vector in `ChronoReal R`. -/
+def vscale (s : R) (a : Vec3 R) : Vec3 R :=
+  ⟨s * a.x, s * a.y, s * a.z⟩
+
+/-- Constant `3 = 1 + 1 + 1` in `ChronoReal R` (strictly positive, hence invertible). -/
+def rthree : R := ((1 : R) + (1 : R)) + (1 : R)
+
+theorem rthree_ne_zero : (rthree : R) ≠ (0 : R) := by
+  unfold rthree
+  have h2pos : (0 : R) < (1 : R) + (1 : R) :=
+    r_add_pos_of_pos_of_nonneg r_zero_lt_one r_zero_le_one
+  have h3pos : (0 : R) < ((1 : R) + (1 : R)) + (1 : R) :=
+    r_add_pos_of_pos_of_nonneg h2pos r_zero_le_one
+  exact r_ne_of_gt h3pos
+
+theorem vscale_three_thirds (F : Vec3 R) :
+    vadd (vadd (vscale (rinv rthree) F) (vscale (rinv rthree) F)) (vscale (rinv rthree) F) = F := by
+  cases F with | mk fx fy fz =>
+  unfold vadd vscale
+  have hcomp : ∀ x : R, ((rinv rthree * x) + (rinv rthree * x)) + (rinv rthree * x) = x := by
+    intro x
+    have h1 : (rinv rthree * x) + (rinv rthree * x) = ((1 : R) + (1 : R)) * (rinv rthree * x) := by
+      rw [r_right_distrib (1 : R) (1 : R) (rinv rthree * x), r_one_mul]
+    have h2 : (((1 : R) + (1 : R)) * (rinv rthree * x)) + (rinv rthree * x) =
+              (((1 : R) + (1 : R)) + (1 : R)) * (rinv rthree * x) := by
+      rw [r_right_distrib ((1 : R) + (1 : R)) (1 : R) (rinv rthree * x), r_one_mul]
+    rw [h1, h2]
+    change rthree * (rinv rthree * x) = x
+    rw [← r_mul_assoc, r_mul_inv_cancel rthree_ne_zero, r_one_mul]
+  simp only [Vec3.mk.injEq]
+  exact ⟨hcomp fx, hcomp fy, hcomp fz⟩
+
+theorem vsum_swap : ∀ {m n : Nat} (M : Fin m → Fin n → Vec3 R),
+    vsum (fun i : Fin m => vsum (fun j : Fin n => M i j)) =
+    vsum (fun j : Fin n => vsum (fun i : Fin m => M i j))
+  | 0, n, _ => by
+    change (vzero : Vec3 R) = vsum (fun _ : Fin n => (vzero : Vec3 R))
+    exact (@vsum_zero R _ n).symm
+  | m + 1, n, M => by
+    have hL : vsum (fun i : Fin (m + 1) => vsum (fun j : Fin n => M i j)) =
+              vadd (vsum (fun j : Fin n => M 0 j))
+                   (vsum (fun i : Fin m => vsum (fun j : Fin n => M i.succ j))) := rfl
+    rw [hL, vsum_swap (fun i j => M i.succ j), vsum_add]
+    rfl
+
+theorem vsum_ite_eq : ∀ {V : Nat} (k : Fin V) (x : Vec3 R),
+    vsum (fun v : Fin V => if k = v then x else vzero) = x
+  | 0, k, _ => Fin.elim0 k
+  | V + 1, k, x => by
+    cases k using Fin.cases with
+    | zero =>
+      change vadd (if (0 : Fin (V + 1)) = 0 then x else vzero)
+                  (vsum (fun i : Fin V => if (0 : Fin (V + 1)) = i.succ then x else vzero)) = x
+      simp only [ite_true]
+      have htail : (fun i : Fin V => if (0 : Fin (V + 1)) = i.succ then x else vzero) =
+                   (fun _ : Fin V => (vzero : Vec3 R)) := by
+        funext i
+        have hne : (0 : Fin (V + 1)) ≠ i.succ := (Fin.succ_ne_zero i).symm
+        simp only [hne, ite_false]
+      rw [htail, vsum_zero, vadd_vzero]
+    | succ k' =>
+      change vadd (if k'.succ = (0 : Fin (V + 1)) then x else vzero)
+                  (vsum (fun i : Fin V => if k'.succ = i.succ then x else vzero)) = x
+      simp only [Fin.succ_ne_zero, ite_false]
+      have htail : (fun i : Fin V => if k'.succ = i.succ then x else vzero) =
+                   (fun i : Fin V => if k' = i then x else vzero) := by
+        funext i
+        simp only [Fin.succ_inj]
+      rw [htail, vsum_ite_eq k' x, vzero_vadd]
+
+/-- Atomic-free vertex-gather aerodynamic force at vertex `v` (`chrono_cloth_aero_gather_f32`):
+    gathers `F_tri / 3` from every incident triangle corner `(t, c)` with `vertex(t, c) = v`. -/
+def vertexAeroGather {V Tr : Nat}
+    (va vb vc : Fin Tr → Fin V) (fTri : Fin Tr → Vec3 R) (v : Fin V) : Vec3 R :=
+  vsum (fun t : Fin Tr =>
+    let f3 := vscale (rinv rthree) (fTri t)
+    vadd (vadd (if va t = v then f3 else vzero)
+               (if vb t = v then f3 else vzero))
+         (if vc t = v then f3 else vzero))
+
+/-- Exact total aerodynamic force conservation of atomic-free vertex-gather (`chrono_cloth_aero_gather_f32`)
+    vs triangle-scatter (`chrono_cloth_aero_f32`): summing gathered vertex forces over all `V` vertices
+    equals the exact sum of all `Tr` triangle aerodynamic forces (`∑_v F_gather(v) = ∑_t F_tri(t)`). -/
+theorem clothAeroGather_force_conservation {V Tr : Nat}
+    (va vb vc : Fin Tr → Fin V) (fTri : Fin Tr → Vec3 R) :
+    vsum (vertexAeroGather va vb vc fTri) = vsum fTri := by
+  unfold vertexAeroGather
+  rw [vsum_swap]
+  have htri : (fun t : Fin Tr =>
+      vsum (fun v : Fin V =>
+        vadd (vadd (if va t = v then vscale (rinv rthree) (fTri t) else vzero)
+                   (if vb t = v then vscale (rinv rthree) (fTri t) else vzero))
+             (if vc t = v then vscale (rinv rthree) (fTri t) else vzero))) = fTri := by
+    funext t
+    rw [← vsum_add, ← vsum_add, vsum_ite_eq (va t), vsum_ite_eq (vb t), vsum_ite_eq (vc t)]
+    exact vscale_three_thirds (fTri t)
+  rw [htri]
+
 end DeformableContact
 end ChronoProofs

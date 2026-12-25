@@ -229,8 +229,15 @@ def _pick_metal_module(
     runtime `.metal` JIT + `MTLBinaryArchive` unlock native BF16, Metal 4, and MPP matmul.
     """
     metal_dir = NATIVE_DIR / "metal"
-    prefix = "chrono_physics" if kind == "physics" else "chrono_all"
-    src = metal_dir / ("gpu_physics.metal" if kind == "physics" else "chrono_all.metal")
+    if kind == "physics":
+        prefix = "chrono_physics"
+        src = metal_dir / "gpu_physics.metal"
+    elif kind == "blas":
+        prefix = "chrono_blas"
+        src = metal_dir / "gpu_blas.metal"
+    else:
+        prefix = "chrono_all"
+        src = metal_dir / "chrono_all.metal"
     generic_lib = NATIVE_DIR / f"{prefix}_metal.metallib"
 
     apple_family = detect_apple_gpu_family(profile, arch_name)
@@ -265,7 +272,7 @@ def _pick_metal_module(
 
 
 def _pick_cuda_module(kind: str, arch_name: str = "") -> Path:
-    prefix = "chrono_physics" if kind == "physics" else "chrono_all"
+    prefix = "chrono_physics" if kind == "physics" else ("chrono_blas" if kind == "blas" else "chrono_all")
     cands: list[Path] = []
     if arch_name:
         cands.append(NATIVE_DIR / f"{prefix}_{arch_name}.cubin")
@@ -281,7 +288,7 @@ def _pick_cuda_module(kind: str, arch_name: str = "") -> Path:
 
 
 def _pick_rocm_module(kind: str, arch_name: str = "") -> Path:
-    prefix = "chrono_physics" if kind == "physics" else "chrono_all"
+    prefix = "chrono_physics" if kind == "physics" else ("chrono_blas" if kind == "blas" else "chrono_all")
     cands: list[Path] = []
     if arch_name:
         cands.append(NATIVE_DIR / f"{prefix}_{arch_name}.hsaco")

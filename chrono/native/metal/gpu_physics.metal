@@ -1122,8 +1122,16 @@ kernel void hypersim_narrowphase_f32(
                 float pair_mg = 0.0f;
                 if (pass == 1) {
                     if (M.n_rw_pairs > 0 && M.rw_rg != nullptr && M.rw_wg != nullptr) {
-                        for (int ri = 0; ri < M.n_rw_pairs; ++ri) {
-                            if (M.rw_rg[ri] == g && M.rw_wg[ri] == oi) { rw_pid = ri; break; }
+                        const uint target = (static_cast<uint>(g) << 16) | (static_cast<uint>(oi) & 0xFFFFu);
+                        int lo = 0, hi = M.n_rw_pairs;
+                        while (lo < hi) {
+                            int mid = (lo + hi) >> 1;
+                            uint mk = (static_cast<uint>(M.rw_rg[mid]) << 16) | (static_cast<uint>(M.rw_wg[mid]) & 0xFFFFu);
+                            if (mk < target) lo = mid + 1;
+                            else             hi = mid;
+                        }
+                        if (lo < M.n_rw_pairs && M.rw_rg[lo] == g && M.rw_wg[lo] == oi) {
+                            rw_pid = lo;
                         }
                     }
                     if (rw_pid >= 0) {
@@ -1268,27 +1276,49 @@ kernel void hypersim_narrowphase_f32(
         }
     }
     if (M.n_dyn_pairs > 0 && M.dp_g1 != nullptr && M.dp_g2 != nullptr) {
+        int last_b1 = -1;
+        float3s xb1 = {0.0f, 0.0f, 0.0f};
+        float4s qb1 = {1.0f, 0.0f, 0.0f, 0.0f};
+        int last_g1 = -1;
+        float3s p1 = {0.0f, 0.0f, 0.0f};
+        float4s q1 = {1.0f, 0.0f, 0.0f, 0.0f};
+        int t1 = 0;
+        float3s sz1 = {0.0f, 0.0f, 0.0f};
+        float r1 = 0.0f;
+        bool q1_valid = false;
         for (int pi = 0; pi < M.n_dyn_pairs; ++pi) {
             int g1 = M.dp_g1[pi], g2 = M.dp_g2[pi];
             int b1 = M.rg_body[g1], b2 = M.rg_body[g2];
-            float3s xb1 = {P32(p_xpos_n, b1*3+0), P32(p_xpos_n, b1*3+1), P32(p_xpos_n, b1*3+2)};
-            float4s qb1 = {P32(p_xquat_n, b1*4+0), P32(p_xquat_n, b1*4+1), P32(p_xquat_n, b1*4+2), P32(p_xquat_n, b1*4+3)};
+            if (b1 != last_b1) {
+                xb1 = {P32(p_xpos_n, b1*3+0), P32(p_xpos_n, b1*3+1), P32(p_xpos_n, b1*3+2)};
+                qb1 = {P32(p_xquat_n, b1*4+0), P32(p_xquat_n, b1*4+1), P32(p_xquat_n, b1*4+2), P32(p_xquat_n, b1*4+3)};
+                last_b1 = b1;
+                last_g1 = -1;
+            }
+            if (g1 != last_g1) {
+                float3s gp1 = {M.rg_pos[g1*3+0], M.rg_pos[g1*3+1], M.rg_pos[g1*3+2]};
+                p1 = (gp1.x == 0.0f && gp1.y == 0.0f && gp1.z == 0.0f) ? xb1 : v3_add(xb1, q_rot(qb1, gp1));
+                t1 = M.rg_type[g1];
+                sz1 = {M.rg_size[g1*3+0], M.rg_size[g1*3+1], M.rg_size[g1*3+2]};
+                r1 = (t1 == 2) ? sz1.x : ((t1 == 6) ? (sz1.x + sz1.y + sz1.z) : (sz1.x + sz1.y));
+                q1_valid = false;
+                last_g1 = g1;
+            }
             float3s xb2 = {P32(p_xpos_n, b2*3+0), P32(p_xpos_n, b2*3+1), P32(p_xpos_n, b2*3+2)};
             float4s qb2 = {P32(p_xquat_n, b2*4+0), P32(p_xquat_n, b2*4+1), P32(p_xquat_n, b2*4+2), P32(p_xquat_n, b2*4+3)};
-            float3s gp1 = {M.rg_pos[g1*3+0], M.rg_pos[g1*3+1], M.rg_pos[g1*3+2]};
             float3s gp2 = {M.rg_pos[g2*3+0], M.rg_pos[g2*3+1], M.rg_pos[g2*3+2]};
-            float3s p1 = (gp1.x == 0.0f && gp1.y == 0.0f && gp1.z == 0.0f) ? xb1 : v3_add(xb1, q_rot(qb1, gp1));
             float3s p2 = (gp2.x == 0.0f && gp2.y == 0.0f && gp2.z == 0.0f) ? xb2 : v3_add(xb2, q_rot(qb2, gp2));
-            int t1 = M.rg_type[g1], t2 = M.rg_type[g2];
-            float3s sz1 = {M.rg_size[g1*3+0], M.rg_size[g1*3+1], M.rg_size[g1*3+2]};
+            int t2 = M.rg_type[g2];
             float3s sz2 = {M.rg_size[g2*3+0], M.rg_size[g2*3+1], M.rg_size[g2*3+2]};
-            float r1 = (t1 == 2) ? sz1.x : ((t1 == 6) ? (sz1.x + sz1.y + sz1.z) : (sz1.x + sz1.y));
             float r2 = (t2 == 2) ? sz2.x : ((t2 == 6) ? (sz2.x + sz2.y + sz2.z) : (sz2.x + sz2.y));
             float mg = M.dp_margin ? M.dp_margin[pi] : 0.0f;
             float rlim = r1 + r2 + fmax(mg, 0.0f);
             float3s dc = v3_sub(p1, p2);
             if (v3_dot(dc, dc) >= rlim * rlim) continue;
-            float4s q1 = (t1 == 2) ? qb1 : q_mul(qb1, {M.rg_quat[g1*4+0], M.rg_quat[g1*4+1], M.rg_quat[g1*4+2], M.rg_quat[g1*4+3]});
+            if (!q1_valid) {
+                q1 = (t1 == 2) ? qb1 : q_mul(qb1, {M.rg_quat[g1*4+0], M.rg_quat[g1*4+1], M.rg_quat[g1*4+2], M.rg_quat[g1*4+3]});
+                q1_valid = true;
+            }
             float4s q2 = (t2 == 2) ? qb2 : q_mul(qb2, {M.rg_quat[g2*4+0], M.rg_quat[g2*4+1], M.rg_quat[g2*4+2], M.rg_quat[g2*4+3]});
             BoxObbHitMtl h = rob_geom_vs_rob_geom_mtl(t1, p1, q1, sz1, t2, p2, q2, sz2, mg);
             if (h.d > 0.0f) {
@@ -1381,6 +1411,11 @@ struct alignas(16) HsDelassusRegTG {
             float               p_sc[NC_PAD];
             float               cf[NC_PAD];
         } p2;
+        struct {
+            int  hkey[64];
+            uint wsk_mask[64];
+            uint ck_mask[64];
+        } ws_hash;
     } s;
 
     int   red_i[4];
@@ -2004,42 +2039,86 @@ inline void hs_delassus_spg_reg_core(
 
     bool use_ws = false;
     if (prev_nc > 0) {
-        threadgroup int* s_wsk  = reinterpret_cast<threadgroup int*>(sm.s.p2.sf);
-        threadgroup int* s_ckey = (BLK_T >= 64) ? (s_wsk + 32) : reinterpret_cast<threadgroup int*>(sm.s.p2.x);
-        if (static_cast<int>(tid) < nc) s_ckey[tid] = my_ckey;
-        if (static_cast<int>(tid) < prev_nc) s_wsk[tid] = *hs_wsk_ptr_mtl(S, e, static_cast<int>(tid));
         hs_blk_sync<N_WARPS>();
 
-        const bool key_ok = (static_cast<int>(tid) >= nc) || (static_cast<int>(tid) < prev_nc && s_wsk[tid] == my_ckey);
-        const bool exact_order = (prev_nc == nc) && (hs_simd_ballot32(key_ok) == 0xFFFFFFFFu);
-
         float x0 = 0.0f, x1 = 0.0f, x2 = 0.0f, my_ws_n2 = 0.0f;
-        if (static_cast<int>(tid) < nc) {
-            int c = static_cast<int>(tid);
+        if (wid == 0u) {
+            const int my_wsk = (static_cast<int>(tid) < prev_nc) ? *hs_wsk_ptr_mtl(S, e, static_cast<int>(tid)) : 0;
+            const bool key_ok = (static_cast<int>(tid) >= nc) || (static_cast<int>(tid) < prev_nc && my_wsk == my_ckey);
+            const bool exact_order = (prev_nc == nc) && (hs_simd_ballot32(key_ok) == 0xFFFFFFFFu);
+
             int match_k = -1;
             if (exact_order) {
-                match_k = c;
+                if (static_cast<int>(tid) < nc) match_k = static_cast<int>(tid);
             } else {
-                int rank_c = 0;
-                for (int p = 0; p < c; ++p) {
-                    if (s_ckey[p] == my_ckey) ++rank_c;
+                sm.s.ws_hash.wsk_mask[tid]       = 0u;
+                sm.s.ws_hash.wsk_mask[tid + 32u] = 0u;
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+
+                uint slot = (static_cast<uint>(my_wsk) * 2654435761u) >> 26;
+                bool ins_act = (static_cast<int>(tid) < prev_nc);
+                while (hs_simd_ballot32(ins_act) != 0u) {
+                    uint same = hs_simd_ballot32(ins_act);
+                    const uint s_key = ins_act ? slot : 0u;
+                    for (int bit_i = 0; bit_i < 6; ++bit_i) {
+                        const uint bm = hs_simd_ballot32(ins_act && (((s_key >> bit_i) & 1u) != 0u));
+                        same &= (((s_key >> bit_i) & 1u) != 0u) ? bm : ~bm;
+                    }
+                    if (ins_act && sm.s.ws_hash.wsk_mask[slot] == 0u && tid == ctz(same)) {
+                        sm.s.ws_hash.hkey[slot] = my_wsk;
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    const bool matched = ins_act && (sm.s.ws_hash.hkey[slot] == my_wsk);
+                    const uint m_all = hs_simd_ballot32(matched);
+                    if (matched) {
+                        const uint match_here = same & m_all;
+                        if (tid == ctz(match_here)) {
+                            sm.s.ws_hash.wsk_mask[slot] |= match_here;
+                        }
+                        ins_act = false;
+                    } else if (ins_act) {
+                        slot = (slot + 1u) & 63u;
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
                 }
-                int seen = 0;
-                for (int k = 0; k < prev_nc; ++k) {
-                    if (s_wsk[k] == my_ckey) {
-                        if (seen == rank_c) { match_k = k; break; }
-                        ++seen;
+
+                int match_slot = -1;
+                if (static_cast<int>(tid) < nc) {
+                    uint s = (static_cast<uint>(my_ckey) * 2654435761u) >> 26;
+                    for (int probe = 0; probe < 64; ++probe) {
+                        if (sm.s.ws_hash.wsk_mask[s] == 0u) break;
+                        if (sm.s.ws_hash.hkey[s] == my_ckey) { match_slot = static_cast<int>(s); break; }
+                        s = (s + 1u) & 63u;
+                    }
+                }
+                const bool found = (match_slot >= 0);
+                uint same_c = hs_simd_ballot32(found);
+                const uint ms_u = found ? static_cast<uint>(match_slot) : 0u;
+                for (int bit_i = 0; bit_i < 6; ++bit_i) {
+                    const uint bm = hs_simd_ballot32(found && (((ms_u >> bit_i) & 1u) != 0u));
+                    same_c &= (((ms_u >> bit_i) & 1u) != 0u) ? bm : ~bm;
+                }
+                if (found) {
+                    const int rank_c = static_cast<int>(popcount(same_c & ((1u << tid) - 1u)));
+                    uint wm = sm.s.ws_hash.wsk_mask[match_slot];
+                    for (int r = 0; r < rank_c && wm != 0u; ++r) {
+                        wm &= (wm - 1u);
+                    }
+                    if (wm != 0u) {
+                        match_k = static_cast<int>(ctz(wm));
                     }
                 }
             }
-            if (match_k >= 0) {
-                const device float* p_wsl_k = hs_wsl_ptr_mtl(S, e, match_k);
-                x0 = p_wsl_k[0];
-                x1 = p_wsl_k[1];
-                x2 = p_wsl_k[2];
-                hs_proj_cone_3(my_mu, x0, x1, x2);
+            if (static_cast<int>(tid) < nc) {
+                if (match_k >= 0) {
+                    const device float* p_wsl_k = hs_wsl_ptr_mtl(S, e, match_k);
+                    x0 = p_wsl_k[0];
+                    x1 = p_wsl_k[1];
+                    x2 = p_wsl_k[2];
+                    hs_proj_cone_3(my_mu, x0, x1, x2);
+                }
+                my_ws_n2 = fma(x0, x0, fma(x1, x1, x2 * x2));
             }
-            my_ws_n2 = fma(x0, x0, fma(x1, x1, x2 * x2));
         }
         hs_blk_sync<N_WARPS>();
         sm.s.p2.x[tid] = 0.0f;
@@ -2314,6 +2393,10 @@ struct HsDelassusReg5TG {
             float             p_sc[6];
             float             cf[6];
         } p2;
+        struct {
+            int wsk[32];
+            int ckey[6];
+        } ws_buf;
     } s;
 };
 
@@ -2743,14 +2826,14 @@ inline void hs_delassus_spg_reg5_core_mtl(
 
     bool use_ws = false;
     if (prev_nc > 0) {
-        threadgroup int* s_ckey = reinterpret_cast<threadgroup int*>(sm.s.p2.sf);
-        threadgroup int* s_wsk  = reinterpret_cast<threadgroup int*>(sm.s.p2.x);
-        if (static_cast<int>(stid) < nc) s_ckey[stid] = my_ckey;
-        if (static_cast<int>(stid) < prev_nc) s_wsk[stid] = *hs_wsk_ptr_mtl(S, e, static_cast<int>(stid));
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (static_cast<int>(stid) < nc) sm.s.ws_buf.ckey[stid] = my_ckey;
+        if (static_cast<int>(stid) < prev_nc) sm.s.ws_buf.wsk[stid] = *hs_wsk_ptr_mtl(S, e, static_cast<int>(stid));
+        if (static_cast<int>(stid + 16u) < prev_nc) sm.s.ws_buf.wsk[stid + 16u] = *hs_wsk_ptr_mtl(S, e, static_cast<int>(stid + 16u));
         simdgroup_barrier(mem_flags::mem_threadgroup);
 
         const bool exact_order = (prev_nc == nc) &&
-            (hs_sw16_ballot_mtl(static_cast<int>(stid) >= nc || s_wsk[stid] == my_ckey, half_in_w32) == 0xFFFFu);
+            (hs_sw16_ballot_mtl(static_cast<int>(stid) >= nc || sm.s.ws_buf.wsk[stid] == my_ckey, half_in_w32) == 0xFFFFu);
 
         float x0 = 0.0f, x1 = 0.0f, x2 = 0.0f, my_ws_n2 = 0.0f;
         if (static_cast<int>(stid) < nc) {
@@ -2761,12 +2844,11 @@ inline void hs_delassus_spg_reg5_core_mtl(
             } else {
                 int rank_c = 0;
                 for (int p = 0; p < c; ++p) {
-                    if (s_ckey[p] == my_ckey) ++rank_c;
+                    if (sm.s.ws_buf.ckey[p] == my_ckey) ++rank_c;
                 }
                 int seen = 0;
                 for (int k = 0; k < prev_nc; ++k) {
-                    int wk = (k < 16) ? s_wsk[k] : *hs_wsk_ptr_mtl(S, e, k);
-                    if (wk == my_ckey) {
+                    if (sm.s.ws_buf.wsk[k] == my_ckey) {
                         if (seen == rank_c) { match_k = k; break; }
                         ++seen;
                     }
@@ -3689,4 +3771,56 @@ kernel void hypersim_reset_ws_mask_f32(
     if (a.mask_b[e] != 0) {
         a.ws_nc[e] = 0;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Kernel 2e: Zero-Copy GPU Physics-to-Render Pose Packing ("PPPPUU", 0 B TG)
+// ---------------------------------------------------------------------------
+struct Args_hypersim_pack_render_geoms_f32 {
+    const device HsModelDev* Mp;
+    const device HsStateDev* Sp;
+    const device float*      geom_vis_meta;
+    device float*            out_geom_data;
+    uint                     B;
+    uint                     G_total;
+};
+
+kernel void hypersim_pack_render_geoms_f32(
+    constant Args_hypersim_pack_render_geoms_f32& a [[buffer(0)]],
+    uint gid [[thread_position_in_grid]])
+{
+    const uint total = a.B * a.G_total;
+    if (gid >= total || a.G_total == 0u) return;
+
+    const uint e = gid / a.G_total;
+    const uint g = gid - e * a.G_total;
+    const device float* meta = a.geom_vis_meta + static_cast<ulong>(g) * 20ul;
+
+    float3s pos_out  = {meta[1], meta[2], meta[3]};
+    float4s quat_out = {meta[4], meta[5], meta[6], meta[7]};
+    const float body_f = meta[18];
+    const int bid = (body_f >= -0.5f) ? static_cast<int>(body_f + 0.5f) : -1;
+
+    const device HsModelDev& M = *a.Mp;
+    const device HsStateDev& S = *a.Sp;
+    if (bid >= 0 && bid < M.nb) {
+        const ulong w32 = static_cast<ulong>(e >> 5);
+        const uint lane32 = e & 31u;
+        const ulong nb = static_cast<ulong>(M.nb);
+        const device float* p_xpos  = S.xpos  + ((w32 * nb * 3ul) << 5);
+        const device float* p_xquat = S.xquat + ((w32 * nb * 4ul) << 5);
+        const float3s xb = {P32(p_xpos, bid * 3 + 0), P32(p_xpos, bid * 3 + 1), P32(p_xpos, bid * 3 + 2)};
+        const float4s qb = {P32(p_xquat, bid * 4 + 0), P32(p_xquat, bid * 4 + 1), P32(p_xquat, bid * 4 + 2), P32(p_xquat, bid * 4 + 3)};
+        pos_out  = v3_add(xb, q_rot(qb, pos_out));
+        quat_out = q_norm(q_mul(qb, quat_out));
+    }
+
+    device float* dst = a.out_geom_data + (static_cast<ulong>(e) * a.G_total + g) * 20ul;
+    dst[0]  = meta[0];
+    dst[1]  = pos_out.x;  dst[2]  = pos_out.y;  dst[3]  = pos_out.z;
+    dst[4]  = quat_out.w; dst[5]  = quat_out.x; dst[6]  = quat_out.y; dst[7]  = quat_out.z;
+    dst[8]  = meta[8];    dst[9]  = meta[9];    dst[10] = meta[10];
+    dst[11] = meta[11];   dst[12] = meta[12];   dst[13] = meta[13];
+    dst[14] = meta[14];   dst[15] = meta[15];   dst[16] = meta[16];   dst[17] = meta[17];
+    dst[18] = 0.0f;       dst[19] = 0.0f;
 }

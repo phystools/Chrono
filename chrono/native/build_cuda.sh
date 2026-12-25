@@ -79,10 +79,12 @@ echo "GENCODES: ${GENCODES[*]} | PTX_ARCH: ${PTX_ARCH}"
 echo "Compiling CUDA kernels & C++20 host libraries in parallel (zero OpenMP, dynamic libcuda.so.1)..."
 pids=()
 if [ "${CHRONO_FAST_BUILD:-0}" = "1" ]; then
-    # Fast single-arch Colab/dev mode: fatbin embeds both live SASS + PTX fallback; compile all 4 targets concurrently
+    # Fast single-arch Colab/dev mode: fatbin embeds both live SASS + PTX fallback; compile targets concurrently
     nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/gpu_physics.gpu" -o "$DIR/chrono_physics_cuda.fatbin" &
     pids+=($!)
     nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/chrono_all.gpu" -o "$DIR/chrono_all_cuda.fatbin" &
+    pids+=($!)
+    nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/gpu_blas.gpu" -o "$DIR/chrono_blas_cuda.fatbin" &
     pids+=($!)
 else
     nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/gpu_physics.gpu" -o "$DIR/chrono_physics_cuda.fatbin" &
@@ -92,6 +94,10 @@ else
     nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/chrono_all.gpu" -o "$DIR/chrono_all_cuda.fatbin" &
     pids+=($!)
     nvcc -x cu -std=c++17 --ptx -O3 -arch="$PTX_ARCH" "$DIR/chrono_all.gpu" -o "$DIR/chrono_all_cuda.ptx" &
+    pids+=($!)
+    nvcc -x cu -std=c++17 --fatbin -O3 "${GENCODES[@]}" "$DIR/gpu_blas.gpu" -o "$DIR/chrono_blas_cuda.fatbin" &
+    pids+=($!)
+    nvcc -x cu -std=c++17 --ptx -O3 -arch="$PTX_ARCH" "$DIR/gpu_blas.gpu" -o "$DIR/chrono_blas_cuda.ptx" &
     pids+=($!)
 fi
 
@@ -107,4 +113,4 @@ for pid in "${pids[@]}"; do
 done
 
 echo "Linux CUDA Chrono build complete:"
-ls -lh "$DIR"/chrono_all_cuda.fatbin "$DIR"/chrono_physics_cuda.fatbin "$DIR"/libchrono_ppo_host.so "$DIR"/libchrono_physics_host.so
+ls -lh "$DIR"/chrono_all_cuda.fatbin "$DIR"/chrono_physics_cuda.fatbin "$DIR"/chrono_blas_cuda.fatbin "$DIR"/libchrono_ppo_host.so "$DIR"/libchrono_physics_host.so

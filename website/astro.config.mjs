@@ -13,7 +13,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'Chrono',
-      description: 'Hardware-Roofline Multi-Vendor GPU Physics Simulator, Bare-Metal Compute Core (ChronoEngine v0.1.4) & Embodied-AI SDK (v4.2.4)',
+      description: 'Hardware-Roofline Multi-Vendor GPU Physics Simulator, Bare-Metal Compute Core & ChronoBLAS (ChronoEngine v0.2.0) & Embodied-AI SDK (v4.3.0)',
       logo: {
         light: './src/assets/chrono-lockup-light.svg',
         dark: './src/assets/chrono-lockup-dark.svg',
@@ -48,7 +48,7 @@ export default defineConfig({
         { tag: 'meta', attrs: { property: 'og:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
         { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
-        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Chrono v4.2.4 & ChronoEngine v0.1.4 — Multi-free-body MuJoCo 4.1 physics, 46.48M quadruped steps/s on Blackwell, 2.32M FPS PBR Render2Sim2Real & 113/113 zero-spill kernels' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Chrono v4.3.0 & ChronoEngine v0.2.0 — 136/136 zero-spill kernels, 237 Lean 4 proofs, ChronoBLAS, 7.46x LBVH PBR Render2Sim2Real & 46.48M quadruped steps/s on Blackwell' } },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: 'https://phystools.github.io/Chrono/og-image.png' } },
         {
@@ -87,7 +87,7 @@ export default defineConfig({
             { label: 'License (MITNC-1.0)', link: '/license/' },
           ],
         },
-        { label: 'ChronoEngine v0.1.4 ↗', link: 'https://github.com/phystools/ChronoEngine' },
+        { label: 'ChronoEngine v0.2.0 ↗', link: 'https://github.com/phystools/ChronoEngine' },
         { label: 'phystools Portal ↗', link: 'https://phystools.github.io/' },
       ],
     }),

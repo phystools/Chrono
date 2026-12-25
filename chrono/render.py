@@ -4,7 +4,7 @@ Provides zero-copy batched multi-camera RGB + Metric Depth + Semantic Segmentati
 tightly coupled with Chrono's V1/V2.1 rigid-body physics and V3 XPBD soft-body / cloth solvers:
   - `CameraSpec`: analytical pinhole optics (`look_at` matching Lean-4-verified `pinholeFocal`)
   - `VisualDRConfig`: domain-randomized sun/sky/ground lighting, exposure, floor checkerboard,
-    and RealSense-style RGB / depth sensor noise
+    and stereo-depth-style RGB / depth sensor noise
   - `GeomVisualSpec` & `pack_geoms_for_render`: unified packing from `GeomVisualSpec`,
     `RigidPrimitive`, generic pose arrays, and `ChronoModelData` articulated FK
   - `ChronoRendererGPU`: thin `ctypes` client around `chrono_physics_host` (`crender_*` C-ABI)
@@ -906,6 +906,18 @@ class ChronoRendererGPU:
         d.crender_get_seg_i32.restype = c_int
         d.crender_get_device_ptrs.argtypes = [c_void_p, c_void_p]
         d.crender_get_device_ptrs.restype = c_int
+        if hasattr(d, "crender_render_ex"):
+            d.crender_render_ex.argtypes = [c_void_p, c_uint32, c_int, c_int, c_int, c_int]
+            d.crender_render_ex.restype = c_int
+        if hasattr(d, "crender_get_device_ptrs_v2"):
+            d.crender_get_device_ptrs_v2.argtypes = [c_void_p, c_void_p]
+            d.crender_get_device_ptrs_v2.restype = c_int
+        if hasattr(d, "crender_set_geom_count"):
+            d.crender_set_geom_count.argtypes = [c_void_p, c_int]
+            d.crender_set_geom_count.restype = c_int
+        if hasattr(d, "crender_extract_seg_stats_3d"):
+            d.crender_extract_seg_stats_3d.argtypes = [c_void_p, c_int, c_void_p, c_void_p, c_int, c_int]
+            d.crender_extract_seg_stats_3d.restype = c_int
 
     def set_cameras(self, cameras: CameraSpec | Sequence[CameraSpec] | Sequence[Sequence[CameraSpec]] | np.ndarray) -> None:
         arr = pack_cameras(cameras, self.B)
@@ -1007,6 +1019,46 @@ class ChronoRendererGPU:
         if rc != 0:
             raise RuntimeError(f"crender_render failed (rc={rc})")
 
+    def render_ex(
+        self,
+        frame_seed: int = 0,
+        *,
+        enable_mesh: bool | int = False,
+        enable_post: bool | int = True,
+        aces_tonemap: bool = False,
+        write_hdr: bool = False,
+        sync_after: bool = True,
+    ) -> None:
+        """Extended render dispatch supporting fused 1-pass rigid+post (`write_hdr=False`),
+        async stream submission (`sync_after=False`), and explicit BVH/legacy mesh modes
+        (`enable_mesh=1` auto-BVH, `2` force-BVH, `3` force-legacy).
+        """
+        if isinstance(enable_post, bool):
+            post_mode = (2 if aces_tonemap else 1) if enable_post else 0
+        else:
+            post_mode = int(enable_post)
+            if post_mode == 1 and aces_tonemap:
+                post_mode = 2
+        mesh_flag = (1 if enable_mesh else 0) if isinstance(enable_mesh, bool) else int(enable_mesh)
+        if hasattr(self._dll, "crender_render_ex"):
+            rc = self._dll.crender_render_ex(
+                self._h,
+                c_uint32(int(frame_seed) & 0xFFFFFFFF),
+                mesh_flag,
+                post_mode,
+                1 if write_hdr else 0,
+                1 if sync_after else 0,
+            )
+            if rc != 0:
+                raise RuntimeError(f"crender_render_ex failed (rc={rc})")
+            return
+        self.render(
+            frame_seed=frame_seed,
+            enable_mesh=bool(mesh_flag),
+            enable_post=post_mode,
+            aces_tonemap=aces_tonemap,
+        )
+
     def read_rgb_u8(self, out: np.ndarray | None = None) -> np.ndarray:
         shape = (self.B, self.n_cams, self.height, self.width, 3)
         buf = np.empty(shape, dtype=np.uint8) if out is None else out
@@ -1045,6 +1097,149 @@ class ChronoRendererGPU:
             "seg_i32": int(ptrs[2]),
             "rgb_f32": int(ptrs[3]),
         }
+
+    def geom_device_ptr(self, n_geoms: int | None = None) -> int:
+        """Return raw GPU device pointer `d_geom_data` (`[B, max_geoms, 20]` float32) for zero-copy physics sync.
+
+        If `n_geoms` is provided, updates the active geom count on the renderer context
+        without any host-to-device copy.
+        """
+        if not hasattr(self._dll, "crender_get_device_ptrs_v2"):
+            raise RuntimeError("crender_get_device_ptrs_v2 not available in loaded chrono_physics_host library")
+        if n_geoms is not None:
+            ng = int(n_geoms)
+            if ng < 0:
+                raise ValueError(f"n_geoms must be >= 0, got {ng}")
+            if hasattr(self._dll, "crender_set_geom_count"):
+                if self._dll.crender_set_geom_count(self._h, ng) != 0:
+                    raise RuntimeError(f"crender_set_geom_count({ng}) failed")
+                if ng > self.max_geoms:
+                    self.max_geoms = ng
+        ptrs5 = (c_uint64 * 5)()
+        if self._dll.crender_get_device_ptrs_v2(self._h, ctypes.byref(ptrs5)) != 0:
+            raise RuntimeError("crender_get_device_ptrs_v2 failed")
+        return int(ptrs5[4])
+
+    def extract_bboxes_3d(
+        self,
+        max_seg_ids: int = 256,
+        id_to_label: dict[int, str] | None = None,
+        *,
+        include_floor: bool = False,
+        min_pixels: int = 1,
+        raw: bool = False,
+        out_bbox_u32: np.ndarray | int | None = None,
+        out_moments_f32: np.ndarray | int | None = None,
+        is_device_ptr: bool = False,
+        sync: bool = True,
+    ) -> Any:
+        """Single-pass GPU 2D semantic bbox + 3D metric-depth centroid extraction (`crender_extract_seg_stats_3d`).
+
+        - When `is_device_ptr=True`: writes directly to device pointers `out_bbox_u32` and
+          `out_moments_f32` (`[B * C, max_seg_ids, 6]`) with zero D2H copy.
+        - When `raw=True`: returns `{"bbox_u32": uint32[B,C,K,6], "moments_f32": float32[B,C,K,6]}`.
+        - Otherwise: returns `[B][C]` nested lists of VLM-ready 2D+3D object dicts containing
+          `seg_id`, `label`, `bbox_xyxy`, `bbox_px`, `centroid_xy`, `pixel_area`,
+          `visible_fraction`, `min_depth_m`, `mean_depth_m`, and `centroid_3d`.
+        """
+        if not hasattr(self._dll, "crender_extract_seg_stats_3d"):
+            raise RuntimeError("crender_extract_seg_stats_3d not available in loaded chrono_physics_host library")
+        max_ids = int(max_seg_ids)
+        if max_ids <= 0:
+            raise ValueError(f"max_seg_ids must be > 0, got {max_ids}")
+
+        if is_device_ptr:
+            if out_bbox_u32 is None or out_moments_f32 is None:
+                raise ValueError("out_bbox_u32 and out_moments_f32 device addresses are required when is_device_ptr=True")
+            rc = self._dll.crender_extract_seg_stats_3d(
+                self._h,
+                max_ids,
+                c_void_p(int(out_bbox_u32)),
+                c_void_p(int(out_moments_f32)),
+                1,
+                1 if sync else 0,
+            )
+            if rc != 0:
+                raise RuntimeError(f"crender_extract_seg_stats_3d failed (rc={rc})")
+            return (int(out_bbox_u32), int(out_moments_f32))
+
+        shape = (self.B, self.n_cams, max_ids, 6)
+        bbox_arr = (
+            np.empty(shape, dtype=np.uint32)
+            if out_bbox_u32 is None
+            else out_bbox_u32
+        )
+        mom_arr = (
+            np.empty(shape, dtype=np.float32)
+            if out_moments_f32 is None
+            else out_moments_f32
+        )
+        if not isinstance(bbox_arr, np.ndarray) or bbox_arr.shape != shape or bbox_arr.dtype != np.uint32 or not bbox_arr.flags["C_CONTIGUOUS"]:
+            raise ValueError(f"out_bbox_u32 must be contiguous uint32{shape}")
+        if not isinstance(mom_arr, np.ndarray) or mom_arr.shape != shape or mom_arr.dtype != np.float32 or not mom_arr.flags["C_CONTIGUOUS"]:
+            raise ValueError(f"out_moments_f32 must be contiguous float32{shape}")
+
+        rc = self._dll.crender_extract_seg_stats_3d(
+            self._h, max_ids, _ptr(bbox_arr), _ptr(mom_arr), 0, 1 if sync else 0
+        )
+        if rc != 0:
+            raise RuntimeError(f"crender_extract_seg_stats_3d failed (rc={rc})")
+        if raw:
+            return {"bbox_u32": bbox_arr, "moments_f32": mom_arr}
+
+        W, H = float(self.width), float(self.height)
+        total_px = float(max(1, self.width * self.height))
+        inv_w = 1.0 / W
+        inv_h = 1.0 / H
+        start_sid = 0 if include_floor else 1
+        out_batch: list[list[list[dict[str, Any]]]] = []
+        for b in range(self.B):
+            env_cams: list[list[dict[str, Any]]] = []
+            for c in range(self.n_cams):
+                bb = bbox_arr[b, c]
+                mm = mom_arr[b, c]
+                cnts = bb[start_sid:, 0]
+                active_ids = np.flatnonzero(cnts >= int(min_pixels)) + start_sid
+                objs: list[dict[str, Any]] = []
+                for sid_raw in active_ids:
+                    sid = int(sid_raw)
+                    area = int(bb[sid, 0])
+                    x0 = int(bb[sid, 1])
+                    y0 = int(bb[sid, 2])
+                    x1 = int(bb[sid, 3])
+                    y1 = int(bb[sid, 4])
+                    min_d_bits = np.uint32(bb[sid, 5])
+                    min_d = float(min_d_bits.view(np.float32))
+                    if not math.isfinite(min_d):
+                        min_d = float("nan")
+                    inv_a = 1.0 / float(area)
+                    cx = (float(mm[sid, 0]) * inv_a + 0.5) * inv_w
+                    cy = (float(mm[sid, 1]) * inv_a + 0.5) * inv_h
+                    mean_d = float(mm[sid, 2]) * inv_a
+                    c3d = [
+                        float(mm[sid, 3]) * inv_a,
+                        float(mm[sid, 4]) * inv_a,
+                        float(mm[sid, 5]) * inv_a,
+                    ]
+                    label = id_to_label.get(sid, f"object_{sid}") if id_to_label is not None else f"object_{sid}"
+                    objs.append(
+                        {
+                            "seg_id": sid,
+                            "label": label,
+                            "bbox_xyxy": [x0 * inv_w, y0 * inv_h, (x1 + 1) * inv_w, (y1 + 1) * inv_h],
+                            "bbox_px": [x0, y0, x1, y1],
+                            "centroid_xy": [cx, cy],
+                            "pixel_area": area,
+                            "visible_fraction": area / total_px,
+                            "min_depth_m": min_d,
+                            "mean_depth_m": mean_d,
+                            "centroid_3d": c3d,
+                        }
+                    )
+                objs.sort(key=lambda d: (-d["pixel_area"], d["seg_id"]))
+                env_cams.append(objs)
+            out_batch.append(env_cams)
+        return out_batch
 
     def torch_views(self, *, device: Any = None, allow_host_fallback: bool = False) -> dict[str, Any]:
         """Return zero-copy PyTorch CUDA tensor views `{'rgb_u8', 'depth_f32', 'seg_i32', 'rgb_f32'}`."""
@@ -1457,6 +1652,7 @@ def render_cpu_reference(
             hit_rough = np.full((N,), np.float32(0.5), dtype=np.float32)
             hit_metal = np.zeros((N,), dtype=np.float32)
             hit_seg = np.full((N,), -1, dtype=np.int32)
+            hit_geom = np.full((N,), -1, dtype=np.int32)
             is_floor = np.zeros((N,), dtype=bool)
 
             # 1. Infinite checkerboard floor at z = floor_z (active if floor_z > -1e5)
@@ -1496,7 +1692,12 @@ def render_cpu_reference(
                     best_t[better] = tg[better]
                     hit_any[better] = True
                     is_floor[better] = False
-                    hit_n[better] = ng[better]
+                    ng_b = ng[better]
+                    flip_n = np.sum(ng_b * rd[better], axis=-1) > 0.0
+                    if np.any(flip_n):
+                        ng_b = np.where(flip_n[:, None], -ng_b, ng_b)
+                    hit_n[better] = ng_b
+                    hit_geom[better] = g
                     mat_mode = int(round(float(gd[17]))) if gd.shape[0] > 17 else 0
                     if mat_mode in (1, 2, 3, 4):
                         hp = ro[better] + tg[better, None] * rd[better]
@@ -1524,7 +1725,7 @@ def render_cpu_reference(
                         gd = g_all[b, g]  # type: ignore[index]
                         kind = int(round(float(gd[0])))
                         ts, _ = _intersect_geom_rays(sh_ro, sh_rd, kind, gd[1:4], gd[4:8], gd[8:11])
-                        occluded |= (ts > 1e-3) & (ts < depth_max)
+                        occluded |= (hit_geom[idx_h] != g) & (ts > 1e-3) & (ts < 1e18)
                     shadow_vis[idx_h] = np.where(occluded, np.float32(0.25), np.float32(1.0))
 
             # 4. Shade rigid + floor hits and sky gradient background
@@ -1665,38 +1866,263 @@ def _extract_bboxes_single(
     include_background: bool,
     include_floor: bool,
     min_pixels: int,
+    depth_hw: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     H, W = int(seg_hw.shape[0]), int(seg_hw.shape[1])
+    if H == 0 or W == 0:
+        return []
     total_px = float(max(1, H * W))
+    flat = np.asarray(seg_hw, dtype=np.int32).ravel()
+
+    if include_background and include_floor:
+        valid_idx = np.arange(flat.size, dtype=np.intp)
+        sids = flat
+    else:
+        if include_background:
+            mask = flat != 0
+        elif include_floor:
+            mask = flat >= 0
+        else:
+            mask = flat > 0
+        valid_idx = np.flatnonzero(mask)
+        if valid_idx.size == 0:
+            return []
+        sids = flat[valid_idx]
+
+    min_sid = int(sids.min())
+    max_sid = int(sids.max())
+    span = max_sid - min_sid + 1
+
+    # Single-pass O(H*W) dense bincount + ufunc.at path (zero np.unique, zero K full-image scans)
+    if span <= 65536:
+        inv = (sids - min_sid).astype(np.intp, copy=False)
+        n_bins = span
+        slot_to_sid: np.ndarray | None = None
+    else:
+        uniq, inv = np.unique(sids, return_inverse=True)
+        n_bins = int(uniq.size)
+        slot_to_sid = uniq
+
+    counts = np.bincount(inv, minlength=n_bins)
+    present = np.flatnonzero(counts >= int(min_pixels))
+    if present.size == 0:
+        return []
+
+    xs = (valid_idx % W).astype(np.int32, copy=False)
+    ys = (valid_idx // W).astype(np.int32, copy=False)
+    sum_x = np.bincount(inv, weights=xs.astype(np.float64), minlength=n_bins)
+    sum_y = np.bincount(inv, weights=ys.astype(np.float64), minlength=n_bins)
+
+    x_min = np.full(n_bins, W, dtype=np.int32)
+    x_max = np.full(n_bins, -1, dtype=np.int32)
+    y_min = np.full(n_bins, H, dtype=np.int32)
+    y_max = np.full(n_bins, -1, dtype=np.int32)
+    np.minimum.at(x_min, inv, xs)
+    np.maximum.at(x_max, inv, xs)
+    np.minimum.at(y_min, inv, ys)
+    np.maximum.at(y_max, inv, ys)
+
+    d_min: np.ndarray | None = None
+    fin_counts: np.ndarray | None = None
+    fin_starts: np.ndarray | None = None
+    d_grouped: np.ndarray | None = None
+    if depth_hw is not None:
+        d_flat = np.asarray(depth_hw, dtype=np.float32).ravel()
+        d_val = d_flat[valid_idx] if valid_idx.size != d_flat.size else d_flat
+        fin = np.isfinite(d_val)
+        d_min = np.full(n_bins, np.inf, dtype=np.float64)
+        inv_f = inv[fin]
+        d_f = d_val[fin]
+        fin_counts = np.bincount(inv_f, minlength=n_bins)
+        if d_f.size > 0:
+            np.minimum.at(d_min, inv_f, d_f)
+            order = np.argsort(inv_f, kind="stable")
+            d_grouped = d_f[order]
+            fin_starts = np.empty(n_bins + 1, dtype=np.intp)
+            fin_starts[0] = 0
+            np.cumsum(fin_counts, out=fin_starts[1:])
+
+    inv_w = 1.0 / float(W)
+    inv_h = 1.0 / float(H)
     boxes: list[dict[str, Any]] = []
-    for raw_sid in np.unique(seg_hw):
-        sid = int(raw_sid)
-        if sid < 0 and not include_background:
-            continue
-        if sid == 0 and not include_floor:
-            continue
-        ys, xs = np.nonzero(seg_hw == sid)
-        area = int(xs.size)
-        if area < min_pixels:
-            continue
-        x0, x1 = int(np.min(xs)), int(np.max(xs))
-        y0, y1 = int(np.min(ys)), int(np.max(ys))
-        cx = (float(np.mean(xs)) + 0.5) / float(W)
-        cy = (float(np.mean(ys)) + 0.5) / float(H)
+    for slot_raw in present:
+        s_i = int(slot_raw)
+        sid = int(slot_to_sid[s_i]) if slot_to_sid is not None else (s_i + min_sid)
+        area = int(counts[s_i])
+        x0, x1 = int(x_min[s_i]), int(x_max[s_i])
+        y0, y1 = int(y_min[s_i]), int(y_max[s_i])
+        cx = (float(sum_x[s_i]) / float(area) + 0.5) * inv_w
+        cy = (float(sum_y[s_i]) / float(area) + 0.5) * inv_h
         label = id_to_label.get(sid, f"object_{sid}") if id_to_label is not None else f"object_{sid}"
-        boxes.append(
-            {
-                "seg_id": sid,
-                "label": label,
-                "bbox_xyxy": [x0 / float(W), y0 / float(H), (x1 + 1) / float(W), (y1 + 1) / float(H)],
-                "bbox_px": [x0, y0, x1, y1],
-                "centroid_xy": [cx, cy],
-                "pixel_area": area,
-                "visible_fraction": area / total_px,
-            }
-        )
+        box: dict[str, Any] = {
+            "seg_id": sid,
+            "label": label,
+            "bbox_xyxy": [x0 * inv_w, y0 * inv_h, (x1 + 1) * inv_w, (y1 + 1) * inv_h],
+            "bbox_px": [x0, y0, x1, y1],
+            "centroid_xy": [cx, cy],
+            "pixel_area": area,
+            "visible_fraction": area / total_px,
+        }
+        if depth_hw is not None:
+            c_f = int(fin_counts[s_i]) if fin_counts is not None else 0
+            if c_f > 0 and d_grouped is not None and fin_starts is not None and d_min is not None:
+                sl = d_grouped[int(fin_starts[s_i]) : int(fin_starts[s_i + 1])]
+                mid = c_f >> 1
+                if c_f == 1:
+                    med_d = float(sl[0])
+                elif (c_f & 1) != 0:
+                    sl.partition(mid)
+                    med_d = float(sl[mid])
+                else:
+                    sl.partition((mid - 1, mid))
+                    med_d = 0.5 * (float(sl[mid - 1]) + float(sl[mid]))
+                box["median_depth_m"] = med_d
+                box["min_depth_m"] = float(d_min[s_i])
+            else:
+                box["median_depth_m"] = float("nan")
+                box["min_depth_m"] = float("nan")
+        boxes.append(box)
     boxes.sort(key=lambda d: (-d["pixel_area"], d["seg_id"]))
     return boxes
+
+
+def extract_semantic_bboxes_3d_cpu(
+    seg_i32: np.ndarray,
+    depth_f32: np.ndarray,
+    cam_params: CameraSpec | Sequence[CameraSpec] | np.ndarray,
+    id_to_label: dict[int, str] | None = None,
+    *,
+    include_floor: bool = False,
+    min_pixels: int = 1,
+    max_seg_ids: int | None = None,
+) -> list[list[list[dict[str, Any]]]]:
+    """Single-pass vectorized CPU reference mirror of `ChronoRendererGPU.extract_bboxes_3d`."""
+    seg = np.asarray(seg_i32, dtype=np.int32)
+    dep = np.asarray(depth_f32, dtype=np.float32)
+    if seg.ndim == 2:
+        seg = seg[None, None, :, :]
+        dep = dep[None, None, :, :]
+    elif seg.ndim == 3:
+        seg = seg[None, :, :, :]
+        dep = dep[None, :, :, :]
+    if seg.ndim != 4 or seg.shape != dep.shape:
+        raise ValueError(f"Expected matching 2D/3D/4D seg and depth arrays, got {seg.shape} vs {dep.shape}")
+    B, C, H, W = seg.shape
+    cams = pack_cameras(cam_params, B=B)
+    if cams.shape != (B, C, _CAM_STRIDE):
+        raise ValueError(f"cam_params shape {cams.shape} does not match ({B}, {C}, 16)")
+
+    us = np.arange(W, dtype=np.float32) + np.float32(0.5)
+    vs = np.arange(H, dtype=np.float32) + np.float32(0.5)
+    uu, vv = np.meshgrid(us, vs, indexing="xy")
+    u_flat = uu.ravel()
+    v_flat = vv.ravel()
+    total_px = float(max(1, H * W))
+    inv_w = 1.0 / float(W)
+    inv_h = 1.0 / float(H)
+
+    out_batch: list[list[list[dict[str, Any]]]] = []
+    for b in range(B):
+        env_cams: list[list[dict[str, Any]]] = []
+        for c in range(C):
+            flat_s = seg[b, c].ravel()
+            flat_d = dep[b, c].ravel()
+            mask = (flat_s >= 0) if include_floor else (flat_s > 0)
+            if max_seg_ids is not None:
+                mask = mask & (flat_s < int(max_seg_ids))
+            valid_idx = np.flatnonzero(mask)
+            if valid_idx.size == 0:
+                env_cams.append([])
+                continue
+            sids = flat_s[valid_idx]
+            min_sid = int(sids.min())
+            max_sid = int(sids.max())
+            span = max_sid - min_sid + 1
+            if span <= 65536:
+                inv = (sids - min_sid).astype(np.intp, copy=False)
+                n_bins = span
+                slot_to_sid: np.ndarray | None = None
+            else:
+                uniq, inv = np.unique(sids, return_inverse=True)
+                n_bins = int(uniq.size)
+                slot_to_sid = uniq
+
+            counts = np.bincount(inv, minlength=n_bins)
+            present = np.flatnonzero(counts >= int(min_pixels))
+            if present.size == 0:
+                env_cams.append([])
+                continue
+
+            xs = (valid_idx % W).astype(np.int32, copy=False)
+            ys = (valid_idx // W).astype(np.int32, copy=False)
+            sum_x = np.bincount(inv, weights=xs.astype(np.float64), minlength=n_bins)
+            sum_y = np.bincount(inv, weights=ys.astype(np.float64), minlength=n_bins)
+            x_min = np.full(n_bins, W, dtype=np.int32)
+            x_max = np.full(n_bins, -1, dtype=np.int32)
+            y_min = np.full(n_bins, H, dtype=np.int32)
+            y_max = np.full(n_bins, -1, dtype=np.int32)
+            np.minimum.at(x_min, inv, xs)
+            np.maximum.at(x_max, inv, xs)
+            np.minimum.at(y_min, inv, ys)
+            np.maximum.at(y_max, inv, ys)
+
+            cam = cams[b, c]
+            fx = float(cam[12]) if abs(float(cam[12])) > 1e-6 else 1.0
+            fy = float(cam[13]) if abs(float(cam[13])) > 1e-6 else 1.0
+            dx_s = (u_flat[valid_idx] - np.float32(cam[14])) / np.float32(fx)
+            dy_s = (v_flat[valid_idx] - np.float32(cam[15])) / np.float32(fy)
+            rd = cam[9:12][None, :] + dx_s[:, None] * cam[3:6][None, :] - dy_s[:, None] * cam[6:9][None, :]
+            rd_n = np.linalg.norm(rd, axis=-1, keepdims=True)
+            rd = np.where(rd_n > 1e-8, rd / np.maximum(rd_n, 1e-8), cam[9:12][None, :])
+
+            dv = flat_d[valid_idx]
+            dep_ok = np.isfinite(dv) & (dv >= 0.0)
+            dv_use = np.where(dep_ok, np.maximum(dv, np.float32(0.0)), np.float32(0.0))
+            pw = cam[0:3][None, :] + dv_use[:, None] * rd
+            pw = np.where(dep_ok[:, None], pw, np.float32(0.0))
+
+            d_min = np.full(n_bins, np.inf, dtype=np.float64)
+            if np.any(dep_ok):
+                np.minimum.at(d_min, inv[dep_ok], dv_use[dep_ok])
+            sum_d = np.bincount(inv, weights=dv_use.astype(np.float64), minlength=n_bins)
+            sum_wx = np.bincount(inv, weights=pw[:, 0].astype(np.float64), minlength=n_bins)
+            sum_wy = np.bincount(inv, weights=pw[:, 1].astype(np.float64), minlength=n_bins)
+            sum_wz = np.bincount(inv, weights=pw[:, 2].astype(np.float64), minlength=n_bins)
+
+            objs: list[dict[str, Any]] = []
+            for slot_raw in present:
+                s_i = int(slot_raw)
+                sid = int(slot_to_sid[s_i]) if slot_to_sid is not None else (s_i + min_sid)
+                area = int(counts[s_i])
+                x0, x1 = int(x_min[s_i]), int(x_max[s_i])
+                y0, y1 = int(y_min[s_i]), int(y_max[s_i])
+                inv_a = 1.0 / float(area)
+                cx = (float(sum_x[s_i]) * inv_a + 0.5) * inv_w
+                cy = (float(sum_y[s_i]) * inv_a + 0.5) * inv_h
+                min_d = float(d_min[s_i]) if math.isfinite(float(d_min[s_i])) else float("nan")
+                label = id_to_label.get(sid, f"object_{sid}") if id_to_label is not None else f"object_{sid}"
+                objs.append(
+                    {
+                        "seg_id": sid,
+                        "label": label,
+                        "bbox_xyxy": [x0 * inv_w, y0 * inv_h, (x1 + 1) * inv_w, (y1 + 1) * inv_h],
+                        "bbox_px": [x0, y0, x1, y1],
+                        "centroid_xy": [cx, cy],
+                        "pixel_area": area,
+                        "visible_fraction": area / total_px,
+                        "min_depth_m": min_d,
+                        "mean_depth_m": float(sum_d[s_i]) * inv_a,
+                        "centroid_3d": [
+                            float(sum_wx[s_i]) * inv_a,
+                            float(sum_wy[s_i]) * inv_a,
+                            float(sum_wz[s_i]) * inv_a,
+                        ],
+                    }
+                )
+            objs.sort(key=lambda d: (-d["pixel_area"], d["seg_id"]))
+            env_cams.append(objs)
+        out_batch.append(env_cams)
+    return out_batch
 
 
 def extract_semantic_bboxes_2d(
@@ -1744,53 +2170,59 @@ def _scene_graph_single(
     include_floor: bool,
     min_pixels: int,
 ) -> dict[str, Any]:
-    boxes = _extract_bboxes_single(
-        seg_hw, id_to_label, include_background=False, include_floor=include_floor, min_pixels=min_pixels
+    objects = _extract_bboxes_single(
+        seg_hw,
+        id_to_label,
+        include_background=False,
+        include_floor=include_floor,
+        min_pixels=min_pixels,
+        depth_hw=depth_hw,
     )
-    objects: list[dict[str, Any]] = []
-    for box in boxes:
-        mask = seg_hw == box["seg_id"]
-        d_vals = depth_hw[mask]
-        finite_d = d_vals[np.isfinite(d_vals)]
-        med_d = float(np.median(finite_d)) if finite_d.size > 0 else float("nan")
-        min_d = float(np.min(finite_d)) if finite_d.size > 0 else float("nan")
-        obj = dict(box)
-        obj["median_depth_m"] = med_d
-        obj["min_depth_m"] = min_d
-        objects.append(obj)
 
     relations: list[dict[str, Any]] = []
-    for i in range(len(objects)):
-        a = objects[i]
-        for j in range(i + 1, len(objects)):
-            b = objects[j]
-            dx = b["centroid_xy"][0] - a["centroid_xy"][0]
-            dy = b["centroid_xy"][1] - a["centroid_xy"][1]
-            dd = b["median_depth_m"] - a["median_depth_m"]
-            rels: list[str] = []
-            if dx > 0.05:
-                rels.append("left_of")
-            elif dx < -0.05:
-                rels.append("right_of")
-            if dy > 0.05:
-                rels.append("above")
-            elif dy < -0.05:
-                rels.append("below")
-            if math.isfinite(dd):
-                if dd > 0.05:
-                    rels.append("in_front_of")
-                elif dd < -0.05:
-                    rels.append("behind")
-            if rels:
-                relations.append(
-                    {
-                        "subject": a["label"],
-                        "subject_id": a["seg_id"],
-                        "object": b["label"],
-                        "object_id": b["seg_id"],
-                        "relations": rels,
-                    }
-                )
+    n_obj = len(objects)
+    if n_obj >= 2:
+        cxs = np.array([o["centroid_xy"][0] for o in objects], dtype=np.float64)
+        cys = np.array([o["centroid_xy"][1] for o in objects], dtype=np.float64)
+        mds = np.array([o["median_depth_m"] for o in objects], dtype=np.float64)
+        iu, ju = np.triu_indices(n_obj, k=1)
+        dx = cxs[ju] - cxs[iu]
+        dy = cys[ju] - cys[iu]
+        dd = mds[ju] - mds[iu]
+        dd_fin = np.isfinite(dd)
+        c_x = np.where(dx > 0.05, 1, np.where(dx < -0.05, 2, 0))
+        c_y = np.where(dy > 0.05, 1, np.where(dy < -0.05, 2, 0))
+        c_d = np.where(dd_fin & (dd > 0.05), 1, np.where(dd_fin & (dd < -0.05), 2, 0))
+        code = c_x + 3 * c_y + 9 * c_d
+        active = np.flatnonzero(code)
+        if active.size > 0:
+            x_tok = ("", "left_of", "right_of")
+            y_tok = ("", "above", "below")
+            d_tok = ("", "in_front_of", "behind")
+            lut: list[list[str]] = []
+            for cd_i in range(3):
+                for cy_i in range(3):
+                    for cx_i in range(3):
+                        r_list: list[str] = []
+                        if cx_i:
+                            r_list.append(x_tok[cx_i])
+                        if cy_i:
+                            r_list.append(y_tok[cy_i])
+                        if cd_i:
+                            r_list.append(d_tok[cd_i])
+                        lut.append(r_list)
+            labels = [o["label"] for o in objects]
+            sids_l = [o["seg_id"] for o in objects]
+            relations = [
+                {
+                    "subject": labels[i_o],
+                    "subject_id": sids_l[i_o],
+                    "object": labels[j_o],
+                    "object_id": sids_l[j_o],
+                    "relations": lut[c_o].copy(),
+                }
+                for i_o, j_o, c_o in zip(iu[active].tolist(), ju[active].tolist(), code[active].tolist())
+            ]
 
     return {
         "image_size": [int(seg_hw.shape[1]), int(seg_hw.shape[0])],
@@ -1890,6 +2322,7 @@ class ChronoRenderVecEnv:
         self._rng = np.random.default_rng(int(seed))
         self._frame_seed = int(seed)
         self._dr_batch = self.visual_dr.nominal_batch(self.num_envs)
+        self._gpu_pack_g_total: int | None = None
 
         if isinstance(instructions, str):
             self.instructions = [instructions] * self.num_envs
@@ -1955,14 +2388,58 @@ class ChronoRenderVecEnv:
             return pack_geoms_for_render(self.env.md, B=self.num_envs, qpos=qpos)
         return np.zeros((self.num_envs, 0, _GEOM_STRIDE), dtype=np.float32)
 
+    def _try_gpu_sync_geoms(self) -> bool:
+        """Zero-copy GPU pose pack from `env.sim` directly into `renderer`'s `d_geom_data`."""
+        if (
+            self.use_cpu_reference
+            or self.renderer is None
+            or self.geom_builder is not None
+            or (hasattr(self.env, "get_render_geoms") and callable(self.env.get_render_geoms))
+        ):
+            return False
+        sim = getattr(self.env, "sim", None)
+        if sim is None or not bool(getattr(sim, "has_gpu_render_pack", False)):
+            return False
+        if not hasattr(self.renderer, "geom_device_ptr"):
+            return False
+        if int(getattr(sim, "B", -1)) != self.num_envs:
+            return False
+
+        def _norm_be(name: Any) -> str:
+            s = str(name or "").strip().lower()
+            return "rocm" if s == "hip" else s
+
+        sim_be = _norm_be(getattr(sim, "backend_name", ""))
+        ren_be = _norm_be(getattr(self.renderer, "backend_name", ""))
+        if sim_be and ren_be and sim_be != ren_be:
+            return False
+
+        g_total = int(getattr(sim, "_render_g_total", 0))
+        if g_total <= 0:
+            if self._gpu_pack_g_total is None:
+                self._gpu_pack_g_total = int(sim.upload_render_template())
+            g_total = int(self._gpu_pack_g_total)
+        else:
+            self._gpu_pack_g_total = g_total
+
+        if g_total <= 0:
+            self.renderer.geom_device_ptr(n_geoms=0)
+            return True
+        d_ptr = self.renderer.geom_device_ptr(n_geoms=g_total)
+        if d_ptr == 0:
+            return False
+        sim.sync_geoms_to_ptr(d_ptr, g_total=g_total, sync=True)
+        return True
+
     def _render_obs(self, proprio: np.ndarray, info: dict[str, Any]) -> dict[str, Any]:
-        geoms = self._extract_geoms(info, proprio=proprio)
         enable_mesh = self.soft_sim is not None
         seed = self._frame_seed
         self._frame_seed = (self._frame_seed + 1) & 0xFFFFFFFF
 
         if not self.use_cpu_reference and self.renderer is not None:
-            self.renderer.set_geoms(geoms)
+            if not self._try_gpu_sync_geoms():
+                geoms = self._extract_geoms(info, proprio=proprio)
+                self.renderer.set_geoms(geoms)
             if enable_mesh:
                 if hasattr(self.soft_sim, "_h"):
                     self.renderer.sync_mesh_from_soft(self.soft_sim, mesh_mat=self.mesh_mat)
@@ -1985,6 +2462,7 @@ class ChronoRenderVecEnv:
             depth = self.renderer.read_depth_f32()
             seg = self.renderer.read_seg_i32()
         else:
+            geoms = self._extract_geoms(info, proprio=proprio)
             m_verts = None
             m_tris = None
             if enable_mesh:
@@ -2092,6 +2570,7 @@ __all__ = [
     "VisualDRConfig",
     "build_scene_graph_json",
     "extract_semantic_bboxes_2d",
+    "extract_semantic_bboxes_3d_cpu",
     "is_gpu_render_available",
     "pack_cameras",
     "pack_geoms_for_render",

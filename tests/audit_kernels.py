@@ -23,7 +23,7 @@ METAL_DIR = NATIVE_DIR / "metal"
 
 def extract_gpu_kernels() -> set[str]:
     names: set[str] = set()
-    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu", "gpu_render.gpu", "gpu_ml_ops.gpu", "gpu_vm.gpu"):
+    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu", "gpu_render.gpu", "gpu_ml_ops.gpu", "gpu_vm.gpu", "gpu_blas.gpu"):
         txt = (NATIVE_DIR / fname).read_text(encoding="utf-8")
         for m in re.finditer(r"GPU_GLOBAL(?:\s+[A-Z0-9_]+(?:\([^)]*\))?)?\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
             names.add(m.group(1))
@@ -32,7 +32,7 @@ def extract_gpu_kernels() -> set[str]:
 
 def extract_metal_kernels() -> set[str]:
     names: set[str] = set()
-    for fname in ("gpu_physics.metal", "chrono_rng_utils.metal", "ppo_kernels.metal", "gpu_soft_cloth.metal", "gpu_render.metal", "gpu_ml_ops.metal", "gpu_vm.metal"):
+    for fname in ("gpu_physics.metal", "chrono_rng_utils.metal", "ppo_kernels.metal", "gpu_soft_cloth.metal", "gpu_render.metal", "gpu_ml_ops.metal", "gpu_vm.metal", "gpu_blas.metal"):
         txt = (METAL_DIR / fname).read_text(encoding="utf-8")
         for m in re.finditer(r"\bkernel\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
             names.add(m.group(1))
@@ -55,8 +55,8 @@ def main() -> int:
     print(f"[AUDIT] Metal kernels     : {len(mtl_k)}")
     print(f"[AUDIT] Metal ABI specs   : {len(abi_k)}")
 
-    if len(gpu_k) < 106:
-        errors.append(f"Expected >= 106 generic kernels, found {len(gpu_k)}")
+    if len(gpu_k) < 136:
+        errors.append(f"Expected >= 136 generic kernels, found {len(gpu_k)}")
     if gpu_k != mtl_k:
         missing_mtl = sorted(gpu_k - mtl_k)
         extra_mtl = sorted(mtl_k - gpu_k)
@@ -67,7 +67,7 @@ def main() -> int:
 
     # Mandatory explicit GPU_LAUNCH_BOUNDS check (prevents AMDGPU LLVM default-1024 128-VGPR false spills!)
     unbounded: list[str] = []
-    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu", "gpu_render.gpu", "gpu_ml_ops.gpu", "gpu_vm.gpu"):
+    for fname in ("gpu_physics.gpu", "chrono_rng_utils.gpu", "ppo_kernels.gpu", "gpu_soft_cloth.gpu", "gpu_render.gpu", "gpu_ml_ops.gpu", "gpu_vm.gpu", "gpu_blas.gpu"):
         txt = (NATIVE_DIR / fname).read_text(encoding="utf-8")
         for m in re.finditer(r"GPU_GLOBAL\s+void\s+([A-Za-z0-9_]+)\s*\(", txt):
             unbounded.append(f"{fname}:{m.group(1)}")

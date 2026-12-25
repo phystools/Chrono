@@ -23,6 +23,9 @@ for arch in $ARCHS; do
     echo "Compiling chrono_all.gpu -> chrono_all_${arch}.hsaco ..."
     "$HIPCC" -x hip -std=c++17 --cuda-device-only -O3 -ffp-contract=fast -fno-fast-math --offload-arch="$arch" \
         -Wall -Wextra -Wno-unused-parameter "$DIR/chrono_all.gpu" -o "$DIR/chrono_all_${arch}.hsaco"
+    echo "Compiling gpu_blas.gpu -> chrono_blas_${arch}.hsaco ..."
+    "$HIPCC" -x hip -std=c++17 --cuda-device-only -O3 -ffp-contract=fast -fno-fast-math --offload-arch="$arch" \
+        -Wall -Wextra -Wno-unused-parameter "$DIR/gpu_blas.gpu" -o "$DIR/chrono_blas_${arch}.hsaco"
 done
 
 echo "Compiling host shared libraries (C++20, zero OpenMP, dynamic libamdhip64.so)..."

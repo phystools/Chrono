@@ -181,6 +181,9 @@ foreach ($arch in $archs) {
 
     Write-Host "Compiling chrono_all.gpu -> chrono_all_${arch}.hsaco ..."
     Compile-GpuToHsaco -SrcPath (Join-Path $dir "chrono_all.gpu") -OutPath (Join-Path $dir "chrono_all_${arch}.hsaco") -Arch $arch
+
+    Write-Host "Compiling gpu_blas.gpu -> chrono_blas_${arch}.hsaco ..."
+    Compile-GpuToHsaco -SrcPath (Join-Path $dir "gpu_blas.gpu") -OutPath (Join-Path $dir "chrono_blas_${arch}.hsaco") -Arch $arch
 }
 
 $vcvars = $null

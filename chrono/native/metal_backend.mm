@@ -92,6 +92,8 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"hypersim_epilogue_euler_f32",           "PPUUU"},
         {"hypersim_record_contacts_f32",          "PPPPPUUU"},
         {"hypersim_reset_ws_mask_f32",            "PPU"},
+        // Pre-seeded Track B (1)
+        {"hypersim_pack_render_geoms_f32",        "PPPPUU"},
         // Env (6)
         {"hypersim_rng_normal_f32",      "PPUU"},
         {"hypersim_gen_perm_f32",        "PUUU"},
@@ -172,11 +174,19 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"chrono_cloth_self_contact_f32",  "PPPPPPUUUU"},
         {"chrono_cloth_shash_build_f32",   "PPPUUUU"},
         {"chrono_cloth_shash_contact_f32", "PPPPPPPPUUUUU"},
+        // Pre-seeded Track B (1)
+        {"chrono_cloth_aero_gather_f32",   "PPPPPPUUUUUUUUU"},
         // Chrono V4.1 Headless Batched GPU Render2Sim2Real (4)
         {"chrono_render_mesh_aabb_f32",    "PPUU"},
         {"chrono_render_rigid_f32",        "PPPPPPUUUUUU"},
         {"chrono_render_mesh_f32",         "PPPPPPPPPUUUUUU"},
         {"chrono_render_post_f32",         "PPPPPUUUUU"},
+        // Pre-seeded Track A (5)
+        {"chrono_render_bvh_refit_f32",      "PPPPUUUU"},
+        {"chrono_render_mesh_bvh_f32",       "PPPPPPPPPUUUUUUU"},
+        {"chrono_render_rigid_post_f32",     "PPPPPPPPUUUUUUU"},
+        {"chrono_render_seg_stats_init_u32", "PPU"},
+        {"chrono_render_seg_bboxes_3d_f32",  "PPPPPUUUU"},
         // Chrono v4.2.3 General-Purpose Single-Pass Zero-Copy ML/AI Kernels (23)
         {"chrono_ml_residual_rmsnorm_f32",          "PPPPPUUU"},
         {"chrono_ml_residual_layernorm_f32",        "PPPPPPUUU"},
@@ -201,8 +211,27 @@ const char* lookup_kernel_arg_spec(const std::string& name) {
         {"chrono_ml_prefix_scan_u32",               "PPPU"},
         {"chrono_ml_radix_scatter_u32",             "PPPPPUUU"},
         {"chrono_ml_wave32_gemv_f32",               "PPPPUUUU"},
+        // Pre-seeded Track D (4)
+        {"chrono_ml_fused_rgbd_patch_norm_f32",     "PPPPPPPPUUUUUUUU"},
+        {"chrono_ml_prefix_scan_block_u32",         "PPPU"},
+        {"chrono_ml_prefix_scan_add_u32",           "PPPPUU"},
+        {"chrono_ml_radix_topk_batched_f32",        "PPPUUUU"},
+        // Pass 45 RGB-D Anisotropic Depth Diffusion & Metric Normals (3)
+        {"chrono_ml_aniso_depth_cond_f32",          "PPPUUUUU"},
+        {"chrono_ml_aniso_depth_rbsor_f32",         "PPPPPUUUUUUU"},
+        {"chrono_ml_depth_normals_f32",             "PPUUUUU"},
         // Chrono Tier 2 Single-Launch Persistent GPU Mega-Kernel Bytecode VM (1)
         {"chrono_vm_execute_f32",              "PPUP"},
+        // ChronoBLAS High-Throughput Zero-Spill GEMM & Fused-GEMM Kernels (9)
+        {"chrono_blas_skinny_splitk_f32",           "PPPPPUUUUUU"},
+        {"chrono_blas_skinny_splitk_tc_u16",        "PPPPPPPUUUUUU"},
+        {"chrono_blas_splitk_reduce_epilogue_f32",  "PPPPPUUUUUU"},
+        {"chrono_blas_sgemm_64x64_f32",             "PPPPPUUUUUU"},
+        {"chrono_blas_sgemm_128x64_f32",            "PPPPPUUUUUU"},
+        {"chrono_blas_hgemm_tc_128x64_u16",         "PPPPPPPUUUUUU"},
+        {"chrono_blas_fused_swiglu_f32",            "PPPPPPUUUU"},
+        {"chrono_blas_fused_swiglu_tc_u16",         "PPPPPPPUUUU"},
+        {"chrono_blas_persistent_mlp2_f32",         "PPPPPPPUUUUUU"},
     };
     auto it = kSpecs.find(name);
     return (it != kSpecs.end()) ? it->second : nullptr;
@@ -298,8 +327,9 @@ bool is_physics_or_env_kernel(const std::string& name) {
 }
 
 bool is_multiple_of_32_kernel(const std::string& name) {
-    // All HyperSim physics, env, GEMM, and 256-thread PPO kernels always launch with threadgroup size % 32 == 0!
+    // All HyperSim physics, env, GEMM, ChronoBLAS, and 256-thread PPO kernels always launch with threadgroup size % 32 == 0!
     return is_physics_or_env_kernel(name)
+        || name.rfind("chrono_blas_", 0) == 0
         || name.rfind("hgemm_", 0) == 0
         || name.rfind("sgemm_", 0) == 0
         || name == "ppo_actor_loss_grad_f32"

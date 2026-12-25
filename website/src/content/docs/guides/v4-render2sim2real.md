@@ -1,6 +1,6 @@
 ---
 title: V4 & V4.1 Render2Sim2Real, 6-Family Model Zoo & VLM Eval
-description: Headless batched GPU PBR Render2Sim2Real (2.32M FPS Blackwell), zero-copy PyTorch CUDA bridge, 6-family Non-PPO Model Zoo, 222 Lean 4 proofs, and live Qwen2.5-VL-7B photorealistic evaluations.
+description: Headless batched GPU PBR Render2Sim2Real (7.46x stackless LBVH, 111.9x GPU 3D bboxes, 2.32M FPS Blackwell), RGB-D RB-SOR depth diffusion, zero-copy PyTorch CUDA bridge, 6-family Non-PPO Model Zoo, 237 Lean 4 proofs, and live Qwen2.5-VL-7B evaluations.
 ---
 
 **Chrono V4 & V4.1** (`v4.1.0-alpha.1`) expand Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a full **Render2Sim2Real** visual simulator and **zero-copy GPU-accelerated embodied-AI** platform for **ACT**, **1-Step/2-Step Shortcut Consistency Flow & DDIM Diffusion**, **Vision-Language-Action (VLA)** models, **Latent World Models + GPU-Batched MPPI**, **FastTD3/SAC**, **Flash-SDPA Decision Transformers**, **live open-weights VLMs (`Qwen2.5-VL-7B-Instruct`)**, and **LeRobot** dataset export.
@@ -59,7 +59,7 @@ policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n
 
 ![Chrono V4.1 GPU Render2Sim2Real Speedup & 6-Family Non-PPO Model Acceleration](/Chrono/figures/v41_model_acceleration_bench.png)
 
-- **Parity & Test Suite (`39/39 PASSED`):** `39 passed, 0 failed, 0 skipped, 0 warnings` across V3 (7) + V4 (15) + V4.1 (17) tests on AMD RX 6800S ROCm, A100-SXM4-80GB, and RTX PRO 6000 Blackwell (`sm_120`); **`113/113`** zero-spill kernels across `sm_75..sm_120` & `gfx1032..1103`; **`222`** zero-`sorry` Lean 4 theorems.
+- **Parity & Test Suite (`410/410` pytest PASS in `v4.3.0`):** **`136/136`** zero-spill kernels (`441/441` HSACOs = `0 B` spill across `gfx1032/1035/1103`); **`237`** zero-`sorry` Lean 4 theorems; `test_chrono_sdk.py --backend rocm` PASS; prior V3+V4+V4.1 suite (`39/39`) verified on RX 6800S, A100-SXM4-80GB, and RTX PRO 6000 Blackwell (`sm_120`).
 
 ### Batched GPU Render2Sim2Real: V4.0 A100 vs. V4.1 A100 & Standalone V4.1 Blackwell (`sm_120`)
 

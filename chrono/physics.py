@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import c_char_p, c_float, c_int, c_int32, c_uint32, c_uint64, c_void_p
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 
@@ -20,6 +21,28 @@ from .autotune import GpuDeviceProfileC, GpuProfile, resolve_gpu_module, shared_
 from .domain_randomization import ChronoDR, DRSample
 from .model_extractor import ChronoModelData
 from .physics_config import PhysicsConfig, PhysicsMode
+
+_RENDER_GEOM_STRIDE = 20
+_MJ_GEOM_TYPE_TO_RENDER_KIND: dict[int, int] = {2: 0, 6: 1, 3: 2, 5: 3}
+_RENDER_MATERIAL_MODE_TO_ID: dict[str, int] = {
+    "smooth": 0,
+    "wood": 1,
+    "marble": 2,
+    "brushed_metal": 3,
+    "fabric": 4,
+}
+
+
+def _resolve_render_material_mode(mode: str | int | float) -> int:
+    if isinstance(mode, (int, np.integer, float, np.floating)):
+        m = int(round(float(mode)))
+        if m not in (0, 1, 2, 3, 4):
+            raise ValueError(f"Unknown material_mode id {m}; expected 0..4")
+        return m
+    key = str(mode).strip().lower()
+    if key not in _RENDER_MATERIAL_MODE_TO_ID:
+        raise ValueError(f"Unknown material_mode '{mode}'; expected {list(_RENDER_MATERIAL_MODE_TO_ID)}")
+    return _RENDER_MATERIAL_MODE_TO_ID[key]
 
 
 def _keep_ptr(keep: list[np.ndarray], arr: np.ndarray | None, dtype: np.dtype) -> c_void_p:
@@ -50,6 +73,7 @@ class ChronoPhysics:
         self.B = int(B)
         self.md = model_data
         self._closed = False
+        self._render_g_total = 0
         if physics_config is not None:
             self.physics_config = physics_config
         elif mode == "accurate":
@@ -191,6 +215,15 @@ class ChronoPhysics:
         if hasattr(d, "hsim_get_state_layout"):
             d.hsim_get_state_layout.argtypes = [c_void_p, c_void_p]
             d.hsim_get_state_layout.restype = c_int
+        if hasattr(d, "hsim_upload_render_template"):
+            d.hsim_upload_render_template.argtypes = [c_void_p, c_uint32, c_void_p]
+            d.hsim_upload_render_template.restype = c_int
+        if hasattr(d, "hsim_pack_render_geoms_to_ptr"):
+            d.hsim_pack_render_geoms_to_ptr.argtypes = [c_void_p, c_uint64, c_uint32, c_int32]
+            d.hsim_pack_render_geoms_to_ptr.restype = c_int
+        if hasattr(d, "hsim_pack_render_geoms_to_host"):
+            d.hsim_pack_render_geoms_to_host.argtypes = [c_void_p, c_void_p, c_uint32]
+            d.hsim_pack_render_geoms_to_host.restype = c_int
 
     def get_device_profile(self) -> GpuProfile | None:
         if not self._h or not hasattr(self._dll, "hsim_get_device_profile"):
@@ -504,6 +537,185 @@ class ChronoPhysics:
     def has_zero_copy_ptrs(self) -> bool:
         """True if native library exports V4.1 `hsim_get_device_ptrs`."""
         return hasattr(self._dll, "hsim_get_device_ptrs")
+
+    @property
+    def has_gpu_render_pack(self) -> bool:
+        """True if native library exports zero-copy GPU pose packing (`hsim_pack_render_geoms_to_ptr`)."""
+        return hasattr(self._dll, "hsim_upload_render_template") and hasattr(
+            self._dll, "hsim_pack_render_geoms_to_ptr"
+        )
+
+    def build_render_template(
+        self,
+        *,
+        albedos: Sequence[tuple[float, float, float]] | np.ndarray | None = None,
+        roughness: float | Sequence[float] = 0.45,
+        metallic: float | Sequence[float] = 0.05,
+        seg_ids: Sequence[int] | np.ndarray | None = None,
+        material_modes: str | int | Sequence[str | int] | np.ndarray | None = None,
+        include_static_env: bool = True,
+    ) -> np.ndarray:
+        """Build static `[G_total, 20]` float32 render metadata template matching `pack_geoms_for_render`."""
+        md = self.md
+        palette = np.array(
+            [
+                [0.22, 0.56, 0.88],
+                [0.88, 0.48, 0.18],
+                [0.24, 0.76, 0.54],
+                [0.82, 0.30, 0.42],
+                [0.72, 0.68, 0.24],
+                [0.54, 0.42, 0.84],
+            ],
+            dtype=np.float32,
+        )
+        rows: list[np.ndarray] = []
+        for gi in range(int(md.n_rob_geom)):
+            mjt = int(md.rg_type[gi])
+            if mjt not in _MJ_GEOM_TYPE_TO_RENDER_KIND:
+                continue
+            rkind = _MJ_GEOM_TYPE_TO_RENDER_KIND[mjt]
+            bi = int(md.rg_body[gi])
+            row = np.zeros((_RENDER_GEOM_STRIDE,), dtype=np.float32)
+            row[0] = np.float32(rkind)
+            row[1:4] = md.rg_pos[gi].astype(np.float32)
+            row[4:8] = md.rg_quat[gi].astype(np.float32)
+            row[8:11] = md.rg_size[gi].astype(np.float32)
+            if albedos is not None and gi < len(albedos):
+                col = np.asarray(albedos[gi], dtype=np.float32)
+            else:
+                col = palette[bi % len(palette)]
+            row[11:14] = col
+            row[14] = np.float32(roughness if np.isscalar(roughness) else roughness[gi])  # type: ignore[index]
+            row[15] = np.float32(metallic if np.isscalar(metallic) else metallic[gi])  # type: ignore[index]
+            row[16] = np.float32(seg_ids[gi] if (seg_ids is not None and gi < len(seg_ids)) else (bi + 1))
+            if material_modes is not None:
+                mm = (
+                    material_modes
+                    if isinstance(material_modes, (str, int, np.integer, float, np.floating))
+                    else material_modes[gi]
+                )
+                row[17] = np.float32(_resolve_render_material_mode(mm))
+            row[18] = np.float32(bi)
+            row[19] = 0.0
+            rows.append(row)
+
+        if include_static_env:
+            base_seg = int(md.nb) + 1
+            for hi in range(int(md.n_hold_geom)):
+                row = np.zeros((_RENDER_GEOM_STRIDE,), dtype=np.float32)
+                row[0] = 1.0
+                row[1:4] = md.hg_pos[hi].astype(np.float32)
+                row[4:8] = md.hg_quat[hi].astype(np.float32)
+                row[8:11] = md.hg_size[hi].astype(np.float32)
+                row[11:14] = np.array([0.85, 0.72, 0.25], dtype=np.float32)
+                row[14] = 0.55
+                row[15] = 0.05
+                row[16] = np.float32(base_seg + hi)
+                row[17] = 0.0
+                row[18] = -1.0
+                row[19] = 0.0
+                rows.append(row)
+            for wi in range(int(md.n_wall_geom)):
+                row = np.zeros((_RENDER_GEOM_STRIDE,), dtype=np.float32)
+                row[0] = 1.0
+                row[1:4] = md.wg_pos[wi].astype(np.float32)
+                row[4:8] = md.wg_quat[wi].astype(np.float32)
+                row[8:11] = md.wg_size[wi].astype(np.float32)
+                row[11:14] = np.array([0.55, 0.58, 0.62], dtype=np.float32)
+                row[14] = 0.75
+                row[15] = 0.0
+                row[16] = np.float32(base_seg + int(md.n_hold_geom) + wi)
+                row[17] = 0.0
+                row[18] = -1.0
+                row[19] = 0.0
+                rows.append(row)
+
+        if not rows:
+            return np.zeros((0, _RENDER_GEOM_STRIDE), dtype=np.float32)
+        return np.ascontiguousarray(np.stack(rows, axis=0), dtype=np.float32)
+
+    def upload_render_template(
+        self,
+        geom_vis_meta: np.ndarray | None = None,
+        *,
+        albedos: Sequence[tuple[float, float, float]] | np.ndarray | None = None,
+        roughness: float | Sequence[float] = 0.45,
+        metallic: float | Sequence[float] = 0.05,
+        seg_ids: Sequence[int] | np.ndarray | None = None,
+        material_modes: str | int | Sequence[str | int] | np.ndarray | None = None,
+        include_static_env: bool = True,
+    ) -> int:
+        """Upload `[G_total, 20]` visual geom template to GPU for zero-copy `sync_geoms_to_ptr`."""
+        if not hasattr(self._dll, "hsim_upload_render_template"):
+            raise NotImplementedError(
+                "chrono_physics_host does not export hsim_upload_render_template; rebuild native library"
+            )
+        if geom_vis_meta is None:
+            meta = self.build_render_template(
+                albedos=albedos,
+                roughness=roughness,
+                metallic=metallic,
+                seg_ids=seg_ids,
+                material_modes=material_modes,
+                include_static_env=include_static_env,
+            )
+        else:
+            meta = np.ascontiguousarray(geom_vis_meta, dtype=np.float32)
+            if meta.ndim != 2 or meta.shape[1] != _RENDER_GEOM_STRIDE:
+                raise ValueError(f"Expected geom_vis_meta shape (G_total, 20), got {meta.shape}")
+        g_total = int(meta.shape[0])
+        ptr = c_void_p(meta.ctypes.data) if g_total > 0 else c_void_p(0)
+        rc = self._dll.hsim_upload_render_template(self._h, c_uint32(g_total), ptr)
+        if rc != 0:
+            raise RuntimeError(f"hsim_upload_render_template failed (rc={rc})")
+        self._render_g_total = g_total
+        return g_total
+
+    def sync_geoms_to_ptr(
+        self,
+        d_out_geom_ptr: int,
+        g_total: int | None = None,
+        *,
+        sync: bool = False,
+    ) -> int:
+        """Zero-copy GPU pose pack directly from AoSoA32 `(S.xpos, S.xquat)` into renderer `d_geom_data`."""
+        if not hasattr(self._dll, "hsim_pack_render_geoms_to_ptr"):
+            raise NotImplementedError(
+                "chrono_physics_host does not export hsim_pack_render_geoms_to_ptr; rebuild native library"
+            )
+        if self._render_g_total == 0 and g_total is None:
+            self.upload_render_template()
+        g_use = int(g_total) if g_total is not None else int(self._render_g_total)
+        if g_use == 0:
+            return 0
+        rc = self._dll.hsim_pack_render_geoms_to_ptr(
+            self._h,
+            c_uint64(int(d_out_geom_ptr)),
+            c_uint32(g_use),
+            c_int32(1 if sync else 0),
+        )
+        if rc != 0:
+            raise RuntimeError(f"hsim_pack_render_geoms_to_ptr failed (rc={rc})")
+        return g_use
+
+    def pack_render_geoms(self, g_total: int | None = None) -> np.ndarray:
+        """Execute GPU `hypersim_pack_render_geoms_f32` and read back `[B, G_total, 20]` float32."""
+        if not hasattr(self._dll, "hsim_pack_render_geoms_to_host"):
+            raise NotImplementedError(
+                "chrono_physics_host does not export hsim_pack_render_geoms_to_host; rebuild native library"
+            )
+        if self._render_g_total == 0 and g_total is None:
+            self.upload_render_template()
+        g_use = int(g_total) if g_total is not None else int(self._render_g_total)
+        out = np.empty((self.B, g_use, _RENDER_GEOM_STRIDE), dtype=np.float32)
+        if g_use == 0:
+            return out
+        rc = self._dll.hsim_pack_render_geoms_to_host(
+            self._h, c_void_p(out.ctypes.data), c_uint32(g_use)
+        )
+        if rc != 0:
+            raise RuntimeError(f"hsim_pack_render_geoms_to_host failed (rc={rc})")
+        return out
 
     def reset_ws_masked(self, env_mask: np.ndarray) -> bool:
         """Selectively zero Delassus SPG warm-starts only for environments with `env_mask[b] != 0` (D5).

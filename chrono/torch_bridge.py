@@ -231,15 +231,22 @@ def physics_to_torch_views(
 
 _IMAGENET_MEAN = (0.485, 0.456, 0.406)
 _IMAGENET_STD = (0.229, 0.224, 0.225)
-_IMAGENET_STATS_CACHE: dict[str, tuple[Any, Any]] = {}
+_IMAGENET_STATS_CACHE: dict[tuple[Any, ...], tuple[Any, Any]] = {}
 
 
-def _get_imagenet_stats(torch_mod: Any, device: Any) -> tuple[Any, Any]:
-    key = str(device)
+def _get_imagenet_stats(
+    torch_mod: Any,
+    device: Any,
+    image_mean: Sequence[float] | None = None,
+    image_std: Sequence[float] | None = None,
+) -> tuple[Any, Any]:
+    mean_tup = tuple(float(v) for v in image_mean) if image_mean is not None else _IMAGENET_MEAN
+    std_tup = tuple(max(1e-6, float(v)) for v in image_std) if image_std is not None else _IMAGENET_STD
+    key = (str(device), mean_tup, std_tup)
     cached = _IMAGENET_STATS_CACHE.get(key)
     if cached is None:
-        mean = torch_mod.tensor(_IMAGENET_MEAN, device=device, dtype=torch_mod.float32).view(1, 3, 1, 1)
-        std = torch_mod.tensor(_IMAGENET_STD, device=device, dtype=torch_mod.float32).view(1, 3, 1, 1)
+        mean = torch_mod.tensor(mean_tup, device=device, dtype=torch_mod.float32).view(1, 3, 1, 1)
+        std = torch_mod.tensor(std_tup, device=device, dtype=torch_mod.float32).view(1, 3, 1, 1)
         cached = (mean, std)
         _IMAGENET_STATS_CACHE[key] = cached
     return cached
@@ -257,20 +264,23 @@ def _default_fast_dtype(torch_mod: Any, device: Any) -> Any:
 def gpu_preprocess_rgbd(
     rgb_u8_tensor: Any,
     depth_f32_tensor: Any | None = None,
-    out_hw: tuple[int, int] = (64, 64),
+    out_hw: tuple[int, int] | None = (64, 64),
     depth_max: float = 4.0,
     dr_jitter: bool = False,
     *,
     dtype: Any | None = None,
     imagenet_norm: bool = True,
+    image_mean: Sequence[float] | None = None,
+    image_std: Sequence[float] | None = None,
+    depth_scale: float | None = None,
 ) -> Any:
     """Fused GPU RGB-D preprocessing returning `[B, C, 4, H_out, W_out]` (or 3 ch if depth is None).
 
     Eliminates CPU NumPy resize/normalize staging:
       1. Converts `rgb_u8` (`[B, C, H, W, 3]` or `[B, H, W, 3]`) directly on GPU to `[B*C, 3, H, W]`
-      2. Fused bilinear `F.interpolate` to `out_hw`
+      2. Fused bilinear `F.interpolate` to `out_hw` (skipped if `out_hw is None` or matches `(H, W)`)
       3. Optional `dr_jitter=True`: vectorized on-device brightness/contrast/gain + cutout augmentation
-      4. ImageNet normalization + clamped normalized depth (`clamp(0, depth_max) / depth_max`)
+      4. ImageNet/custom normalization + clamped normalized depth (or `depth * depth_scale`)
       5. Casts directly to `bfloat16` / `float16` (CUDA default) or `dtype`
     """
     torch = _require_torch()
@@ -288,7 +298,7 @@ def gpu_preprocess_rgbd(
         raise ValueError(f"Expected last RGB channel dim=3, got {Ch}")
 
     dev = rgb.device
-    out_h, out_w = int(out_hw[0]), int(out_hw[1])
+    out_h, out_w = (int(out_hw[0]), int(out_hw[1])) if out_hw is not None else (int(H), int(W))
     target_dtype = dtype if dtype is not None else _default_fast_dtype(torch, dev)
 
     # [B, C, H, W, 3] -> [B*C, 3, H, W] float32 in [0, 1]
@@ -320,7 +330,7 @@ def gpu_preprocess_rgbd(
         x_rgb = x_rgb.masked_fill(cut_mask.unsqueeze(1), 0.0)
 
     if imagenet_norm:
-        mean, std = _get_imagenet_stats(torch, dev)
+        mean, std = _get_imagenet_stats(torch, dev, image_mean=image_mean, image_std=image_std)
         x_rgb = (x_rgb - mean) / std
 
     if depth_f32_tensor is not None:
@@ -334,10 +344,15 @@ def gpu_preprocess_rgbd(
                 f"Expected depth_f32_tensor with shape [B, C, H, W] or [B, H, W], got {tuple(dep.shape)}"
             )
         x_dep = dep.reshape(B * C, 1, dep.shape[-2], dep.shape[-1]).to(torch.float32)
-        if (x_dep.shape[-2], x_dep.shape[-1]) != (out_h, out_w):
-            x_dep = F.interpolate(x_dep, size=(out_h, out_w), mode="bilinear", align_corners=False)
-        inv_dmax = 1.0 / max(1e-6, float(depth_max))
-        x_dep = torch.clamp(torch.nan_to_num(x_dep, nan=float(depth_max), posinf=float(depth_max), neginf=0.0), 0.0, float(depth_max)) * inv_dmax
+        if depth_scale is not None:
+            x_dep = x_dep * float(depth_scale)
+            if (x_dep.shape[-2], x_dep.shape[-1]) != (out_h, out_w):
+                x_dep = F.interpolate(x_dep, size=(out_h, out_w), mode="bilinear", align_corners=False)
+        else:
+            if (x_dep.shape[-2], x_dep.shape[-1]) != (out_h, out_w):
+                x_dep = F.interpolate(x_dep, size=(out_h, out_w), mode="bilinear", align_corners=False)
+            inv_dmax = 1.0 / max(1e-6, float(depth_max))
+            x_dep = torch.clamp(torch.nan_to_num(x_dep, nan=float(depth_max), posinf=float(depth_max), neginf=0.0), 0.0, float(depth_max)) * inv_dmax
         x_out = torch.cat([x_rgb, x_dep], dim=1)
         out_ch = 4
     else:
@@ -427,6 +442,11 @@ class ChronoGPUReplayBuffer:
             dtype=torch.uint8,
             device=self.device,
         )
+        self.clean_streak_i32 = torch.zeros(
+            (self.time_capacity, self.num_envs),
+            dtype=torch.int32,
+            device=self.device,
+        )
         self.rgb_u8: Any | None = (
             torch.zeros((self.time_capacity, self.num_envs) + self.rgb_shape, dtype=torch.uint8, device=self.device)
             if self.rgb_shape is not None
@@ -447,7 +467,15 @@ class ChronoGPUReplayBuffer:
     @property
     def memory_bytes(self) -> int:
         total = 0
-        for t in (self.proprio_f16, self.action_f16, self.reward_f32, self.done_u8, self.rgb_u8, self.depth_f32):
+        for t in (
+            self.proprio_f16,
+            self.action_f16,
+            self.reward_f32,
+            self.done_u8,
+            self.clean_streak_i32,
+            self.rgb_u8,
+            self.depth_f32,
+        ):
             if t is not None:
                 total += int(t.numel() * t.element_size())
         return total
@@ -484,10 +512,16 @@ class ChronoGPUReplayBuffer:
             self._as_dev(reward, torch.float32).reshape(self.num_envs),
             non_blocking=True,
         )
-        self.done_u8[t].copy_(
-            self._as_dev(done, torch.uint8).reshape(self.num_envs),
-            non_blocking=True,
-        )
+        done_t = self._as_dev(done, torch.uint8).reshape(self.num_envs)
+        self.done_u8[t].copy_(done_t, non_blocking=True)
+        # O(1) incremental consecutive clean-transition streak ending at slot t (zero D2H sync).
+        not_done = (done_t == 0).to(torch.int32)
+        if self._size_t == 0:
+            self.clean_streak_i32[t].copy_(not_done, non_blocking=True)
+        else:
+            prev_t = (t - 1) % self.time_capacity
+            next_streak = torch.clamp(self.clean_streak_i32[prev_t] + 1, max=self.time_capacity) * not_done
+            self.clean_streak_i32[t].copy_(next_streak, non_blocking=True)
 
         if rgb_u8 is not None:
             rgb_t = self._as_dev(rgb_u8, torch.uint8)
@@ -564,8 +598,14 @@ class ChronoGPUReplayBuffer:
         *,
         respect_done: bool = True,
         out_dtype: Any | None = None,
+        zero_sync: bool = False,
     ) -> dict[str, Any]:
-        """Sub-millisecond vectorized GPU sequence sampling `[batch_size, seq_len, ...]`."""
+        """O(1)-in-T vectorized GPU sequence sampling `[batch_size, seq_len, ...]` via `clean_streak_i32`.
+
+        Eliminates `unfold(0, L-1, 1)` `O(T*B*L)` tensor materialization and `torch.nonzero`
+        D2H synchronizations. Set `zero_sync=True` on GPU for strict zero-D2H-sync sampling
+        when the buffer is guaranteed to contain at least one episode-clean sequence.
+        """
         torch = self._torch
         N = int(batch_size)
         L = int(seq_len)
@@ -578,20 +618,45 @@ class ChronoGPUReplayBuffer:
         max_start = self._size_t - L + 1
 
         if respect_done and L > 1:
-            t_all = (oldest + torch.arange(self._size_t, device=self.device)) % self.time_capacity
-            done_ord = self.done_u8[t_all] != 0  # [size_t, B]
-            # Sliding windows over done_ord[0 : size_t - 1] of length L - 1 -> [max_start, B, L-1]
-            windows = done_ord[:-1].unfold(0, L - 1, 1)
-            valid_mask = ~windows.any(dim=-1)  # [max_start, B]
-            valid_pairs = torch.nonzero(valid_mask, as_tuple=False)  # [M, 2]
-            if valid_pairs.shape[0] == 0:
-                raise RuntimeError(
-                    f"No episode-clean sequences of length {L} available (set respect_done=False to allow crossing)"
-                )
-            pick = torch.randint(0, valid_pairs.shape[0], (N,), device=self.device)
-            chosen = valid_pairs[pick]
-            rel_starts = chosen[:, 0]
-            b_idx = chosen[:, 1]
+            req_streak = L - 1
+            end_base = oldest + (L - 2)
+            if zero_sync and self.device.type == "cuda":
+                t_ends = (end_base + torch.arange(max_start, device=self.device)) % self.time_capacity
+                valid_flat = (self.clean_streak_i32[t_ends] >= req_streak).reshape(-1)
+                cdf = valid_flat.to(torch.int64).cumsum(0)
+                total_t = cdf[-1:]
+                u = torch.rand((N,), device=self.device, dtype=torch.float64)
+                targets = torch.floor(u * total_t.to(torch.float64)).to(torch.int64) + 1
+                flat_idx = torch.searchsorted(cdf, targets, right=False)
+                rel_starts = torch.div(flat_idx, self.num_envs, rounding_mode="floor")
+                b_idx = flat_idx % self.num_envs
+            else:
+                # O(N) vectorized rejection over incremental clean_streak_i32 (independent of T and L).
+                n_trials = 16
+                prop_s = torch.randint(0, max_start, (N, n_trials), device=self.device)
+                prop_b = torch.randint(0, self.num_envs, (N, n_trials), device=self.device)
+                prop_end = (end_base + prop_s) % self.time_capacity
+                ok = self.clean_streak_i32[prop_end, prop_b] >= req_streak  # [N, n_trials]
+                row_ok = ok.any(dim=1)
+                if bool(row_ok.all()):
+                    first_r = ok.to(torch.uint8).argmax(dim=1)
+                    row_idx = torch.arange(N, device=self.device)
+                    rel_starts = prop_s[row_idx, first_r]
+                    b_idx = prop_b[row_idx, first_r]
+                else:
+                    # Sparse valid-density fallback: O(T*B) streak check + cumsum/searchsorted (0 unfold, 0 nonzero).
+                    t_ends = (end_base + torch.arange(max_start, device=self.device)) % self.time_capacity
+                    valid_flat = (self.clean_streak_i32[t_ends] >= req_streak).reshape(-1)
+                    cdf = valid_flat.to(torch.int64).cumsum(0)
+                    total = int(cdf[-1].item())
+                    if total == 0:
+                        raise RuntimeError(
+                            f"No episode-clean sequences of length {L} available (set respect_done=False to allow crossing)"
+                        )
+                    targets = torch.randint(1, total + 1, (N,), device=self.device, dtype=torch.int64)
+                    flat_idx = torch.searchsorted(cdf, targets, right=False)
+                    rel_starts = torch.div(flat_idx, self.num_envs, rounding_mode="floor")
+                    b_idx = flat_idx % self.num_envs
         else:
             rel_starts = torch.randint(0, max_start, (N,), device=self.device)
             b_idx = torch.randint(0, self.num_envs, (N,), device=self.device)

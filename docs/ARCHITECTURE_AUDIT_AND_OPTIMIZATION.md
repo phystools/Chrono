@@ -1,6 +1,6 @@
 # Chrono V1–V4.1 Full-System Architecture Audit & 9-Silicon Optimization Roadmap
 
-**Scope:** Primary-source microarchitectural, memory-hierarchy, ABI, and runtime audit of **Chrono V1–V4.2.4** (`chrono` v4.2.4 / `chrono-engine` v0.1.4) across all **113 single-source GPU kernels** (`CUDA`, `ROCm/HIP`, `Apple Metal 3/4`), zero-OpenMP dynamic C++ hosts (`chrono_physics_host.cpp`, `chrono_ppo_host.cpp`, `gpu_runtime.hpp`, `metal_backend.mm`), **222 machine-checked Lean 4 theorems**, Python SDK (`physics.py`, `ppo.py`, `soft_gpu.py`, `gym_env.py`, `render.py`, `policies.py`, `torch_bridge.py`, `model_zoo.py`, `kinematics.py`, `ml_ops.py`), verified **V4.1–V4.2.4 Optimization Waves**, and the **P1 / P2 roadmap across all 9 GPU/accelerator silicon families**.
+**Scope:** Primary-source microarchitectural, memory-hierarchy, ABI, and runtime audit of **Chrono V1–V4.3.0** (`chrono` v4.3.0 / `chrono-engine` v0.2.0) across all **136 single-source GPU kernels** (`441/441` HSACOs = `0 B` spill across `gfx1032/1035/1103`; `CUDA`, `ROCm/HIP`, `Apple Metal 3/4`), zero-OpenMP dynamic C++ hosts (`chrono_physics_host.cpp`, `chrono_ppo_host.cpp`, `chrono_blas_host.hpp`, `chrono_render_host.hpp`, `gpu_runtime.hpp`, `metal_backend.mm`), **237 machine-checked Lean 4 theorems**, **`410/410` pytest PASS**, Python SDK (`physics.py`, `ppo.py`, `blas.py`, `soft_gpu.py`, `gym_env.py`, `render.py`, `policies.py`, `torch_bridge.py`, `model_zoo.py`, `kinematics.py`, `ml_ops.py`), verified **V4.1–V4.3.0 Optimization Waves**, and the **P1 / P2 roadmap across all 9 GPU/accelerator silicon families**.
 
 ---
 
@@ -33,7 +33,7 @@ Chrono is structured as a single-source multi-vendor GPU engine with **strict 3-
 | `DeformableContact.lean` | `22` | Cloth stretch/bending potentials, $C^1$ Stribeck feasibility, exact two-way linear & angular momentum conservation |
 | `Render2Sim2Real.lean` | `24` | Pinhole focal positivity, floor/sphere exact incidence & near $\le$ far ordering, Z-buffer soundness, Lambertian energy bounds, Reinhard tone map $\in [0, 1)$ & monotonicity, depth sensor clamping, inductive convex temporal ensembling & Rectified-Flow hull safety |
 | `MuJoCoContactLaw.lean` | `9` | Exact MuJoCo 4.1 `solref`/`solimp` positive damping/stiffness/impedance bounds, bitmask filter symmetry (`contype & conaffinity`), and two-body Delassus Schur-complement symmetry & PSD |
-| **Total Verified Theorems** | **`222`** | **CI-gated `lake build` (`0 sorry`, `0 admit`, `0 warnings`)** |
+| **Total Verified Theorems** | **`237`** | **CI-gated `lake build` (`0 sorry`, `0 admit`, `0 warnings`)** |
 
 ### 1.2 Cross-Architecture Register, Shared-Memory & Zero-Spill Compilation Audit (`87/87` in V4.1)
 

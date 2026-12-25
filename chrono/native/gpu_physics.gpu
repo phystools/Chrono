@@ -1874,8 +1874,16 @@ GPU_DEVICE HsConAcc hs_narrow_obb_passes(
                 if (M.n_rw_pairs > 0 && M.rw_rg != nullptr && M.rw_wg != nullptr) {
                     gpu_gptr<const int32_t> m_rw_rg = gpu_as_global(M.rw_rg);
                     gpu_gptr<const int32_t> m_rw_wg = gpu_as_global(M.rw_wg);
-                    for (int ri = 0; ri < M.n_rw_pairs; ++ri) {
-                        if (m_rw_rg[ri] == g && m_rw_wg[ri] == oi) { rw_pid = ri; break; }
+                    const uint32_t target = (static_cast<uint32_t>(g) << 16) | (static_cast<uint32_t>(oi) & 0xFFFFu);
+                    int lo = 0, hi = M.n_rw_pairs;
+                    while (lo < hi) {
+                        int mid = (lo + hi) >> 1;
+                        uint32_t mk = (static_cast<uint32_t>(m_rw_rg[mid]) << 16) | (static_cast<uint32_t>(m_rw_wg[mid]) & 0xFFFFu);
+                        if (mk < target) lo = mid + 1;
+                        else             hi = mid;
+                    }
+                    if (lo < M.n_rw_pairs && m_rw_rg[lo] == g && m_rw_wg[lo] == oi) {
+                        rw_pid = lo;
                     }
                 }
                 if (rw_pid >= 0) {
@@ -2038,30 +2046,52 @@ HsConAcc hs_narrow_dyn_pairs(
 
     const float fric_sc = S.dr_friction_scale ? gpu_as_global(S.dr_friction_scale)[e] : 1.0f;
 
+    int last_b1 = -1;
+    HsBodyPose bp1 = {{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f}};
+    int last_g1 = -1;
+    float3s p1 = {0.0f, 0.0f, 0.0f};
+    float4s q1 = {1.0f, 0.0f, 0.0f, 0.0f};
+    int t1 = 0;
+    float3s sz1 = {0.0f, 0.0f, 0.0f};
+    float r1 = 0.0f;
+    bool q1_valid = false;
+
     #pragma unroll 1
     for (int pi = 0; pi < np; ++pi) {
         int g1 = M.dp_g1[pi];
         int g2 = M.dp_g2[pi];
         int b1 = M.rg_body[g1];
         int b2 = M.rg_body[g2];
-        HsBodyPose bp1 = hs_load_body_pose32(Mp, Sp, e, b1);
+        if (b1 != last_b1) {
+            bp1 = hs_load_body_pose32(Mp, Sp, e, b1);
+            last_b1 = b1;
+            last_g1 = -1;
+        }
+        if (g1 != last_g1) {
+            float3s gp1 = {M.rg_pos[g1*3+0], M.rg_pos[g1*3+1], M.rg_pos[g1*3+2]};
+            p1 = (gp1.x == 0.0f && gp1.y == 0.0f && gp1.z == 0.0f) ? bp1.x : v3_add(bp1.x, q_rot(bp1.q, gp1));
+            t1 = M.rg_type[g1];
+            sz1 = {M.rg_size[g1*3+0], M.rg_size[g1*3+1], M.rg_size[g1*3+2]};
+            r1 = (t1 == 2) ? sz1.x : ((t1 == 6) ? (sz1.x + sz1.y + sz1.z) : (sz1.x + sz1.y));
+            q1_valid = false;
+            last_g1 = g1;
+        }
         HsBodyPose bp2 = hs_load_body_pose32(Mp, Sp, e, b2);
-        float3s gp1 = {M.rg_pos[g1*3+0], M.rg_pos[g1*3+1], M.rg_pos[g1*3+2]};
         float3s gp2 = {M.rg_pos[g2*3+0], M.rg_pos[g2*3+1], M.rg_pos[g2*3+2]};
-        float3s p1 = (gp1.x == 0.0f && gp1.y == 0.0f && gp1.z == 0.0f) ? bp1.x : v3_add(bp1.x, q_rot(bp1.q, gp1));
         float3s p2 = (gp2.x == 0.0f && gp2.y == 0.0f && gp2.z == 0.0f) ? bp2.x : v3_add(bp2.x, q_rot(bp2.q, gp2));
 
-        int t1 = M.rg_type[g1], t2 = M.rg_type[g2];
-        float3s sz1 = {M.rg_size[g1*3+0], M.rg_size[g1*3+1], M.rg_size[g1*3+2]};
+        int t2 = M.rg_type[g2];
         float3s sz2 = {M.rg_size[g2*3+0], M.rg_size[g2*3+1], M.rg_size[g2*3+2]};
-        float r1 = (t1 == 2) ? sz1.x : ((t1 == 6) ? (sz1.x + sz1.y + sz1.z) : (sz1.x + sz1.y));
         float r2 = (t2 == 2) ? sz2.x : ((t2 == 6) ? (sz2.x + sz2.y + sz2.z) : (sz2.x + sz2.y));
         float mg = M.dp_margin ? M.dp_margin[pi] : 0.0f;
         float rlim = r1 + r2 + GPU_FMAXF(mg, 0.0f);
         float3s dc = v3_sub(p1, p2);
         if (v3_dot(dc, dc) >= rlim * rlim) continue;
 
-        float4s q1 = (t1 == 2) ? bp1.q : q_mul(bp1.q, {M.rg_quat[g1*4+0], M.rg_quat[g1*4+1], M.rg_quat[g1*4+2], M.rg_quat[g1*4+3]});
+        if (!q1_valid) {
+            q1 = (t1 == 2) ? bp1.q : q_mul(bp1.q, {M.rg_quat[g1*4+0], M.rg_quat[g1*4+1], M.rg_quat[g1*4+2], M.rg_quat[g1*4+3]});
+            q1_valid = true;
+        }
         float4s q2 = (t2 == 2) ? bp2.q : q_mul(bp2.q, {M.rg_quat[g2*4+0], M.rg_quat[g2*4+1], M.rg_quat[g2*4+2], M.rg_quat[g2*4+3]});
         BoxObbHit h = rob_geom_vs_rob_geom_cold(t1, p1, q1, sz1, t2, p2, q2, sz2, mg);
         if (h.d > 0.0f) {
@@ -2377,6 +2407,11 @@ struct HsDelassusRegSmem {
             float               p_sc[NC_PAD];
             float               cf[NC_PAD];
         } p2;
+        struct {
+            int32_t  hkey[64];
+            uint32_t wsk_mask[64];
+            uint32_t ck_mask[64];
+        } ws_hash;
     } s;
 
     int32_t  red_i[4];
@@ -3045,44 +3080,90 @@ GPU_DEVICE void hs_delassus_spg_reg_core(
 
     bool use_ws = false;
     if (prev_nc > 0) {
-        int32_t* s_wsk  = reinterpret_cast<int32_t*>(sm.s.p2.sf);
-        int32_t* s_ckey = nullptr;
-        if constexpr (BLK_T >= 64) s_ckey = s_wsk + 32;
-        else                       s_ckey = reinterpret_cast<int32_t*>(sm.s.p2.x);
-        if (static_cast<int>(tid) < nc)      s_ckey[tid] = my_ckey;
-        if (static_cast<int>(tid) < prev_nc) s_wsk[tid]  = *hs_wsk_ptr(S, e, static_cast<int>(tid));
+        // Ensure all warps finish reading sm.s.p2.pinv/p_sc/cf before warp 0 reuses union sm.s.ws_hash
         hs_blk_sync<N_WARPS>();
 
-        const bool key_ok = (static_cast<int>(tid) >= nc) || (static_cast<int>(tid) < prev_nc && s_wsk[tid] == my_ckey);
-        const bool exact_order = (prev_nc == nc) && (hs_sw32_ballot(key_ok) == 0xFFFFFFFFu);
-
         float x0 = 0.0f, x1 = 0.0f, x2 = 0.0f, my_ws_n2 = 0.0f;
-        if (static_cast<int>(tid) < nc) {
-            int c = static_cast<int>(tid);
+        if (wid == 0u) {
+            const int32_t my_wsk = (static_cast<int>(tid) < prev_nc) ? *hs_wsk_ptr(S, e, static_cast<int>(tid)) : 0;
+            const bool key_ok = (static_cast<int>(tid) >= nc) || (static_cast<int>(tid) < prev_nc && my_wsk == my_ckey);
+            const bool exact_order = (prev_nc == nc) && (hs_sw32_ballot(key_ok) == 0xFFFFFFFFu);
+
             int match_k = -1;
             if (exact_order) {
-                match_k = c;
+                if (static_cast<int>(tid) < nc) match_k = static_cast<int>(tid);
             } else {
-                int rank_c = 0;
-                for (int p = 0; p < c; ++p) {
-                    if (s_ckey[p] == my_ckey) ++rank_c;
+                // O(1) 64-slot open-addressed SMEM hash table (0 B extra LDS, 0 atomics, 0 sentinel collisions)
+                sm.s.ws_hash.wsk_mask[tid]       = 0u;
+                sm.s.ws_hash.wsk_mask[tid + 32u] = 0u;
+                hs_sw32_sync();
+
+                uint32_t slot = (static_cast<uint32_t>(my_wsk) * 2654435761u) >> 26;
+                bool ins_act = (static_cast<int>(tid) < prev_nc);
+                while (hs_sw32_ballot(ins_act) != 0u) {
+                    uint32_t same = hs_sw32_ballot(ins_act);
+                    const uint32_t s_key = ins_act ? slot : 0u;
+                    #pragma unroll
+                    for (int bit_i = 0; bit_i < 6; ++bit_i) {
+                        const uint32_t bm = hs_sw32_ballot(ins_act && (((s_key >> bit_i) & 1u) != 0u));
+                        same &= (((s_key >> bit_i) & 1u) != 0u) ? bm : ~bm;
+                    }
+                    if (ins_act && sm.s.ws_hash.wsk_mask[slot] == 0u && tid == static_cast<uint32_t>(GPU_CTZ32(same))) {
+                        sm.s.ws_hash.hkey[slot] = my_wsk;
+                    }
+                    hs_sw32_sync();
+                    const bool matched = ins_act && (sm.s.ws_hash.hkey[slot] == my_wsk);
+                    const uint32_t m_all = hs_sw32_ballot(matched);
+                    if (matched) {
+                        const uint32_t match_here = same & m_all;
+                        if (tid == static_cast<uint32_t>(GPU_CTZ32(match_here))) {
+                            sm.s.ws_hash.wsk_mask[slot] |= match_here;
+                        }
+                        ins_act = false;
+                    } else if (ins_act) {
+                        slot = (slot + 1u) & 63u;
+                    }
+                    hs_sw32_sync();
                 }
-                int seen = 0;
-                for (int k = 0; k < prev_nc; ++k) {
-                    if (s_wsk[k] == my_ckey) {
-                        if (seen == rank_c) { match_k = k; break; }
-                        ++seen;
+
+                int match_slot = -1;
+                if (static_cast<int>(tid) < nc) {
+                    uint32_t s = (static_cast<uint32_t>(my_ckey) * 2654435761u) >> 26;
+                    for (int probe = 0; probe < 64; ++probe) {
+                        if (sm.s.ws_hash.wsk_mask[s] == 0u) break;
+                        if (sm.s.ws_hash.hkey[s] == my_ckey) { match_slot = static_cast<int>(s); break; }
+                        s = (s + 1u) & 63u;
+                    }
+                }
+                const bool found = (match_slot >= 0);
+                uint32_t same_c = hs_sw32_ballot(found);
+                const uint32_t ms_u = found ? static_cast<uint32_t>(match_slot) : 0u;
+                #pragma unroll
+                for (int bit_i = 0; bit_i < 6; ++bit_i) {
+                    const uint32_t bm = hs_sw32_ballot(found && (((ms_u >> bit_i) & 1u) != 0u));
+                    same_c &= (((ms_u >> bit_i) & 1u) != 0u) ? bm : ~bm;
+                }
+                if (found) {
+                    const int rank_c = static_cast<int>(GPU_POPC32(same_c & ((1u << tid) - 1u)));
+                    uint32_t wm = sm.s.ws_hash.wsk_mask[match_slot];
+                    for (int r = 0; r < rank_c && wm != 0u; ++r) {
+                        wm &= (wm - 1u);
+                    }
+                    if (wm != 0u) {
+                        match_k = static_cast<int>(GPU_CTZ32(wm));
                     }
                 }
             }
-            if (match_k >= 0) {
-                gpu_gptr<const float> p_wsl_k = hs_wsl_ptr(S, e, match_k);
-                x0 = p_wsl_k[0];
-                x1 = p_wsl_k[1];
-                x2 = p_wsl_k[2];
-                hs_proj_cone_3(my_mu, x0, x1, x2);
+            if (static_cast<int>(tid) < nc) {
+                if (match_k >= 0) {
+                    gpu_gptr<const float> p_wsl_k = hs_wsl_ptr(S, e, match_k);
+                    x0 = p_wsl_k[0];
+                    x1 = p_wsl_k[1];
+                    x2 = p_wsl_k[2];
+                    hs_proj_cone_3(my_mu, x0, x1, x2);
+                }
+                my_ws_n2 = GPU_FMAF(x0, x0, GPU_FMAF(x1, x1, x2 * x2));
             }
-            my_ws_n2 = GPU_FMAF(x0, x0, GPU_FMAF(x1, x1, x2 * x2));
         }
         hs_blk_sync<N_WARPS>();
         sm.s.p2.x[tid] = 0.0f;
@@ -3360,6 +3441,10 @@ struct HsDelassusReg5Smem {
             float             p_sc[6];
             float             cf[6];
         } p2;
+        struct {
+            int32_t wsk[32];
+            int32_t ckey[6];
+        } ws_buf;
     } s;
 };
 
@@ -3882,14 +3967,14 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
 
     bool use_ws = false;
     if (prev_nc > 0) {
-        int32_t* s_ckey = reinterpret_cast<int32_t*>(sm.s.p2.sf);
-        int32_t* s_wsk  = reinterpret_cast<int32_t*>(sm.s.p2.x);
-        if (static_cast<int>(stid) < nc) s_ckey[stid] = my_ckey;
-        if (static_cast<int>(stid) < prev_nc) s_wsk[stid] = *hs_wsk_ptr(S, e, static_cast<int>(stid));
+        hs_sw16_sync(hmask);
+        if (static_cast<int>(stid) < nc) sm.s.ws_buf.ckey[stid] = my_ckey;
+        if (static_cast<int>(stid) < prev_nc) sm.s.ws_buf.wsk[stid] = *hs_wsk_ptr(S, e, static_cast<int>(stid));
+        if (static_cast<int>(stid + 16u) < prev_nc) sm.s.ws_buf.wsk[stid + 16u] = *hs_wsk_ptr(S, e, static_cast<int>(stid + 16u));
         hs_sw16_sync(hmask);
 
         const bool exact_order = (prev_nc == nc) &&
-            (hs_sw16_ballot(static_cast<int>(stid) >= nc || s_wsk[stid] == my_ckey, half_in_w32, hmask) == 0xFFFFu);
+            (hs_sw16_ballot(static_cast<int>(stid) >= nc || sm.s.ws_buf.wsk[stid] == my_ckey, half_in_w32, hmask) == 0xFFFFu);
 
         float x0 = 0.0f, x1 = 0.0f, x2 = 0.0f, my_ws_n2 = 0.0f;
         if (static_cast<int>(stid) < nc) {
@@ -3900,12 +3985,11 @@ GPU_DEVICE void hs_delassus_spg_reg5_core(
             } else {
                 int rank_c = 0;
                 for (int p = 0; p < c; ++p) {
-                    if (s_ckey[p] == my_ckey) ++rank_c;
+                    if (sm.s.ws_buf.ckey[p] == my_ckey) ++rank_c;
                 }
                 int seen = 0;
                 for (int k = 0; k < prev_nc; ++k) {
-                    int wk = (k < 16) ? s_wsk[k] : *hs_wsk_ptr(S, e, k);
-                    if (wk == my_ckey) {
+                    if (sm.s.ws_buf.wsk[k] == my_ckey) {
                         if (seen == rank_c) { match_k = k; break; }
                         ++seen;
                     }
@@ -4844,4 +4928,53 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void hypersim_reset_ws_mask_f32(
     if (mask_b[e] != 0) {
         ws_nc[e] = 0;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Kernel 2e: Zero-Copy GPU Physics-to-Render Pose Packing ("PPPPUU", 0 B LDS)
+// ---------------------------------------------------------------------------
+// Reads AoSoA32 body poses (S.xpos, S.xquat) directly on GPU and transforms
+// geom_vis_meta[G_total, 20] into renderer out_geom_data[B, G_total, 20] with
+// zero D2H/H2D transfers and zero CPU forward kinematics.
+GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void hypersim_pack_render_geoms_f32(
+    const HsModelDev* GPU_RESTRICT Mp,
+    const HsStateDev* GPU_RESTRICT Sp,
+    const float*      GPU_RESTRICT geom_vis_meta,
+    float*            GPU_RESTRICT out_geom_data,
+    uint32_t B,
+    uint32_t G_total)
+{
+    const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
+    const uint32_t total = B * G_total;
+    if (gid >= total || G_total == 0u) return;
+
+    const uint32_t e = gid / G_total;
+    const uint32_t g = gid - e * G_total;
+    const float* meta = geom_vis_meta + static_cast<size_t>(g) * 20u;
+
+    float3s pos_out  = {meta[1], meta[2], meta[3]};
+    float4s quat_out = {meta[4], meta[5], meta[6], meta[7]};
+    const float body_f = meta[18];
+    const int32_t bid = (body_f >= -0.5f) ? static_cast<int32_t>(body_f + 0.5f) : -1;
+
+    if (bid >= 0 && bid < Mp->nb) {
+        const size_t w32 = static_cast<size_t>(e >> 5);
+        const uint32_t lane32 = e & 31u;
+        const size_t nb = static_cast<size_t>(Mp->nb);
+        gpu_gptr<const float> p_xpos  = gpu_as_global(Sp->xpos)  + ((w32 * nb * 3u) << 5);
+        gpu_gptr<const float> p_xquat = gpu_as_global(Sp->xquat) + ((w32 * nb * 4u) << 5);
+        const float3s xb = {P32(p_xpos, bid * 3 + 0), P32(p_xpos, bid * 3 + 1), P32(p_xpos, bid * 3 + 2)};
+        const float4s qb = {P32(p_xquat, bid * 4 + 0), P32(p_xquat, bid * 4 + 1), P32(p_xquat, bid * 4 + 2), P32(p_xquat, bid * 4 + 3)};
+        pos_out  = v3_add(xb, q_rot(qb, pos_out));
+        quat_out = q_norm(q_mul(qb, quat_out));
+    }
+
+    float* dst = out_geom_data + (static_cast<size_t>(e) * G_total + g) * 20u;
+    dst[0]  = meta[0];
+    dst[1]  = pos_out.x;  dst[2]  = pos_out.y;  dst[3]  = pos_out.z;
+    dst[4]  = quat_out.w; dst[5]  = quat_out.x; dst[6]  = quat_out.y; dst[7]  = quat_out.z;
+    dst[8]  = meta[8];    dst[9]  = meta[9];    dst[10] = meta[10];
+    dst[11] = meta[11];   dst[12] = meta[12];   dst[13] = meta[13];
+    dst[14] = meta[14];   dst[15] = meta[15];   dst[16] = meta[16];   dst[17] = meta[17];
+    dst[18] = 0.0f;       dst[19] = 0.0f;
 }

@@ -279,6 +279,7 @@ struct HyperSimCtx {
     void* k_epilogue = nullptr;
     void* k_rec_con = nullptr;
     void* k_reset_ws_mask = nullptr;
+    void* k_pack_render_geoms = nullptr;
 
     uint32_t B = 0;
     int32_t nb = HS_NB;
@@ -291,6 +292,15 @@ struct HyperSimCtx {
     HsStateDev S{};
     HsModelDev* d_M = nullptr;
     HsStateDev* d_S = nullptr;
+
+    // Host-side copy of rg_body for deterministic dyn_pairs sorting + GPU render-template buffers
+    std::vector<int32_t> h_rg_body;
+    float*   d_render_vis_meta = nullptr;
+    uint32_t render_G_total = 0u;
+    uint32_t cap_render_G = 0u;
+    float*   d_render_pack_buf = nullptr;
+    size_t   cap_render_pack_elems = 0u;
+    bool     fk_dirty = true;
 
     // Device target buffers for standalone physics calls
     int32_t* d_tgt_slot = nullptr;
@@ -445,6 +455,9 @@ HS_EXPORT void* hsim_create_generic(
         ctx->gpu->destroy_stream(ctx->stream);
         delete ctx;
         return nullptr;
+    }
+    if (!ctx->gpu->get_function(ctx->mod, "hypersim_pack_render_geoms_f32", ctx->k_pack_render_geoms)) {
+        ctx->k_pack_render_geoms = nullptr;
     }
     if (ctx->gpu->has_events() && ctx->gpu->has_graphs()) {
         if (ctx->gpu->create_stream(ctx->stream_t1) &&
@@ -649,6 +662,12 @@ HS_EXPORT int hsim_upload_model(
     M.gravity_z = gravity_z;
     M.total_mass = total_mass;
     for (int i = 0; i < 3; ++i) { M.grid_min[i] = grid_min_3[i]; M.grid_inv_cell[i] = grid_inv_cell_3[i]; }
+    if (rg_body && n_rob_geom > 0) {
+        ctx->h_rg_body.assign(rg_body, rg_body + n_rob_geom);
+    } else {
+        ctx->h_rg_body.clear();
+    }
+    ctx->fk_dirty = true;
 
     size_t nu_sz = static_cast<size_t>(ctx->nu > 0 ? ctx->nu : 0);
     bool ok =
@@ -1022,6 +1041,94 @@ HS_EXPORT int hsim_upload_v424_contacts(
     M.n_rw_pairs   = n_rw_pairs;
     M._pad_v424    = 0;
 
+    // Sort dyn_pairs by (rg_body[g1], g1, rg_body[g2], g2) for register pose reuse in hs_narrow_dyn_pairs
+    std::vector<int32_t> s_dp_g1, s_dp_g2;
+    std::vector<float>   s_dp_mu, s_dp_solref, s_dp_solimp, s_dp_margin;
+    const int32_t* up_dp_g1 = dp_g1;
+    const int32_t* up_dp_g2 = dp_g2;
+    const float*   up_dp_mu = dp_mu;
+    const float*   up_dp_solref = dp_solref;
+    const float*   up_dp_solimp = dp_solimp;
+    const float*   up_dp_margin = dp_margin;
+    if (ndp > 1u && dp_g1 && dp_g2) {
+        std::vector<size_t> dp_ord(ndp);
+        for (size_t i = 0u; i < ndp; ++i) dp_ord[i] = i;
+        const auto& h_rgb = ctx->h_rg_body;
+        auto body_of = [&](int32_t g) -> int32_t {
+            if (g >= 0 && static_cast<size_t>(g) < h_rgb.size()) return h_rgb[static_cast<size_t>(g)];
+            return g;
+        };
+        std::stable_sort(dp_ord.begin(), dp_ord.end(), [&](size_t a, size_t b) {
+            int32_t g1a = dp_g1[a], g1b = dp_g1[b];
+            int32_t b1a = body_of(g1a), b1b = body_of(g1b);
+            if (b1a != b1b) return b1a < b1b;
+            if (g1a != g1b) return g1a < g1b;
+            int32_t g2a = dp_g2[a], g2b = dp_g2[b];
+            int32_t b2a = body_of(g2a), b2b = body_of(g2b);
+            if (b2a != b2b) return b2a < b2b;
+            return g2a < g2b;
+        });
+        s_dp_g1.resize(ndp); s_dp_g2.resize(ndp);
+        if (dp_mu)     s_dp_mu.resize(ndp);
+        if (dp_solref) s_dp_solref.resize(ndp * 2u);
+        if (dp_solimp) s_dp_solimp.resize(ndp * 5u);
+        if (dp_margin) s_dp_margin.resize(ndp);
+        for (size_t i = 0u; i < ndp; ++i) {
+            const size_t src = dp_ord[i];
+            s_dp_g1[i] = dp_g1[src];
+            s_dp_g2[i] = dp_g2[src];
+            if (dp_mu) s_dp_mu[i] = dp_mu[src];
+            if (dp_solref) { s_dp_solref[i * 2u + 0u] = dp_solref[src * 2u + 0u]; s_dp_solref[i * 2u + 1u] = dp_solref[src * 2u + 1u]; }
+            if (dp_solimp) { for (size_t k = 0u; k < 5u; ++k) s_dp_solimp[i * 5u + k] = dp_solimp[src * 5u + k]; }
+            if (dp_margin) s_dp_margin[i] = dp_margin[src];
+        }
+        up_dp_g1 = s_dp_g1.data();
+        up_dp_g2 = s_dp_g2.data();
+        if (dp_mu)     up_dp_mu     = s_dp_mu.data();
+        if (dp_solref) up_dp_solref = s_dp_solref.data();
+        if (dp_solimp) up_dp_solimp = s_dp_solimp.data();
+        if (dp_margin) up_dp_margin = s_dp_margin.data();
+    }
+
+    // Sort rw_pairs by key = (uint32_t(rw_rg) << 16) | (uint32_t(rw_wg) & 0xFFFFu) for O(log N_rw) binary search
+    std::vector<int32_t> s_rw_rg, s_rw_wg;
+    std::vector<float>   s_rw_mu, s_rw_solref, s_rw_solimp, s_rw_margin;
+    const int32_t* up_rw_rg = rw_rg;
+    const int32_t* up_rw_wg = rw_wg;
+    const float*   up_rw_mu = rw_mu;
+    const float*   up_rw_solref = rw_solref;
+    const float*   up_rw_solimp = rw_solimp;
+    const float*   up_rw_margin = rw_margin;
+    if (nrw > 1u && rw_rg && rw_wg) {
+        std::vector<size_t> rw_ord(nrw);
+        for (size_t i = 0u; i < nrw; ++i) rw_ord[i] = i;
+        std::stable_sort(rw_ord.begin(), rw_ord.end(), [&](size_t a, size_t b) {
+            uint32_t ka = (static_cast<uint32_t>(rw_rg[a]) << 16) | (static_cast<uint32_t>(rw_wg[a]) & 0xFFFFu);
+            uint32_t kb = (static_cast<uint32_t>(rw_rg[b]) << 16) | (static_cast<uint32_t>(rw_wg[b]) & 0xFFFFu);
+            return ka < kb;
+        });
+        s_rw_rg.resize(nrw); s_rw_wg.resize(nrw);
+        if (rw_mu)     s_rw_mu.resize(nrw);
+        if (rw_solref) s_rw_solref.resize(nrw * 2u);
+        if (rw_solimp) s_rw_solimp.resize(nrw * 5u);
+        if (rw_margin) s_rw_margin.resize(nrw);
+        for (size_t i = 0u; i < nrw; ++i) {
+            const size_t src = rw_ord[i];
+            s_rw_rg[i] = rw_rg[src];
+            s_rw_wg[i] = rw_wg[src];
+            if (rw_mu) s_rw_mu[i] = rw_mu[src];
+            if (rw_solref) { s_rw_solref[i * 2u + 0u] = rw_solref[src * 2u + 0u]; s_rw_solref[i * 2u + 1u] = rw_solref[src * 2u + 1u]; }
+            if (rw_solimp) { for (size_t k = 0u; k < 5u; ++k) s_rw_solimp[i * 5u + k] = rw_solimp[src * 5u + k]; }
+            if (rw_margin) s_rw_margin[i] = rw_margin[src];
+        }
+        up_rw_rg = s_rw_rg.data();
+        up_rw_wg = s_rw_wg.data();
+        if (rw_mu)     up_rw_mu     = s_rw_mu.data();
+        if (rw_solref) up_rw_solref = s_rw_solref.data();
+        if (rw_solimp) up_rw_solimp = s_rw_solimp.data();
+        if (rw_margin) up_rw_margin = s_rw_margin.data();
+    }
+
     bool ok =
         upload_const(ctx, M.body_qpos_adr, body_qpos_adr, nb) &&
         upload_const(ctx, M.body_dof_adr, body_dof_adr, nb) &&
@@ -1048,18 +1155,18 @@ HS_EXPORT int hsim_upload_v424_contacts(
         upload_const(ctx, M.wg_margin, wg_margin, nwg) &&
         upload_const(ctx, M.wg_priority, wg_priority, nwg) &&
         upload_const(ctx, M.wg_solmix, wg_solmix, nwg) &&
-        upload_const(ctx, M.dp_g1, dp_g1, ndp) &&
-        upload_const(ctx, M.dp_g2, dp_g2, ndp) &&
-        upload_const(ctx, M.dp_mu, dp_mu, ndp) &&
-        upload_const(ctx, M.dp_solref, dp_solref, ndp * 2u) &&
-        upload_const(ctx, M.dp_solimp, dp_solimp, ndp * 5u) &&
-        upload_const(ctx, M.dp_margin, dp_margin, ndp) &&
-        upload_const(ctx, M.rw_rg, rw_rg, nrw) &&
-        upload_const(ctx, M.rw_wg, rw_wg, nrw) &&
-        upload_const(ctx, M.rw_mu, rw_mu, nrw) &&
-        upload_const(ctx, M.rw_solref, rw_solref, nrw * 2u) &&
-        upload_const(ctx, M.rw_solimp, rw_solimp, nrw * 5u) &&
-        upload_const(ctx, M.rw_margin, rw_margin, nrw);
+        upload_const(ctx, M.dp_g1, up_dp_g1, ndp) &&
+        upload_const(ctx, M.dp_g2, up_dp_g2, ndp) &&
+        upload_const(ctx, M.dp_mu, up_dp_mu, ndp) &&
+        upload_const(ctx, M.dp_solref, up_dp_solref, ndp * 2u) &&
+        upload_const(ctx, M.dp_solimp, up_dp_solimp, ndp * 5u) &&
+        upload_const(ctx, M.dp_margin, up_dp_margin, ndp) &&
+        upload_const(ctx, M.rw_rg, up_rw_rg, nrw) &&
+        upload_const(ctx, M.rw_wg, up_rw_wg, nrw) &&
+        upload_const(ctx, M.rw_mu, up_rw_mu, nrw) &&
+        upload_const(ctx, M.rw_solref, up_rw_solref, nrw * 2u) &&
+        upload_const(ctx, M.rw_solimp, up_rw_solimp, nrw * 5u) &&
+        upload_const(ctx, M.rw_margin, up_rw_margin, nrw);
     if (!ok) return -1;
 
     const size_t need_roots = (nfr > 1u) ? nfr : 1u;
@@ -1092,9 +1199,11 @@ HS_EXPORT int hsim_set_state_ex(
     if (qpos_aos) {
         aos_to_soa(qpos_aos, tmp.data(), B, NQ);
         if (!ctx->gpu->memcpy_h2d(ctx->S.qpos, tmp.data(), static_cast<size_t>(NQ) * B * sizeof(float))) return -1;
+        ctx->fk_dirty = true;
         if (clear_ws != 0) {
-            // Clear substep contact warm-start cache whenever robot state is full-reset
+            // Clear substep contact warm-start cache & stale contact counts on full state reset
             ctx->gpu->memset_async(ctx->S.ws_nc, 0, static_cast<size_t>(B) * sizeof(int32_t), ctx->stream);
+            ctx->gpu->memset_async(ctx->S.ncon,  0, static_cast<size_t>(B) * sizeof(int32_t), ctx->stream);
         }
     }
     if (qvel_aos) {
@@ -1130,7 +1239,17 @@ HS_EXPORT int hsim_reset_ws_masked(void* handle, const int32_t* mask_b) {
     const uint32_t bx = 128u;
     const uint32_t gx = (B + bx - 1u) / bx;
     void* args[] = {&ctx->S.ws_nc, &ctx->d_reset_mask, &B};
-    return ctx->gpu->launch(ctx->k_reset_ws_mask, gx, 1u, 1u, bx, 1u, 1u, 0u, ctx->stream, args) ? 0 : -1;
+    if (!ctx->gpu->launch(ctx->k_reset_ws_mask, gx, 1u, 1u, bx, 1u, 1u, 0u, ctx->stream, args)) {
+        return -1;
+    }
+    void* ncon_args[] = {&ctx->S.ncon, &ctx->d_reset_mask, &B};
+    if (!ctx->gpu->launch(ctx->k_reset_ws_mask, gx, 1u, 1u, bx, 1u, 1u, 0u, ctx->stream, ncon_args)) {
+        return -1;
+    }
+    // Masked resets mutate S.qpos directly in VRAM via device pointers before calling hsim_reset_ws_masked,
+    // so cached AoSoA32 body poses (S.xpos/S.xquat) must be refreshed before render packing.
+    ctx->fk_dirty = true;
+    return 0;
 }
 
 HS_EXPORT int hsim_get_device_ptrs(void* handle, uint64_t* out_ptrs_6) {
@@ -1155,6 +1274,100 @@ HS_EXPORT int hsim_get_state_layout(void* handle, int32_t* out_dims_6) {
     out_dims_6[4] = ctx->nu;
     out_dims_6[5] = static_cast<int32_t>(((ctx->B + 31u) / 32u) * 32u);
     return 0;
+}
+
+HS_EXPORT int hsim_upload_render_template(
+    void* handle,
+    uint32_t G_total,
+    const float* host_meta_g20)
+{
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx) return -1;
+    if (G_total == 0u) {
+        ctx->render_G_total = 0u;
+        return 0;
+    }
+    if (!host_meta_g20) return -1;
+    if (G_total > ctx->cap_render_G) {
+        if (!realloc_dev(ctx, ctx->d_render_vis_meta, static_cast<size_t>(G_total) * 20u, false)) {
+            ctx->cap_render_G = 0u;
+            ctx->render_G_total = 0u;
+            return -1;
+        }
+        ctx->cap_render_G = G_total;
+    }
+    if (!ctx->gpu->memcpy_h2d(
+            ctx->d_render_vis_meta,
+            host_meta_g20,
+            static_cast<size_t>(G_total) * 20u * sizeof(float))) {
+        return -1;
+    }
+    ctx->render_G_total = G_total;
+    return 0;
+}
+
+HS_EXPORT int hsim_pack_render_geoms_to_ptr(
+    void* handle,
+    uint64_t d_out_geom_ptr,
+    uint32_t G_total,
+    int32_t sync)
+{
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx || !ctx->k_pack_render_geoms || d_out_geom_ptr == 0ULL) return -1;
+    uint32_t g_use = (G_total > 0u) ? G_total : ctx->render_G_total;
+    if (g_use == 0u) return 0;
+    if (!ctx->d_render_vis_meta || g_use > ctx->render_G_total) return -1;
+
+    uint32_t B = ctx->B;
+    if (ctx->fk_dirty && ctx->k_rec_con) {
+        uint32_t e0 = 0u, e1 = B;
+        uint32_t blk_fk = (ctx->dev_prof.phys_block_size > 0u && ctx->dev_prof.phys_block_size <= 64u)
+                              ? ctx->dev_prof.phys_block_size
+                              : 64u;
+        uint32_t grd_fk = (B + blk_fk - 1u) / blk_fk;
+        const int32_t* null_i = nullptr;
+        const float* null_f = nullptr;
+        void* fk_args[] = {&ctx->d_M, &ctx->d_S, &null_i, &null_i, &null_f, &B, &e0, &e1};
+        if (!ctx->gpu->launch(ctx->k_rec_con, grd_fk, 1u, 1u, blk_fk, 1u, 1u, 0u, ctx->stream, fk_args)) {
+            return -1;
+        }
+        ctx->fk_dirty = false;
+    }
+
+    void* out_ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(d_out_geom_ptr));
+    const uint32_t total = B * g_use;
+    const uint32_t blk = 128u;
+    const uint32_t grd = (total + blk - 1u) / blk;
+    void* args[] = {&ctx->d_M, &ctx->d_S, &ctx->d_render_vis_meta, &out_ptr, &B, &g_use};
+    if (!ctx->gpu->launch(ctx->k_pack_render_geoms, grd, 1u, 1u, blk, 1u, 1u, 0u, ctx->stream, args)) {
+        return -1;
+    }
+    if (sync != 0) {
+        if (!ctx->gpu->sync_stream(ctx->stream)) return -1;
+    }
+    return 0;
+}
+
+HS_EXPORT int hsim_pack_render_geoms_to_host(
+    void* handle,
+    float* host_out_bg20,
+    uint32_t G_total)
+{
+    auto* ctx = static_cast<HyperSimCtx*>(handle);
+    if (!ctx || !host_out_bg20) return -1;
+    uint32_t g_use = (G_total > 0u) ? G_total : ctx->render_G_total;
+    if (g_use == 0u) return 0;
+    const size_t need_elems = static_cast<size_t>(ctx->B) * g_use * 20u;
+    if (need_elems > ctx->cap_render_pack_elems) {
+        if (!realloc_dev(ctx, ctx->d_render_pack_buf, need_elems, false)) {
+            ctx->cap_render_pack_elems = 0u;
+            return -1;
+        }
+        ctx->cap_render_pack_elems = need_elems;
+    }
+    const uint64_t dev_ptr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->d_render_pack_buf));
+    if (hsim_pack_render_geoms_to_ptr(handle, dev_ptr, g_use, 1) != 0) return -1;
+    return ctx->gpu->memcpy_d2h(host_out_bg20, ctx->d_render_pack_buf, need_elems * sizeof(float)) ? 0 : -1;
 }
 
 HS_EXPORT int hsim_step_physics(
@@ -1312,6 +1525,7 @@ HS_EXPORT int hsim_step_physics(
             if (!emit_one_step(true, &spans)) return -1;
         }
         if (!ctx->gpu->sync_stream(ctx->stream)) return -1;
+        ctx->fk_dirty = false;
         double acc_ms[8] = {0, 0, 0, 0, 0, 0, 0, 0};
         for (const auto& sp : spans) {
             float ms = 0.0f;
@@ -1340,6 +1554,7 @@ HS_EXPORT int hsim_step_physics(
             if (!emit_one_step(false, nullptr)) return -1;
         }
     }
+    ctx->fk_dirty = false;
     if (sync_after) {
         if (!ctx->gpu->sync_stream(ctx->stream)) return -1;
     }
@@ -1534,6 +1749,7 @@ struct ChronoClothCtx {
     void* mod = nullptr;
 
     void* k_aero = nullptr;
+    void* k_aero_gather = nullptr;
     void* k_predict = nullptr;
     void* k_stretch = nullptr;
     void* k_bend = nullptr;
@@ -1551,6 +1767,8 @@ struct ChronoClothCtx {
     float*   d_rest_pos = nullptr;
     float*   d_inv_mass = nullptr;
     int32_t* d_tris = nullptr;
+    int32_t* d_v2t_off = nullptr;
+    int32_t* d_v2t_ids = nullptr;
     int32_t* d_edges = nullptr;
     float*   d_edge_rest_len = nullptr;
     int32_t* d_edge_color_ids = nullptr;
@@ -1582,7 +1800,7 @@ struct ChronoClothCtx {
     // Static 1-step CUDA/HIP Graph cache
     void*    step_graph_exec = nullptr;
     uint32_t g_R = 0;
-    int32_t  g_sub = -1, g_it = -1, g_hf = -1, g_sc = -1, g_upd = -1;
+    int32_t  g_sub = -1, g_it = -1, g_hf = -1, g_sc = -1, g_upd = -1, g_aero_g = -1, g_shash = -1;
     float    g_dt = 0.0f, g_cs = 0.0f, g_cb = 0.0f, g_rd = 0.0f, g_th = 0.0f;
     float    g_rho = 0.0f, g_cd = 0.0f, g_cl = 0.0f, g_wx = 0.0f, g_wy = 0.0f, g_wz = 0.0f;
     float    g_gx = 0.0f, g_gy = 0.0f, g_gz = 0.0f, g_fz = 0.0f, g_muk = 0.0f, g_mus = 0.0f, g_vs = 0.0f;
@@ -2000,6 +2218,10 @@ HS_EXPORT void* ccloth_create(
         delete ctx;
         return nullptr;
     }
+    // Optional atomic-free vertex-gather cloth aerodynamics (automatic upgrade when present)
+    if (!ctx->gpu->get_function(ctx->mod, "chrono_cloth_aero_gather_f32", ctx->k_aero_gather)) {
+        ctx->k_aero_gather = nullptr;
+    }
     // Optional O(V) 27-neighbor spatial-hash self-collision kernels (automatic upgrade when present)
     if (!ctx->gpu->get_function(ctx->mod, "chrono_cloth_shash_build_f32", ctx->k_shash_build) ||
         !ctx->gpu->get_function(ctx->mod, "chrono_cloth_shash_contact_f32", ctx->k_shash_contact)) {
@@ -2015,6 +2237,8 @@ HS_EXPORT void* ccloth_create(
         v3_alloc_dev(ctx, ctx->d_rest_pos, static_cast<size_t>(V) * 3u) &&
         v3_alloc_dev(ctx, ctx->d_inv_mass, static_cast<size_t>(V)) &&
         v3_alloc_dev(ctx, ctx->d_tris, static_cast<size_t>(Tr) * 3u) &&
+        v3_alloc_dev(ctx, ctx->d_v2t_off, static_cast<size_t>(V) + 1u) &&
+        v3_alloc_dev(ctx, ctx->d_v2t_ids, static_cast<size_t>(Tr) * 3u) &&
         v3_alloc_dev(ctx, ctx->d_edges, static_cast<size_t>(E) * 2u) &&
         v3_alloc_dev(ctx, ctx->d_edge_rest_len, static_cast<size_t>(E)) &&
         v3_alloc_dev(ctx, ctx->d_edge_color_ids, static_cast<size_t>(E)) &&
@@ -2092,7 +2316,39 @@ HS_EXPORT int ccloth_upload_model(
         !ctx->gpu->memcpy_h2d(ctx->d_adj_off, adj_off, (static_cast<size_t>(ctx->V) + 1u) * sizeof(int32_t))) {
         return -1;
     }
-    if (ctx->Tr > 0u && tris && !ctx->gpu->memcpy_h2d(ctx->d_tris, tris, static_cast<size_t>(ctx->Tr) * 3u * sizeof(int32_t))) return -1;
+    if (ctx->Tr > 0u && tris) {
+        if (!ctx->gpu->memcpy_h2d(ctx->d_tris, tris, static_cast<size_t>(ctx->Tr) * 3u * sizeof(int32_t))) return -1;
+        // Build O(Tr) vertex-to-incident-triangle CSR (d_v2t_off[V+1], d_v2t_ids[3*Tr]) for atomic-free gather aero
+        std::vector<int32_t> v2t_off(static_cast<size_t>(ctx->V) + 1u, 0);
+        std::vector<int32_t> v2t_ids(static_cast<size_t>(ctx->Tr) * 3u, 0);
+        for (uint32_t ti = 0u; ti < ctx->Tr; ++ti) {
+            for (uint32_t c = 0u; c < 3u; ++c) {
+                int32_t vi = tris[ti * 3u + c];
+                if (vi >= 0 && static_cast<uint32_t>(vi) < ctx->V) {
+                    v2t_off[static_cast<size_t>(vi) + 1u]++;
+                }
+            }
+        }
+        for (uint32_t v = 0u; v < ctx->V; ++v) {
+            v2t_off[static_cast<size_t>(v) + 1u] += v2t_off[static_cast<size_t>(v)];
+        }
+        std::vector<int32_t> cursor(v2t_off.begin(), v2t_off.begin() + static_cast<ptrdiff_t>(ctx->V));
+        for (uint32_t ti = 0u; ti < ctx->Tr; ++ti) {
+            for (uint32_t c = 0u; c < 3u; ++c) {
+                int32_t vi = tris[ti * 3u + c];
+                if (vi >= 0 && static_cast<uint32_t>(vi) < ctx->V) {
+                    v2t_ids[static_cast<size_t>(cursor[static_cast<size_t>(vi)]++)] = static_cast<int32_t>(ti);
+                }
+            }
+        }
+        if (!ctx->gpu->memcpy_h2d(ctx->d_v2t_off, v2t_off.data(), v2t_off.size() * sizeof(int32_t)) ||
+            !ctx->gpu->memcpy_h2d(ctx->d_v2t_ids, v2t_ids.data(), v2t_ids.size() * sizeof(int32_t))) {
+            return -1;
+        }
+    } else if (ctx->d_v2t_off) {
+        std::vector<int32_t> z_off(static_cast<size_t>(ctx->V) + 1u, 0);
+        if (!ctx->gpu->memcpy_h2d(ctx->d_v2t_off, z_off.data(), z_off.size() * sizeof(int32_t))) return -1;
+    }
     if (ctx->E > 0u && edges && edge_rest_len && edge_color_ids) {
         if (!ctx->gpu->memcpy_h2d(ctx->d_edges, edges, static_cast<size_t>(ctx->E) * 2u * sizeof(int32_t)) ||
             !ctx->gpu->memcpy_h2d(ctx->d_edge_rest_len, edge_rest_len, static_cast<size_t>(ctx->E) * sizeof(float)) ||
@@ -2107,7 +2363,18 @@ HS_EXPORT int ccloth_upload_model(
             return -1;
         }
     }
-    if (ctx->adj_nnz > 0u && adj_ids && !ctx->gpu->memcpy_h2d(ctx->d_adj_ids, adj_ids, static_cast<size_t>(ctx->adj_nnz) * sizeof(int32_t))) return -1;
+    if (ctx->adj_nnz > 0u && adj_ids) {
+        // Ensure every 1-ring CSR row is strictly sorted ascending for branchless O(log deg) binary search
+        std::vector<int32_t> sorted_adj(adj_ids, adj_ids + ctx->adj_nnz);
+        for (uint32_t v = 0u; v < ctx->V; ++v) {
+            int32_t a0 = adj_off[v];
+            int32_t a1 = adj_off[v + 1u];
+            if (a0 >= 0 && a1 > a0 && static_cast<uint32_t>(a1) <= ctx->adj_nnz) {
+                std::sort(sorted_adj.begin() + a0, sorted_adj.begin() + a1);
+            }
+        }
+        if (!ctx->gpu->memcpy_h2d(ctx->d_adj_ids, sorted_adj.data(), static_cast<size_t>(ctx->adj_nnz) * sizeof(int32_t))) return -1;
+    }
 
     const size_t v3 = static_cast<size_t>(ctx->V) * 3u;
     std::vector<float> init_pos(static_cast<size_t>(ctx->B) * v3);
@@ -2183,6 +2450,13 @@ HS_EXPORT int ccloth_step(
     uint32_t hf_u = has_floor ? 1u : 0u;
     uint32_t upd_u = update_dyn_rb ? 1u : 0u;
     float* dx_ptr = (enable_self_col && thickness > 1e-9f) ? ctx->d_f_ext : nullptr;
+    const bool use_aero_gather = (ctx->k_aero_gather != nullptr && ctx->d_v2t_off != nullptr &&
+                                  ctx->d_v2t_ids != nullptr && !chrono_env_disabled("CHRONO_CLOTH_AERO_GATHER"));
+    const bool use_shash = (ctx->k_shash_build != nullptr && ctx->k_shash_contact != nullptr &&
+                            ctx->d_sh_head != nullptr && ctx->d_sh_next != nullptr &&
+                            !chrono_env_disabled("CHRONO_CLOTH_USE_SHASH"));
+    const int32_t aero_g_i = use_aero_gather ? 1 : 0;
+    const int32_t shash_i  = use_shash ? 1 : 0;
 
     auto emit_one_step = [&]() -> bool {
         if (ctx->R > 0u) {
@@ -2191,11 +2465,19 @@ HS_EXPORT int ccloth_step(
         }
         for (int32_t sub = 0; sub < substeps; ++sub) {
             if (rho_air > 0.0f && grd_tr > 0u) {
-                void* a_args[] = {
-                    &ctx->d_pos, &ctx->d_vel, &ctx->d_tris, &ctx->d_f_ext,
-                    &ctx->B, &ctx->V, &ctx->Tr, &rho_air, &cd, &cl, &wx, &wy, &wz
-                };
-                if (!ctx->gpu->launch(ctx->k_aero, grd_tr, 1, 1, blk, 1, 1, 0, ctx->stream, a_args)) return false;
+                if (use_aero_gather) {
+                    void* ag_args[] = {
+                        &ctx->d_pos, &ctx->d_vel, &ctx->d_tris, &ctx->d_v2t_off, &ctx->d_v2t_ids, &ctx->d_f_ext,
+                        &ctx->B, &ctx->V, &ctx->Tr, &rho_air, &cd, &cl, &wx, &wy, &wz
+                    };
+                    if (!ctx->gpu->launch(ctx->k_aero_gather, grd_v, 1, 1, blk, 1, 1, 0, ctx->stream, ag_args)) return false;
+                } else {
+                    void* a_args[] = {
+                        &ctx->d_pos, &ctx->d_vel, &ctx->d_tris, &ctx->d_f_ext,
+                        &ctx->B, &ctx->V, &ctx->Tr, &rho_air, &cd, &cl, &wx, &wy, &wz
+                    };
+                    if (!ctx->gpu->launch(ctx->k_aero, grd_tr, 1, 1, blk, 1, 1, 0, ctx->stream, a_args)) return false;
+                }
             }
             void* p_args[] = {
                 &ctx->d_pos, &ctx->d_x_prev, &ctx->d_vel, &ctx->d_inv_mass, &ctx->d_f_ext,
@@ -2235,8 +2517,8 @@ HS_EXPORT int ccloth_step(
 
                 const bool is_last = (it + 1 == iters);
                 if (is_last && dx_ptr != nullptr) {
-                    if (ctx->k_shash_build && ctx->k_shash_contact && ctx->d_sh_head && ctx->d_sh_next) {
-                        // Exact O(V) 27-neighbor spatial-hash self-collision (replaces O(V^2) all-pairs!)
+                    if (use_shash) {
+                        // Exact O(V) 27-neighbor spatial-hash self-collision with O(log deg) binary search
                         const size_t sh_bytes = static_cast<size_t>(ctx->B) * ctx->sh_H * sizeof(int32_t);
                         if (!ctx->gpu->memset_async(ctx->d_sh_head, 0xFF, sh_bytes, ctx->stream)) return false;
                         float inv_cell = 1.0f / thickness;
@@ -2286,6 +2568,7 @@ HS_EXPORT int ccloth_step(
         const bool match = (ctx->step_graph_exec != nullptr) &&
             ctx->g_R == ctx->R && ctx->g_sub == substeps && ctx->g_it == iters &&
             ctx->g_hf == has_floor && ctx->g_sc == enable_self_col && ctx->g_upd == update_dyn_rb &&
+            ctx->g_aero_g == aero_g_i && ctx->g_shash == shash_i &&
             ctx->g_dt == dt && ctx->g_cs == comp_stretch && ctx->g_cb == comp_bend &&
             ctx->g_rd == rayleigh_damp && ctx->g_th == thickness &&
             ctx->g_rho == rho_air && ctx->g_cd == cd && ctx->g_cl == cl &&
@@ -2304,6 +2587,7 @@ HS_EXPORT int ccloth_step(
                         ctx->step_graph_exec = gexec;
                         ctx->g_R = ctx->R; ctx->g_sub = substeps; ctx->g_it = iters;
                         ctx->g_hf = has_floor; ctx->g_sc = enable_self_col; ctx->g_upd = update_dyn_rb;
+                        ctx->g_aero_g = aero_g_i; ctx->g_shash = shash_i;
                         ctx->g_dt = dt; ctx->g_cs = comp_stretch; ctx->g_cb = comp_bend;
                         ctx->g_rd = rayleigh_damp; ctx->g_th = thickness;
                         ctx->g_rho = rho_air; ctx->g_cd = cd; ctx->g_cl = cl;
@@ -2361,642 +2645,14 @@ HS_EXPORT int ccloth_get_state(
     return 0;
 }
 
-// ============================================================================
-// Chrono V4 Headless Batched GPU Render2Sim2Real C-ABI (crender_*)
-// ============================================================================
-namespace {
-
-constexpr uint32_t CRENDER_CAM_STRIDE_H  = 16u;
-constexpr uint32_t CRENDER_DR_STRIDE_H   = 24u;
-constexpr uint32_t CRENDER_GEOM_STRIDE_H = 20u;
-constexpr uint32_t CRENDER_MAT_STRIDE_H  = 8u;
-
-struct ChronoRenderCtx {
-    std::unique_ptr<gpu_sim::GpuBackend> gpu;
-    std::string backend_name;
-    std::string device_name;
-    void* stream = nullptr;
-    void* mod = nullptr;
-    void* ev_sync = nullptr;
-
-    void* k_mesh_aabb = nullptr;
-    void* k_rigid = nullptr;
-    void* k_mesh  = nullptr;
-    void* k_post  = nullptr;
-
-    uint32_t B = 0, n_cams = 0, width = 0, height = 0;
-    uint32_t n_geoms = 0, cap_geoms = 0;
-    uint32_t n_verts = 0, cap_verts = 0;
-    uint32_t n_tris  = 0, cap_tris  = 0;
-
-    float*    d_cam_params = nullptr;
-    float*    d_dr_params  = nullptr;
-    float*    d_geom_data  = nullptr;
-    float*    d_verts      = nullptr;
-    int32_t*  d_tris       = nullptr;
-    float*    d_mesh_mat   = nullptr;
-    float*    d_mesh_aabb  = nullptr;
-    uint32_t* d_frame_seed = nullptr;
-
-    float*   d_rgb_f32    = nullptr;
-    float*   d_depth_f32  = nullptr;
-    int32_t* d_seg_i32    = nullptr;
-    uint8_t* d_rgb_u8     = nullptr;
-
-    uint32_t* h_frame_seed_pinned = nullptr;
-    uint32_t  h_frame_seed_val    = 0u;
-    float     h_mesh_mat_buf[CRENDER_MAT_STRIDE_H] = {};
-
-    // Cached GPU Graph for (mesh_aabb -> rigid -> mesh -> post)
-    void*    render_graph_exec = nullptr;
-    uint32_t g_n_geoms = 0xFFFFFFFFu;
-    uint32_t g_n_verts = 0xFFFFFFFFu;
-    uint32_t g_n_tris  = 0xFFFFFFFFu;
-    int      g_enable_mesh = -1;
-    int      g_enable_post = -1;
-    bool     graph_failed = false;
-
-    const void* last_soft_handle = nullptr;
-    bool synced_soft_topo = false;
-
-    std::vector<void*> dev_allocs;
-};
-
-void crender_invalidate_graph(ChronoRenderCtx* ctx) {
-    if (ctx && ctx->render_graph_exec) {
-        ctx->gpu->sync_stream(ctx->stream);
-        ctx->gpu->graph_exec_destroy(ctx->render_graph_exec);
-        ctx->render_graph_exec = nullptr;
-    }
-}
-
-template <typename T>
-bool crender_realloc_dev(ChronoRenderCtx* ctx, T*& ptr, size_t count, bool zero = true) {
-    if (ptr) {
-        crender_invalidate_graph(ctx);
-        ctx->gpu->sync_stream(ctx->stream);
-        for (auto it = ctx->dev_allocs.begin(); it != ctx->dev_allocs.end(); ++it) {
-            if (*it == static_cast<void*>(ptr)) {
-                ctx->dev_allocs.erase(it);
-                break;
-            }
-        }
-        ctx->gpu->free_dev(ptr);
-        ptr = nullptr;
-    }
-    if (count == 0u) return true;
-    return v3_alloc_dev(ctx, ptr, count, zero);
-}
-
-bool crender_ensure_geoms(ChronoRenderCtx* ctx, uint32_t n_geoms) {
-    if (n_geoms <= ctx->cap_geoms) return true;
-    const size_t elems = static_cast<size_t>(ctx->B) * n_geoms * CRENDER_GEOM_STRIDE_H;
-    if (!crender_realloc_dev(ctx, ctx->d_geom_data, elems, true)) {
-        ctx->cap_geoms = 0u;
-        ctx->n_geoms = 0u;
-        return false;
-    }
-    ctx->cap_geoms = n_geoms;
-    return true;
-}
-
-bool crender_ensure_verts(ChronoRenderCtx* ctx, uint32_t n_verts) {
-    if (n_verts <= ctx->cap_verts) return true;
-    const size_t elems = static_cast<size_t>(ctx->B) * n_verts * 3u;
-    if (!crender_realloc_dev(ctx, ctx->d_verts, elems, true)) {
-        ctx->cap_verts = 0u;
-        ctx->n_verts = 0u;
-        return false;
-    }
-    ctx->cap_verts = n_verts;
-    return true;
-}
-
-bool crender_ensure_tris(ChronoRenderCtx* ctx, uint32_t n_tris) {
-    if (n_tris <= ctx->cap_tris) return true;
-    const size_t elems = static_cast<size_t>(n_tris) * 3u;
-    if (!crender_realloc_dev(ctx, ctx->d_tris, elems, true)) {
-        ctx->cap_tris = 0u;
-        ctx->n_tris = 0u;
-        return false;
-    }
-    ctx->cap_tris = n_tris;
-    return true;
-}
-
-struct TetFaceRec {
-    int32_t k0, k1, k2;
-    int32_t a, b, c;
-};
-
-void crender_extract_tet_surface_tris(const int32_t* tets, uint32_t n_tets, std::vector<int32_t>& out_tris) {
-    out_tris.clear();
-    if (!tets || n_tets == 0u) return;
-    std::vector<TetFaceRec> faces;
-    faces.reserve(static_cast<size_t>(n_tets) * 4u);
-    auto push_face = [&](int32_t a, int32_t b, int32_t c) {
-        int32_t k0 = a, k1 = b, k2 = c;
-        if (k0 > k1) std::swap(k0, k1);
-        if (k1 > k2) std::swap(k1, k2);
-        if (k0 > k1) std::swap(k0, k1);
-        faces.push_back({k0, k1, k2, a, b, c});
-    };
-    for (uint32_t t = 0u; t < n_tets; ++t) {
-        int32_t a = tets[t * 4u + 0u];
-        int32_t b = tets[t * 4u + 1u];
-        int32_t c = tets[t * 4u + 2u];
-        int32_t d = tets[t * 4u + 3u];
-        push_face(a, c, b);
-        push_face(a, b, d);
-        push_face(b, c, d);
-        push_face(c, a, d);
-    }
-    std::sort(faces.begin(), faces.end(), [](const TetFaceRec& x, const TetFaceRec& y) {
-        if (x.k0 != y.k0) return x.k0 < y.k0;
-        if (x.k1 != y.k1) return x.k1 < y.k1;
-        return x.k2 < y.k2;
-    });
-    const size_t nf = faces.size();
-    for (size_t i = 0u; i < nf; ) {
-        size_t j = i + 1u;
-        while (j < nf &&
-               faces[j].k0 == faces[i].k0 &&
-               faces[j].k1 == faces[i].k1 &&
-               faces[j].k2 == faces[i].k2) {
-            ++j;
-        }
-        if (j - i == 1u) {
-            out_tris.push_back(faces[i].a);
-            out_tris.push_back(faces[i].b);
-            out_tris.push_back(faces[i].c);
-        }
-        i = j;
-    }
-}
-
-} // namespace
-
-HS_EXPORT void* crender_create(
-    const char* backend_name,
-    int device_id,
-    const char* module_path,
-    int B,
-    int n_cams,
-    int width,
-    int height,
-    int max_geoms,
-    int max_verts,
-    int max_tris)
-{
-    if (!module_path || B <= 0 || n_cams <= 0 || width <= 0 || height <= 0) return nullptr;
-    if (max_geoms < 0 || max_verts < 0 || max_tris < 0) return nullptr;
-
-    std::string dev_name, err;
-    auto gpu = gpu_sim::create_gpu_backend(backend_name ? backend_name : "auto", device_id, dev_name, err);
-    if (!gpu) return nullptr;
-
-    auto* ctx = new ChronoRenderCtx();
-    ctx->backend_name = gpu->backend_name();
-    ctx->device_name = dev_name;
-    ctx->gpu = std::move(gpu);
-    ctx->B = static_cast<uint32_t>(B);
-    ctx->n_cams = static_cast<uint32_t>(n_cams);
-    ctx->width = static_cast<uint32_t>(width);
-    ctx->height = static_cast<uint32_t>(height);
-
-    if (!ctx->gpu->create_stream(ctx->stream) || !ctx->gpu->load_module(module_path, ctx->mod)) {
-        if (ctx->stream) ctx->gpu->destroy_stream(ctx->stream);
-        delete ctx;
-        return nullptr;
-    }
-    if (!ctx->gpu->get_function(ctx->mod, "chrono_render_mesh_aabb_f32", ctx->k_mesh_aabb) ||
-        !ctx->gpu->get_function(ctx->mod, "chrono_render_rigid_f32", ctx->k_rigid) ||
-        !ctx->gpu->get_function(ctx->mod, "chrono_render_mesh_f32", ctx->k_mesh) ||
-        !ctx->gpu->get_function(ctx->mod, "chrono_render_post_f32", ctx->k_post)) {
-        ctx->gpu->unload_module(ctx->mod);
-        ctx->gpu->destroy_stream(ctx->stream);
-        delete ctx;
-        return nullptr;
-    }
-    if (ctx->gpu->has_events()) {
-        (void)ctx->gpu->event_create(ctx->ev_sync);
-    }
-    {
-        void* p_seed = nullptr;
-        if (ctx->gpu->malloc_pinned(p_seed, sizeof(uint32_t)) && p_seed) {
-            ctx->h_frame_seed_pinned = static_cast<uint32_t*>(p_seed);
-            *ctx->h_frame_seed_pinned = 0u;
-        }
-    }
-
-    const size_t total_px = static_cast<size_t>(ctx->B) * ctx->n_cams * ctx->width * ctx->height;
-    bool ok =
-        v3_alloc_dev(ctx, ctx->d_cam_params, static_cast<size_t>(ctx->B) * ctx->n_cams * CRENDER_CAM_STRIDE_H) &&
-        v3_alloc_dev(ctx, ctx->d_dr_params,  static_cast<size_t>(ctx->B) * CRENDER_DR_STRIDE_H) &&
-        v3_alloc_dev(ctx, ctx->d_mesh_mat,   static_cast<size_t>(CRENDER_MAT_STRIDE_H)) &&
-        v3_alloc_dev(ctx, ctx->d_mesh_aabb,  static_cast<size_t>(ctx->B) * 6u) &&
-        v3_alloc_dev(ctx, ctx->d_frame_seed, 1u) &&
-        v3_alloc_dev(ctx, ctx->d_rgb_f32,    total_px * 3u) &&
-        v3_alloc_dev(ctx, ctx->d_depth_f32,  total_px) &&
-        v3_alloc_dev(ctx, ctx->d_seg_i32,    total_px) &&
-        v3_alloc_dev(ctx, ctx->d_rgb_u8,     total_px * 3u);
-
-    if (ok && max_geoms > 0) ok = crender_ensure_geoms(ctx, static_cast<uint32_t>(max_geoms));
-    if (ok && max_verts > 0) ok = crender_ensure_verts(ctx, static_cast<uint32_t>(max_verts));
-    if (ok && max_tris  > 0) ok = crender_ensure_tris(ctx, static_cast<uint32_t>(max_tris));
-
-    if (ok) {
-        // Initialize nominal VisualDR defaults so unconfigured render calls are well-defined.
-        const float dr_def[CRENDER_DR_STRIDE_H] = {
-            0.45f, 0.35f, 0.82f,       // sun_dir
-            2.20f, 2.10f, 1.95f,       // sun_rgb
-            0.55f, 0.75f, 1.00f,       // sky_rgb
-            0.25f, 0.22f, 0.20f,       // ground_rgb
-            1.00f, 0.00f, 0.00f,       // exposure, rgb_noise_std, depth_noise_std
-            0.05f, 20.0f, 0.00f,       // depth_min, depth_max, floor_z
-            1.00f,                     // checker_scale
-            0.75f, 0.75f, 0.75f,       // floor_rgb_a
-            0.70f, 0.35f               // floor_brightness_b, ambient_scale
-        };
-        std::vector<float> dr_init(static_cast<size_t>(ctx->B) * CRENDER_DR_STRIDE_H);
-        for (uint32_t b = 0u; b < ctx->B; ++b) {
-            std::memcpy(dr_init.data() + static_cast<size_t>(b) * CRENDER_DR_STRIDE_H, dr_def, sizeof(dr_def));
-        }
-        const float mat_def[CRENDER_MAT_STRIDE_H] = {
-            0.85f, 0.25f, 0.65f, 0.35f, 0.0f, 100.0f, 1.0f, 0.0f
-        };
-        ok = ctx->gpu->memcpy_h2d(ctx->d_dr_params, dr_init.data(), dr_init.size() * sizeof(float)) &&
-             ctx->gpu->memcpy_h2d(ctx->d_mesh_mat, mat_def, sizeof(mat_def));
-    }
-
-    if (!ok) {
-        if (ctx->h_frame_seed_pinned) ctx->gpu->free_pinned(ctx->h_frame_seed_pinned);
-        if (ctx->ev_sync) ctx->gpu->event_destroy(ctx->ev_sync);
-        for (void* p : ctx->dev_allocs) ctx->gpu->free_dev(p);
-        ctx->gpu->unload_module(ctx->mod);
-        ctx->gpu->destroy_stream(ctx->stream);
-        delete ctx;
-        return nullptr;
-    }
-    ctx->gpu->sync_stream(ctx->stream);
-    return ctx;
-}
-
-HS_EXPORT void crender_destroy(void* handle) {
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx) return;
-    crender_invalidate_graph(ctx);
-    ctx->gpu->sync_stream(ctx->stream);
-    for (void* p : ctx->dev_allocs) ctx->gpu->free_dev(p);
-    if (ctx->h_frame_seed_pinned) ctx->gpu->free_pinned(ctx->h_frame_seed_pinned);
-    if (ctx->ev_sync) ctx->gpu->event_destroy(ctx->ev_sync);
-    if (ctx->mod) ctx->gpu->unload_module(ctx->mod);
-    if (ctx->stream) ctx->gpu->destroy_stream(ctx->stream);
-    delete ctx;
-}
-
-HS_EXPORT int crender_set_cameras(void* handle, const float* cam_params_b_c_16) {
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx || !cam_params_b_c_16) return -1;
-    const size_t bytes = static_cast<size_t>(ctx->B) * ctx->n_cams * CRENDER_CAM_STRIDE_H * sizeof(float);
-    return ctx->gpu->memcpy_h2d(ctx->d_cam_params, cam_params_b_c_16, bytes) ? 0 : -1;
-}
-
-HS_EXPORT int crender_set_visual_dr(void* handle, const float* dr_params_b_24) {
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx || !dr_params_b_24) return -1;
-    const size_t bytes = static_cast<size_t>(ctx->B) * CRENDER_DR_STRIDE_H * sizeof(float);
-    return ctx->gpu->memcpy_h2d(ctx->d_dr_params, dr_params_b_24, bytes) ? 0 : -1;
-}
-
-HS_EXPORT int crender_set_geoms(void* handle, int n_geoms, const float* geom_data_b_g_20) {
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx || n_geoms < 0) return -1;
-    const uint32_t ng = static_cast<uint32_t>(n_geoms);
-    if (ng == 0u) {
-        ctx->n_geoms = 0u;
-        return 0;
-    }
-    if (!geom_data_b_g_20) return -1;
-    if (!crender_ensure_geoms(ctx, ng)) return -1;
-    const size_t bytes = static_cast<size_t>(ctx->B) * ng * CRENDER_GEOM_STRIDE_H * sizeof(float);
-    if (!ctx->gpu->memcpy_h2d(ctx->d_geom_data, geom_data_b_g_20, bytes)) return -1;
-    ctx->n_geoms = ng;
-    if (ctx->gpu->l2_cache_bytes() >= (16u << 20)) {
-        (void)ctx->gpu->set_l2_persistence_window(ctx->stream, ctx->d_geom_data, bytes, 1.0f);
-    }
-    return 0;
-}
-
-HS_EXPORT int crender_set_mesh(
-    void* handle,
-    int n_verts,
-    int n_tris,
-    const float* pos_b_v_3,
-    const int32_t* tris_t_3,
-    const float* mesh_mat_8)
-{
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx || n_verts < 0 || n_tris < 0) return -1;
-    const uint32_t nv = static_cast<uint32_t>(n_verts);
-    const uint32_t nt = static_cast<uint32_t>(n_tris);
-    if (nv > 0u && !crender_ensure_verts(ctx, nv)) return -1;
-    if (nt > 0u && !crender_ensure_tris(ctx, nt)) return -1;
-
-    if (nv > 0u && pos_b_v_3) {
-        const size_t v_bytes = static_cast<size_t>(ctx->B) * nv * 3u * sizeof(float);
-        if (!ctx->gpu->memcpy_h2d(ctx->d_verts, pos_b_v_3, v_bytes)) return -1;
-    }
-    if (nt > 0u && tris_t_3) {
-        const size_t t_bytes = static_cast<size_t>(nt) * 3u * sizeof(int32_t);
-        if (!ctx->gpu->memcpy_h2d(ctx->d_tris, tris_t_3, t_bytes)) return -1;
-        ctx->synced_soft_topo = false;
-    }
-    if (mesh_mat_8) {
-        if (!ctx->gpu->memcpy_h2d(ctx->d_mesh_mat, mesh_mat_8, CRENDER_MAT_STRIDE_H * sizeof(float))) return -1;
-    }
-    ctx->n_verts = nv;
-    ctx->n_tris = nt;
-    return 0;
-}
-
-HS_EXPORT int crender_sync_mesh_from_soft(
-    void* render_handle,
-    void* soft_handle,
-    int is_cloth,
-    const float* mesh_mat_8)
-{
-    auto* rctx = static_cast<ChronoRenderCtx*>(render_handle);
-    if (!rctx || !soft_handle) return -1;
-
-    if (mesh_mat_8) {
-        std::memcpy(rctx->h_mesh_mat_buf, mesh_mat_8, CRENDER_MAT_STRIDE_H * sizeof(float));
-        if (!rctx->gpu->memcpy_h2d_async(rctx->d_mesh_mat, rctx->h_mesh_mat_buf, CRENDER_MAT_STRIDE_H * sizeof(float), rctx->stream)) {
-            return -1;
-        }
-    }
-
-    if (is_cloth != 0) {
-        auto* cctx = static_cast<ChronoClothCtx*>(soft_handle);
-        if (cctx->B != rctx->B || cctx->V == 0u || cctx->Tr == 0u) return -1;
-        if (!crender_ensure_verts(rctx, cctx->V) || !crender_ensure_tris(rctx, cctx->Tr)) return -1;
-
-        const bool can_gpu_event = (rctx->backend_name == cctx->backend_name) &&
-                                   (rctx->backend_name != "metal") &&
-                                   (rctx->ev_sync != nullptr);
-        bool gpu_ordered = false;
-        if (can_gpu_event) {
-            gpu_ordered = cctx->gpu->event_record(rctx->ev_sync, cctx->stream) &&
-                          rctx->gpu->stream_wait_event(rctx->stream, rctx->ev_sync);
-        }
-        if (!gpu_ordered) {
-            cctx->gpu->sync_stream(cctx->stream);
-        }
-
-        const size_t v_bytes = static_cast<size_t>(cctx->B) * cctx->V * 3u * sizeof(float);
-        const size_t t_bytes = static_cast<size_t>(cctx->Tr) * 3u * sizeof(int32_t);
-
-        // Non-blocking zero-CPU-roundtrip device-to-device copy on the render stream
-        bool copied_v = (rctx->backend_name == cctx->backend_name) &&
-                        rctx->gpu->memcpy_d2d_async(rctx->d_verts, cctx->d_pos, v_bytes, rctx->stream);
-        if (!copied_v) {
-            cctx->gpu->sync_stream(cctx->stream);
-            std::vector<float> tmp_v(static_cast<size_t>(cctx->B) * cctx->V * 3u);
-            if (!cctx->gpu->memcpy_d2h(tmp_v.data(), cctx->d_pos, v_bytes) ||
-                !rctx->gpu->memcpy_h2d(rctx->d_verts, tmp_v.data(), v_bytes)) {
-                return -1;
-            }
-        }
-        bool need_tris = (rctx->n_tris != cctx->Tr) || (rctx->last_soft_handle != soft_handle) || !rctx->synced_soft_topo;
-        if (need_tris) {
-            bool copied_t = (rctx->backend_name == cctx->backend_name) &&
-                            rctx->gpu->memcpy_d2d_async(rctx->d_tris, cctx->d_tris, t_bytes, rctx->stream);
-            if (!copied_t) {
-                cctx->gpu->sync_stream(cctx->stream);
-                std::vector<int32_t> tmp_t(static_cast<size_t>(cctx->Tr) * 3u);
-                if (!cctx->gpu->memcpy_d2h(tmp_t.data(), cctx->d_tris, t_bytes) ||
-                    !rctx->gpu->memcpy_h2d(rctx->d_tris, tmp_t.data(), t_bytes)) {
-                    return -1;
-                }
-            }
-            rctx->synced_soft_topo = true;
-            rctx->last_soft_handle = soft_handle;
-        }
-        rctx->n_verts = cctx->V;
-        rctx->n_tris  = cctx->Tr;
-        return 0;
-    } else {
-        auto* sctx = static_cast<ChronoSoftCtx*>(soft_handle);
-        if (sctx->B != rctx->B || sctx->V == 0u) return -1;
-        if (!crender_ensure_verts(rctx, sctx->V)) return -1;
-
-        const bool can_gpu_event = (rctx->backend_name == sctx->backend_name) &&
-                                   (rctx->backend_name != "metal") &&
-                                   (rctx->ev_sync != nullptr);
-        bool gpu_ordered = false;
-        if (can_gpu_event) {
-            gpu_ordered = sctx->gpu->event_record(rctx->ev_sync, sctx->stream) &&
-                          rctx->gpu->stream_wait_event(rctx->stream, rctx->ev_sync);
-        }
-        if (!gpu_ordered) {
-            sctx->gpu->sync_stream(sctx->stream);
-        }
-
-        const size_t v_bytes = static_cast<size_t>(sctx->B) * sctx->V * 3u * sizeof(float);
-        bool copied_v = (rctx->backend_name == sctx->backend_name) &&
-                        rctx->gpu->memcpy_d2d_async(rctx->d_verts, sctx->d_pos, v_bytes, rctx->stream);
-        if (!copied_v) {
-            sctx->gpu->sync_stream(sctx->stream);
-            std::vector<float> tmp_v(static_cast<size_t>(sctx->B) * sctx->V * 3u);
-            if (!sctx->gpu->memcpy_d2h(tmp_v.data(), sctx->d_pos, v_bytes) ||
-                !rctx->gpu->memcpy_h2d(rctx->d_verts, tmp_v.data(), v_bytes)) {
-                return -1;
-            }
-        }
-        // If caller has not uploaded explicit surface_tris (or switched soft handle), extract boundary tris once
-        if (rctx->n_tris == 0u || (rctx->synced_soft_topo && rctx->last_soft_handle != soft_handle)) {
-            if (sctx->T > 0u) {
-                sctx->gpu->sync_stream(sctx->stream);
-                std::vector<int32_t> h_tets(static_cast<size_t>(sctx->T) * 4u);
-                if (!sctx->gpu->memcpy_d2h(h_tets.data(), sctx->d_tets, h_tets.size() * sizeof(int32_t))) return -1;
-                std::vector<int32_t> surf_tris;
-                crender_extract_tet_surface_tris(h_tets.data(), sctx->T, surf_tris);
-                const uint32_t nt = static_cast<uint32_t>(surf_tris.size() / 3u);
-                if (nt > 0u) {
-                    if (!crender_ensure_tris(rctx, nt)) return -1;
-                    if (!rctx->gpu->memcpy_h2d(rctx->d_tris, surf_tris.data(), surf_tris.size() * sizeof(int32_t))) return -1;
-                    rctx->n_tris = nt;
-                    rctx->synced_soft_topo = true;
-                    rctx->last_soft_handle = soft_handle;
-                }
-            }
-        }
-        rctx->n_verts = sctx->V;
-        return 0;
-    }
-}
-
-HS_EXPORT int crender_render(void* handle, uint32_t frame_seed, int enable_mesh, int enable_post) {
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx) return -1;
-
-    const uint64_t total_px64 =
-        static_cast<uint64_t>(ctx->B) * ctx->n_cams * ctx->width * ctx->height;
-    if (total_px64 == 0u || total_px64 > 0xFFFFFFFFull) return -1;
-
-    uint32_t B = ctx->B;
-    uint32_t C = ctx->n_cams;
-    uint32_t W = ctx->width;
-    uint32_t H = ctx->height;
-    uint32_t G = ctx->n_geoms;
-    const bool do_mesh = (enable_mesh != 0 && ctx->n_verts > 0u && ctx->n_tris > 0u &&
-                          ctx->d_verts != nullptr && ctx->d_tris != nullptr);
-    uint32_t V = do_mesh ? ctx->n_verts : 0u;
-    uint32_t Tr = do_mesh ? ctx->n_tris : 0u;
-    uint32_t post_mode = (enable_post <= 0) ? 0u : ((enable_post >= 2) ? 2u : 1u);
-    uint32_t pbr_mode = (post_mode >= 2u) ? 1u : 0u;
-
-    const uint32_t bx = 16u;
-    const uint32_t by = 8u;
-    const uint32_t gx = (W + bx - 1u) / bx;
-    const uint32_t gy = (H + by - 1u) / by;
-    const uint32_t gz = B * C;
-
-    // Update 4-byte device scalar `d_frame_seed` async before graph launch / direct dispatch
-    uint32_t* seed_src = ctx->h_frame_seed_pinned ? ctx->h_frame_seed_pinned : &ctx->h_frame_seed_val;
-    *seed_src = frame_seed;
-    if (!ctx->gpu->memcpy_h2d_async(ctx->d_frame_seed, seed_src, sizeof(uint32_t), ctx->stream)) {
-        return -1;
-    }
-
-    auto emit_render = [&]() -> bool {
-        if (do_mesh) {
-            void* aabb_args[] = {&ctx->d_verts, &ctx->d_mesh_aabb, &B, &V};
-            if (!ctx->gpu->launch(ctx->k_mesh_aabb, B, 1u, 1u, 128u, 1u, 1u, 0u, ctx->stream, aabb_args)) {
-                return false;
-            }
-        }
-        {
-            void* rigid_args[] = {
-                &ctx->d_cam_params, &ctx->d_dr_params, &ctx->d_geom_data,
-                &ctx->d_rgb_f32, &ctx->d_depth_f32, &ctx->d_seg_i32,
-                &B, &C, &W, &H, &G, &pbr_mode
-            };
-            if (!ctx->gpu->launch(ctx->k_rigid, gx, gy, gz, bx, by, 1u, 0u, ctx->stream, rigid_args)) {
-                return false;
-            }
-        }
-        if (do_mesh) {
-            void* mesh_args[] = {
-                &ctx->d_cam_params, &ctx->d_dr_params,
-                &ctx->d_verts, &ctx->d_tris, &ctx->d_mesh_mat, &ctx->d_mesh_aabb,
-                &ctx->d_rgb_f32, &ctx->d_depth_f32, &ctx->d_seg_i32,
-                &B, &C, &W, &H, &V, &Tr
-            };
-            if (!ctx->gpu->launch(ctx->k_mesh, gx, gy, gz, bx, by, 1u, 0u, ctx->stream, mesh_args)) {
-                return false;
-            }
-        }
-        if (post_mode > 0u) {
-            void* post_args[] = {
-                &ctx->d_dr_params, &ctx->d_rgb_f32, &ctx->d_frame_seed,
-                &ctx->d_rgb_u8, &ctx->d_depth_f32,
-                &B, &C, &W, &H, &post_mode
-            };
-            if (!ctx->gpu->launch(ctx->k_post, gx, gy, gz, bx, by, 1u, 0u, ctx->stream, post_args)) {
-                return false;
-            }
-        }
-        return true;
-    };
-
-    const bool use_graph = ctx->gpu->has_graphs() && !ctx->graph_failed &&
-                           !chrono_env_disabled("CHRONO_USE_GRAPH") &&
-                           !chrono_env_disabled("HYPERSIM_USE_GRAPH");
-    if (use_graph) {
-        const int key_mesh = do_mesh ? 1 : 0;
-        const int key_post = static_cast<int>(post_mode);
-        const bool need_cap = (ctx->render_graph_exec == nullptr) ||
-                              ctx->g_n_geoms != G ||
-                              ctx->g_n_verts != V ||
-                              ctx->g_n_tris  != Tr ||
-                              ctx->g_enable_mesh != key_mesh ||
-                              ctx->g_enable_post != key_post;
-        if (need_cap) {
-            crender_invalidate_graph(ctx);
-            if (ctx->gpu->stream_begin_capture(ctx->stream)) {
-                bool body_ok = emit_render();
-                void* graph = nullptr;
-                bool end_ok = ctx->gpu->stream_end_capture(ctx->stream, graph);
-                if (body_ok && end_ok && graph) {
-                    void* gexec = nullptr;
-                    if (ctx->gpu->graph_instantiate(gexec, graph) && gexec) {
-                        ctx->render_graph_exec = gexec;
-                        ctx->g_n_geoms = G;
-                        ctx->g_n_verts = V;
-                        ctx->g_n_tris  = Tr;
-                        ctx->g_enable_mesh = key_mesh;
-                        ctx->g_enable_post = key_post;
-                    } else {
-                        ctx->graph_failed = true;
-                    }
-                    ctx->gpu->graph_destroy(graph);
-                } else {
-                    if (graph) ctx->gpu->graph_destroy(graph);
-                    ctx->graph_failed = true;
-                }
-            } else {
-                ctx->graph_failed = true;
-            }
-        }
-    }
-
-    if (use_graph && ctx->render_graph_exec) {
-        if (!ctx->gpu->graph_launch(ctx->render_graph_exec, ctx->stream)) return -1;
-    } else {
-        if (!emit_render()) return -1;
-    }
-
-    if (!ctx->gpu->sync_stream(ctx->stream)) return -1;
-    return 0;
-}
-
-HS_EXPORT int crender_get_rgb_u8(void* handle, uint8_t* out_b_c_h_w_3) {
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx || !out_b_c_h_w_3) return -1;
-    ctx->gpu->sync_stream(ctx->stream);
-    const size_t bytes = static_cast<size_t>(ctx->B) * ctx->n_cams * ctx->width * ctx->height * 3u * sizeof(uint8_t);
-    return ctx->gpu->memcpy_d2h(out_b_c_h_w_3, ctx->d_rgb_u8, bytes) ? 0 : -1;
-}
-
-HS_EXPORT int crender_get_depth_f32(void* handle, float* out_b_c_h_w) {
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx || !out_b_c_h_w) return -1;
-    ctx->gpu->sync_stream(ctx->stream);
-    const size_t bytes = static_cast<size_t>(ctx->B) * ctx->n_cams * ctx->width * ctx->height * sizeof(float);
-    return ctx->gpu->memcpy_d2h(out_b_c_h_w, ctx->d_depth_f32, bytes) ? 0 : -1;
-}
-
-HS_EXPORT int crender_get_seg_i32(void* handle, int32_t* out_b_c_h_w) {
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx || !out_b_c_h_w) return -1;
-    ctx->gpu->sync_stream(ctx->stream);
-    const size_t bytes = static_cast<size_t>(ctx->B) * ctx->n_cams * ctx->width * ctx->height * sizeof(int32_t);
-    return ctx->gpu->memcpy_d2h(out_b_c_h_w, ctx->d_seg_i32, bytes) ? 0 : -1;
-}
-
-HS_EXPORT int crender_get_device_ptrs(void* handle, uint64_t* out_ptrs_4) {
-    auto* ctx = static_cast<ChronoRenderCtx*>(handle);
-    if (!ctx || !out_ptrs_4) return -1;
-    out_ptrs_4[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->d_rgb_u8));
-    out_ptrs_4[1] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->d_depth_f32));
-    out_ptrs_4[2] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->d_seg_i32));
-    out_ptrs_4[3] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ctx->d_rgb_f32));
-    return 0;
-}
+// Chrono V4 Headless Batched GPU Render2Sim2Real C-ABI (`crender_*`)
+#include "chrono_render_host.hpp"
 
 // Chrono v4.2 General-Purpose Single-Pass Zero-Copy ML/AI Compute C-ABI (`cml_*`)
 #include "chrono_ml_host.hpp"
 
 // Chrono Tier 2 Single-Launch Persistent Bytecode VM C-ABI (`cvm_*`)
 #include "chrono_vm_host.hpp"
+
+// ChronoBLAS Standalone High-Throughput Zero-Spill GEMM & Fused-GEMM C-ABI (`cblas_*`)
+#include "chrono_blas_host.hpp"

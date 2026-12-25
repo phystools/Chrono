@@ -419,15 +419,152 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_soft_snh_color_f32(
 // ============================================================================
 // 3. chrono_soft_contact_f32 (Shared Soft-Body & Cloth Floor + Rigid Coupling)
 // ============================================================================
-// V4.1 Warp-reduced two-way rigid impulse/torque accumulation: when all lanes
-// in a wave share the same environment `b`, reduces 6D `(j_rb, tau_rb)` in
-// registers via hardware warp shuffles before emitting a single lane-0 atomic.
+// V4.1 Warp-reduced two-way rigid impulse/torque accumulation + V4.3 O(V) SMEM
+// Tile-AABB culling: computes the 128-vertex CTA world AABB via Wave32 shuffles
+// + 96 B SMEM, streams R rigids in tiles of 64 (~8.5 KB LDS), culls non-overlapping
+// rigids before any SDF evaluation (0 SDF calls when tile overlap mask is 0),
+// and applies per-vertex AABB / bounding-radius reject before csoft_sdf_primitive.
 GPU_DEVICE bool csoft_wave_any(bool pred) {
 #if GPU_BACKEND_CUDA
     return __any_sync(0xFFFFFFFFu, pred) != 0;
 #else
     return __any(pred) != 0;
 #endif
+}
+
+GPU_DEVICE float csoft_wave_min_f32(float v) {
+#if GPU_WAVE_SIZE == 64
+    v = GPU_FMINF(v, GPU_SHFL_XOR(v, 32));
+#endif
+    v = GPU_FMINF(v, GPU_SHFL_XOR(v, 16));
+    v = GPU_FMINF(v, GPU_SHFL_XOR(v, 8));
+    v = GPU_FMINF(v, GPU_SHFL_XOR(v, 4));
+    v = GPU_FMINF(v, GPU_SHFL_XOR(v, 2));
+    v = GPU_FMINF(v, GPU_SHFL_XOR(v, 1));
+    return v;
+}
+
+GPU_DEVICE float csoft_wave_max_f32(float v) {
+#if GPU_WAVE_SIZE == 64
+    v = GPU_FMAXF(v, GPU_SHFL_XOR(v, 32));
+#endif
+    v = GPU_FMAXF(v, GPU_SHFL_XOR(v, 16));
+    v = GPU_FMAXF(v, GPU_SHFL_XOR(v, 8));
+    v = GPU_FMAXF(v, GPU_SHFL_XOR(v, 4));
+    v = GPU_FMAXF(v, GPU_SHFL_XOR(v, 2));
+    v = GPU_FMAXF(v, GPU_SHFL_XOR(v, 1));
+    return v;
+}
+
+GPU_DEVICE CSoftVec3 csoft_rigid_aabb_ext(int kind, CSoftQuat rq, CSoftVec3 sz) {
+    if (kind == 0) {
+        const float r = GPU_FABSF(sz.x) + 1e-5f;
+        return {r, r, r};
+    } else if (kind == 1) {
+        const float w = rq.w, x = rq.x, y = rq.y, z = rq.z;
+        const float r00 = 1.0f - 2.0f * (y * y + z * z);
+        const float r01 = 2.0f * (x * y - w * z);
+        const float r02 = 2.0f * (x * z + w * y);
+        const float r10 = 2.0f * (x * y + w * z);
+        const float r11 = 1.0f - 2.0f * (x * x + z * z);
+        const float r12 = 2.0f * (y * z - w * x);
+        const float r20 = 2.0f * (x * z - w * y);
+        const float r21 = 2.0f * (y * z + w * x);
+        const float r22 = 1.0f - 2.0f * (x * x + y * y);
+        const float sx = GPU_FABSF(sz.x), sy = GPU_FABSF(sz.y), szz = GPU_FABSF(sz.z);
+        return {
+            GPU_FABSF(r00) * sx + GPU_FABSF(r01) * sy + GPU_FABSF(r02) * szz + 1e-5f,
+            GPU_FABSF(r10) * sx + GPU_FABSF(r11) * sy + GPU_FABSF(r12) * szz + 1e-5f,
+            GPU_FABSF(r20) * sx + GPU_FABSF(r21) * sy + GPU_FABSF(r22) * szz + 1e-5f
+        };
+    } else {
+        const float w = rq.w, x = rq.x, y = rq.y, z = rq.z;
+        const float zx = 2.0f * (x * z + w * y);
+        const float zy = 2.0f * (y * z - w * x);
+        const float zz = 1.0f - 2.0f * (x * x + y * y);
+        const float r = GPU_FABSF(sz.x) + 1e-5f;
+        const float hl = GPU_FABSF(sz.y);
+        return {
+            GPU_FABSF(zx) * hl + r,
+            GPU_FABSF(zy) * hl + r,
+            GPU_FABSF(zz) * hl + r
+        };
+    }
+}
+
+GPU_DEVICE void csoft_eval_rigid_contact(
+    const float* rd,
+    CSoftVec3 p_pred,
+    CSoftVec3 p_prev,
+    CSoftQuat rq,
+    CSoftVec3 xp,
+    float w_v,
+    float dt_sub,
+    float inv_dt,
+    float half_thick,
+    float mu_k,
+    float mu_s,
+    float stribeck_vs,
+    CSoftVec3& p,
+    float& jx, float& jy, float& jz,
+    float& tx, float& ty, float& tz,
+    bool& hit)
+{
+    const float w_rb_lin = rd[17];
+    const int kind = static_cast<int>(rd[0] + 0.5f);
+    const CSoftVec3 rsz = {rd[8], rd[9], rd[10]};
+
+    float phi = 0.0f;
+    CSoftVec3 n = {0.0f, 0.0f, 1.0f};
+    csoft_sdf_primitive(kind, p_pred, rq, rsz, p, phi, n);
+    const float pen = half_thick - phi;
+    if (pen > 0.0f) {
+        const CSoftVec3 inv_id = {rd[18], rd[19], rd[20]};
+        const CSoftVec3 r_arm = csoft_sub(xp, p_prev);
+        const CSoftVec3 rxn = csoft_cross(r_arm, n);
+        const float w_rb_n = (w_rb_lin > 0.0f)
+            ? (w_rb_lin + csoft_dot(rxn, csoft_inv_i_world_mul(rq, inv_id, rxn)))
+            : 0.0f;
+        const float denom_n = w_v + w_rb_n;
+        if (denom_n > 1e-24f) {
+            const float lam_n = pen / denom_n;
+            const CSoftVec3 j_n = csoft_mul(n, lam_n * inv_dt);
+
+            // Tangential Stribeck + Coulomb cone projection
+            const CSoftVec3 v_v = csoft_mul(csoft_sub(p, xp), inv_dt);
+            const CSoftVec3 rb_vel = {rd[11], rd[12], rd[13]};
+            const CSoftVec3 rb_ang = {rd[14], rd[15], rd[16]};
+            const CSoftVec3 v_rel = csoft_sub(v_v, csoft_add(rb_vel, csoft_cross(rb_ang, r_arm)));
+            const float vn = csoft_dot(v_rel, n);
+            const CSoftVec3 v_t = csoft_sub(v_rel, csoft_mul(n, vn));
+            const float vt_norm = GPU_SQRTF(csoft_dot(v_t, v_t));
+
+            CSoftVec3 j_t = {0.0f, 0.0f, 0.0f};
+            if (vt_norm > 1e-12f) {
+                const CSoftVec3 t_hat = csoft_mul(v_t, 1.0f / vt_norm);
+                const CSoftVec3 rxt = csoft_cross(r_arm, t_hat);
+                const float w_rb_t = (w_rb_lin > 0.0f)
+                    ? (w_rb_lin + csoft_dot(rxt, csoft_inv_i_world_mul(rq, inv_id, rxt)))
+                    : 0.0f;
+                const float mk = GPU_FMINF(mu_k, rd[21]);
+                const float ms = GPU_FMINF(mu_s, rd[22]);
+                const float vs = GPU_FMAXF(stribeck_vs, rd[23]);
+                const float mu_eff = csoft_stribeck_mu(mk, ms, vs, vt_norm);
+                const float lam_t_stick = (vt_norm * dt_sub) / GPU_FMAXF(w_v + w_rb_t, 1e-24f);
+                const float lam_t = GPU_FMINF(lam_t_stick, mu_eff * lam_n);
+                j_t = csoft_mul(t_hat, -lam_t * inv_dt);
+            }
+
+            const CSoftVec3 j_soft = csoft_add(j_n, j_t);
+            const CSoftVec3 j_rb = {-j_soft.x, -j_soft.y, -j_soft.z};
+            const CSoftVec3 tau_rb = csoft_cross(r_arm, j_rb);
+
+            p = csoft_add(p, csoft_mul(j_soft, w_v * dt_sub));
+            jx = j_rb.x; jy = j_rb.y; jz = j_rb.z;
+            tx = tau_rb.x; ty = tau_rb.y; tz = tau_rb.z;
+            hit = true;
+        }
+    }
 }
 
 GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_soft_contact_f32(
@@ -453,7 +590,16 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_soft_contact_f32(
 {
     if (B == 0u || V == 0u) return;
 
-    const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
+    GPU_SHARED float    s_rb[64u * CSOFT_RB_STRIDE];
+    GPU_SHARED float    s_rpred[64u * 3u];
+    GPU_SHARED float    s_rprev[64u * 3u];
+    GPU_SHARED float    s_rext[64u * 3u];
+    GPU_SHARED float    s_aabb[4u * 6u];
+    GPU_SHARED uint32_t s_ov_mask[2u];
+    GPU_SHARED uint32_t s_tile_hit;
+
+    const uint32_t tid = threadIdx.x;
+    const uint32_t gid = blockIdx.x * blockDim.x + tid;
     const uint32_t total = B * V;
     const bool active = (gid < total);
 
@@ -501,98 +647,261 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_soft_contact_f32(
         }
     }
 
-    // Uniform wave-level check: all active lanes in this wave belong to one env `b_first`
-    const uint32_t lane = threadIdx.x & GPU_WAVE_MASK;
-    const uint32_t warp_base = gid - lane;
-    const uint32_t warp_end = ((warp_base + GPU_WAVE_SIZE - 1u) < total)
-        ? (warp_base + GPU_WAVE_SIZE - 1u)
-        : (total - 1u);
-    const uint32_t b_first = (warp_base < total) ? (warp_base / V) : 0u;
-    const bool single_env_warp = (warp_base < total) && (b_first == (warp_end / V));
+    if (R > 0u) {
+        const uint32_t lane = tid & GPU_WAVE_MASK;
+        const uint32_t wid = tid >> GPU_WAVE_SHIFT;
+        const uint32_t nwaves = blockDim.x >> GPU_WAVE_SHIFT;
+        const uint32_t cta_base = blockIdx.x * blockDim.x;
+        const uint32_t cta_last = ((cta_base + blockDim.x - 1u) < total)
+            ? (cta_base + blockDim.x - 1u)
+            : (total - 1u);
+        const uint32_t b_cta_first = (cta_base < total) ? (cta_base / V) : 0u;
+        const uint32_t b_cta_last = (cta_base < total) ? (cta_last / V) : 0u;
+        const bool single_env_cta = (cta_base < total) && (b_cta_first == b_cta_last) && (blockDim.x == 128u);
 
-    // 2. Analytical rigid primitives with exact Newton-Third-Law 6D momentum conservation
-    for (uint32_t r = 0u; r < R; ++r) {
-        float jx = 0.0f, jy = 0.0f, jz = 0.0f;
-        float tx = 0.0f, ty = 0.0f, tz = 0.0f;
-        bool hit = false;
+        if (single_env_cta) {
+            // Compute 128-vertex CTA world AABB expanded by half_thick via Wave shuffles + 96 B SMEM
+            const float pad_h = GPU_FMAXF(half_thick, 0.0f) + 1e-5f;
+            float w_min_x = csoft_wave_min_f32(mobile ? p.x : 1e30f);
+            float w_min_y = csoft_wave_min_f32(mobile ? p.y : 1e30f);
+            float w_min_z = csoft_wave_min_f32(mobile ? p.z : 1e30f);
+            float w_max_x = csoft_wave_max_f32(mobile ? p.x : -1e30f);
+            float w_max_y = csoft_wave_max_f32(mobile ? p.y : -1e30f);
+            float w_max_z = csoft_wave_max_f32(mobile ? p.z : -1e30f);
+            if (lane == 0u) {
+                s_aabb[wid * 6u + 0u] = w_min_x; s_aabb[wid * 6u + 1u] = w_min_y; s_aabb[wid * 6u + 2u] = w_min_z;
+                s_aabb[wid * 6u + 3u] = w_max_x; s_aabb[wid * 6u + 4u] = w_max_y; s_aabb[wid * 6u + 5u] = w_max_z;
+            }
+            GPU_SYNCTHREADS();
 
-        if (mobile) {
-            const size_t rb_idx = static_cast<size_t>(b) * R + r;
-            const float* rd = rb_data + rb_idx * CSOFT_RB_STRIDE;
-            const float w_rb_lin = rd[17];
-            if (!(static_only && w_rb_lin > 0.0f)) {
-                const int kind = static_cast<int>(rd[0] + 0.5f);
-                const CSoftQuat rq = csoft_qnorm({rd[4], rd[5], rd[6], rd[7]});
-                const CSoftVec3 rsz = {rd[8], rd[9], rd[10]};
-                const CSoftVec3 p_pred = csoft_ld3(rb_pos_pred, rb_idx);
+            float cta_min_x = s_aabb[0], cta_min_y = s_aabb[1], cta_min_z = s_aabb[2];
+            float cta_max_x = s_aabb[3], cta_max_y = s_aabb[4], cta_max_z = s_aabb[5];
+            for (uint32_t wi = 1u; wi < nwaves; ++wi) {
+                cta_min_x = GPU_FMINF(cta_min_x, s_aabb[wi * 6u + 0u]);
+                cta_min_y = GPU_FMINF(cta_min_y, s_aabb[wi * 6u + 1u]);
+                cta_min_z = GPU_FMINF(cta_min_z, s_aabb[wi * 6u + 2u]);
+                cta_max_x = GPU_FMAXF(cta_max_x, s_aabb[wi * 6u + 3u]);
+                cta_max_y = GPU_FMAXF(cta_max_y, s_aabb[wi * 6u + 4u]);
+                cta_max_z = GPU_FMAXF(cta_max_z, s_aabb[wi * 6u + 5u]);
+            }
 
-                float phi = 0.0f;
-                CSoftVec3 n = {0.0f, 0.0f, 1.0f};
-                csoft_sdf_primitive(kind, p_pred, rq, rsz, p, phi, n);
-                const float pen = half_thick - phi;
-                if (pen > 0.0f) {
-                    const CSoftVec3 p_prev = csoft_ld3(rb_pos_prev, rb_idx);
-                    const CSoftVec3 inv_id = {rd[18], rd[19], rd[20]};
-                    const CSoftVec3 r_arm = csoft_sub(xp, p_prev);
-                    const CSoftVec3 rxn = csoft_cross(r_arm, n);
-                    const float w_rb_n = (w_rb_lin > 0.0f)
-                        ? (w_rb_lin + csoft_dot(rxn, csoft_inv_i_world_mul(rq, inv_id, rxn)))
-                        : 0.0f;
-                    const float denom_n = w_v + w_rb_n;
-                    if (denom_n > 1e-24f) {
-                        const float lam_n = pen / denom_n;
-                        const CSoftVec3 j_n = csoft_mul(n, lam_n * inv_dt);
+            if (cta_min_x <= cta_max_x) {
+                cta_min_x -= pad_h; cta_min_y -= pad_h; cta_min_z -= pad_h;
+                cta_max_x += pad_h; cta_max_y += pad_h; cta_max_z += pad_h;
 
-                        // Tangential Stribeck + Coulomb cone projection
-                        const CSoftVec3 v_v = csoft_mul(csoft_sub(p, xp), inv_dt);
-                        const CSoftVec3 rb_vel = {rd[11], rd[12], rd[13]};
-                        const CSoftVec3 rb_ang = {rd[14], rd[15], rd[16]};
-                        const CSoftVec3 v_rel = csoft_sub(v_v, csoft_add(rb_vel, csoft_cross(rb_ang, r_arm)));
-                        const float vn = csoft_dot(v_rel, n);
-                        const CSoftVec3 v_t = csoft_sub(v_rel, csoft_mul(n, vn));
-                        const float vt_norm = GPU_SQRTF(csoft_dot(v_t, v_t));
-
-                        CSoftVec3 j_t = {0.0f, 0.0f, 0.0f};
-                        if (vt_norm > 1e-12f) {
-                            const CSoftVec3 t_hat = csoft_mul(v_t, 1.0f / vt_norm);
-                            const CSoftVec3 rxt = csoft_cross(r_arm, t_hat);
-                            const float w_rb_t = (w_rb_lin > 0.0f)
-                                ? (w_rb_lin + csoft_dot(rxt, csoft_inv_i_world_mul(rq, inv_id, rxt)))
-                                : 0.0f;
-                            const float mk = GPU_FMINF(mu_k, rd[21]);
-                            const float ms = GPU_FMINF(mu_s, rd[22]);
-                            const float vs = GPU_FMAXF(stribeck_vs, rd[23]);
-                            const float mu_eff = csoft_stribeck_mu(mk, ms, vs, vt_norm);
-                            const float lam_t_stick = (vt_norm * dt_sub) / GPU_FMAXF(w_v + w_rb_t, 1e-24f);
-                            const float lam_t = GPU_FMINF(lam_t_stick, mu_eff * lam_n);
-                            j_t = csoft_mul(t_hat, -lam_t * inv_dt);
+                const size_t rb_env_base = static_cast<size_t>(b_cta_first) * R;
+                for (uint32_t r0 = 0u; r0 < R; r0 += 64u) {
+                    const uint32_t tile_n = ((R - r0) < 64u) ? (R - r0) : 64u;
+                    bool ov = false;
+                    if (tid < tile_n) {
+                        const size_t rb_idx = rb_env_base + (r0 + tid);
+                        const float* rd = rb_data + rb_idx * CSOFT_RB_STRIDE;
+                        const float w_rb_lin = rd[17];
+                        if (!(static_only && w_rb_lin > 0.0f)) {
+                            const int kind = static_cast<int>(rd[0] + 0.5f);
+                            const CSoftQuat rq = csoft_qnorm({rd[4], rd[5], rd[6], rd[7]});
+                            const CSoftVec3 rsz = {rd[8], rd[9], rd[10]};
+                            const CSoftVec3 p_pred = csoft_ld3(rb_pos_pred, rb_idx);
+                            const CSoftVec3 rext = csoft_rigid_aabb_ext(kind, rq, rsz);
+                            ov = (p_pred.x + rext.x >= cta_min_x && p_pred.x - rext.x <= cta_max_x)
+                              && (p_pred.y + rext.y >= cta_min_y && p_pred.y - rext.y <= cta_max_y)
+                              && (p_pred.z + rext.z >= cta_min_z && p_pred.z - rext.z <= cta_max_z);
+                            if (ov) {
+                                s_rpred[tid * 3u + 0u] = p_pred.x;
+                                s_rpred[tid * 3u + 1u] = p_pred.y;
+                                s_rpred[tid * 3u + 2u] = p_pred.z;
+                                const CSoftVec3 p_prev = csoft_ld3(rb_pos_prev, rb_idx);
+                                s_rprev[tid * 3u + 0u] = p_prev.x;
+                                s_rprev[tid * 3u + 1u] = p_prev.y;
+                                s_rprev[tid * 3u + 2u] = p_prev.z;
+                                s_rext[tid * 3u + 0u] = rext.x;
+                                s_rext[tid * 3u + 1u] = rext.y;
+                                s_rext[tid * 3u + 2u] = rext.z;
+                                float* dst = s_rb + tid * CSOFT_RB_STRIDE;
+                                dst[0] = rd[0];
+                                dst[4] = rq.w; dst[5] = rq.x; dst[6] = rq.y; dst[7] = rq.z;
+                                dst[8] = rsz.x; dst[9] = rsz.y; dst[10] = rsz.z;
+                                for (uint32_t f = 11u; f < CSOFT_RB_STRIDE; ++f) dst[f] = rd[f];
+                            }
                         }
+                    }
 
-                        const CSoftVec3 j_soft = csoft_add(j_n, j_t);
-                        const CSoftVec3 j_rb = {-j_soft.x, -j_soft.y, -j_soft.z};
-                        const CSoftVec3 tau_rb = csoft_cross(r_arm, j_rb);
+                    // Compact overlapping tile indices into uniform 64-bit bitmask (s_ov_mask[0..1])
+#if GPU_WAVE_SIZE == 64
+                    if (wid == 0u) {
+                        uint64_t m64 = static_cast<uint64_t>(__ballot(ov ? 1 : 0));
+                        if (lane == 0u) {
+                            s_ov_mask[0] = static_cast<uint32_t>(m64 & 0xFFFFFFFFULL);
+                            s_ov_mask[1] = static_cast<uint32_t>(m64 >> 32);
+                            s_tile_hit = 0u;
+                        }
+                    }
+#else
+                    if (wid < 2u) {
+                        uint32_t m32 = GPU_WAVE_BALLOT_U32(ov ? 1 : 0);
+                        if (lane == 0u) {
+                            s_ov_mask[wid] = m32;
+                            if (wid == 0u) s_tile_hit = 0u;
+                        }
+                    }
+#endif
+                    GPU_SYNCTHREADS();
 
-                        p = csoft_add(p, csoft_mul(j_soft, w_v * dt_sub));
-                        jx = j_rb.x; jy = j_rb.y; jz = j_rb.z;
-                        tx = tau_rb.x; ty = tau_rb.y; tz = tau_rb.z;
-                        hit = true;
+                    const uint32_t m0 = s_ov_mask[0];
+                    const uint32_t m1 = s_ov_mask[1];
+                    if ((m0 | m1) != 0u) {
+                        bool any_hit_local = false;
+                        for (uint32_t hi = 0u; hi < 2u; ++hi) {
+                            uint32_t mask = (hi == 0u) ? m0 : m1;
+                            while (mask != 0u) {
+                                const uint32_t bit = static_cast<uint32_t>(GPU_CTZ32(mask));
+                                mask &= (mask - 1u);
+                                const uint32_t loc = (hi << 5) + bit;
+                                const uint32_t r = r0 + loc;
+
+                                float jx = 0.0f, jy = 0.0f, jz = 0.0f;
+                                float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+                                bool hit = false;
+
+                                if (mobile) {
+                                    const CSoftVec3 p_pred = {s_rpred[loc * 3u + 0u], s_rpred[loc * 3u + 1u], s_rpred[loc * 3u + 2u]};
+                                    const float ex = s_rext[loc * 3u + 0u] + half_thick;
+                                    const float ey = s_rext[loc * 3u + 1u] + half_thick;
+                                    const float ez = s_rext[loc * 3u + 2u] + half_thick;
+                                    if (GPU_FABSF(p.x - p_pred.x) <= ex &&
+                                        GPU_FABSF(p.y - p_pred.y) <= ey &&
+                                        GPU_FABSF(p.z - p_pred.z) <= ez) {
+                                        const float* srd = s_rb + loc * CSOFT_RB_STRIDE;
+                                        const CSoftQuat rq = {srd[4], srd[5], srd[6], srd[7]};
+                                        const CSoftVec3 p_prev = {s_rprev[loc * 3u + 0u], s_rprev[loc * 3u + 1u], s_rprev[loc * 3u + 2u]};
+                                        csoft_eval_rigid_contact(
+                                            srd, p_pred, p_prev, rq, xp, w_v,
+                                            dt_sub, inv_dt, half_thick, mu_k, mu_s, stribeck_vs,
+                                            p, jx, jy, jz, tx, ty, tz, hit);
+                                    }
+                                }
+
+                                if (csoft_wave_any(hit)) {
+                                    any_hit_local = true;
+                                    jx = gpu_wave_reduce_sum_f32(jx);
+                                    jy = gpu_wave_reduce_sum_f32(jy);
+                                    jz = gpu_wave_reduce_sum_f32(jz);
+                                    tx = gpu_wave_reduce_sum_f32(tx);
+                                    ty = gpu_wave_reduce_sum_f32(ty);
+                                    tz = gpu_wave_reduce_sum_f32(tz);
+                                    if (lane == 0u) {
+                                        const size_t rb_w = rb_env_base + r;
+                                        float* imp_s = rb_imp_sub + rb_w * 6u;
+                                        float* imp_t = rb_imp_step + rb_w * 6u;
+                                        if (jx != 0.0f) { GPU_ATOMIC_ADD(&imp_s[0], jx); GPU_ATOMIC_ADD(&imp_t[0], jx); }
+                                        if (jy != 0.0f) { GPU_ATOMIC_ADD(&imp_s[1], jy); GPU_ATOMIC_ADD(&imp_t[1], jy); }
+                                        if (jz != 0.0f) { GPU_ATOMIC_ADD(&imp_s[2], jz); GPU_ATOMIC_ADD(&imp_t[2], jz); }
+                                        if (tx != 0.0f) { GPU_ATOMIC_ADD(&imp_s[3], tx); GPU_ATOMIC_ADD(&imp_t[3], tx); }
+                                        if (ty != 0.0f) { GPU_ATOMIC_ADD(&imp_s[4], ty); GPU_ATOMIC_ADD(&imp_t[4], ty); }
+                                        if (tz != 0.0f) { GPU_ATOMIC_ADD(&imp_s[5], tz); GPU_ATOMIC_ADD(&imp_t[5], tz); }
+                                    }
+                                }
+                            }
+                        }
+                        if (r0 + 64u < R && any_hit_local && lane == 0u) {
+                            s_tile_hit = 1u;
+                        }
+                    }
+
+                    if (r0 + 64u < R) {
+                        GPU_SYNCTHREADS();
+                        if (s_tile_hit != 0u) {
+                            w_min_x = csoft_wave_min_f32(mobile ? p.x : 1e30f);
+                            w_min_y = csoft_wave_min_f32(mobile ? p.y : 1e30f);
+                            w_min_z = csoft_wave_min_f32(mobile ? p.z : 1e30f);
+                            w_max_x = csoft_wave_max_f32(mobile ? p.x : -1e30f);
+                            w_max_y = csoft_wave_max_f32(mobile ? p.y : -1e30f);
+                            w_max_z = csoft_wave_max_f32(mobile ? p.z : -1e30f);
+                            if (lane == 0u) {
+                                s_aabb[wid * 6u + 0u] = w_min_x; s_aabb[wid * 6u + 1u] = w_min_y; s_aabb[wid * 6u + 2u] = w_min_z;
+                                s_aabb[wid * 6u + 3u] = w_max_x; s_aabb[wid * 6u + 4u] = w_max_y; s_aabb[wid * 6u + 5u] = w_max_z;
+                            }
+                            GPU_SYNCTHREADS();
+                            cta_min_x = s_aabb[0]; cta_min_y = s_aabb[1]; cta_min_z = s_aabb[2];
+                            cta_max_x = s_aabb[3]; cta_max_y = s_aabb[4]; cta_max_z = s_aabb[5];
+                            for (uint32_t wi = 1u; wi < nwaves; ++wi) {
+                                cta_min_x = GPU_FMINF(cta_min_x, s_aabb[wi * 6u + 0u]);
+                                cta_min_y = GPU_FMINF(cta_min_y, s_aabb[wi * 6u + 1u]);
+                                cta_min_z = GPU_FMINF(cta_min_z, s_aabb[wi * 6u + 2u]);
+                                cta_max_x = GPU_FMAXF(cta_max_x, s_aabb[wi * 6u + 3u]);
+                                cta_max_y = GPU_FMAXF(cta_max_y, s_aabb[wi * 6u + 4u]);
+                                cta_max_z = GPU_FMAXF(cta_max_z, s_aabb[wi * 6u + 5u]);
+                            }
+                            cta_min_x -= pad_h; cta_min_y -= pad_h; cta_min_z -= pad_h;
+                            cta_max_x += pad_h; cta_max_y += pad_h; cta_max_z += pad_h;
+                            GPU_SYNCTHREADS();
+                        }
                     }
                 }
             }
-        }
+        } else {
+            // Multi-env boundary CTA fallback: per-vertex bounding-radius reject before quaternion math
+            const uint32_t warp_base = gid - lane;
+            const uint32_t warp_end = ((warp_base + GPU_WAVE_SIZE - 1u) < total)
+                ? (warp_base + GPU_WAVE_SIZE - 1u)
+                : (total - 1u);
+            const uint32_t b_first = (warp_base < total) ? (warp_base / V) : 0u;
+            const bool single_env_warp = (warp_base < total) && (b_first == (warp_end / V));
+            const float pad_h = GPU_FMAXF(half_thick, 0.0f) + 1e-5f;
 
-        if (single_env_warp) {
-            if (csoft_wave_any(hit)) {
-                jx = gpu_wave_reduce_sum_f32(jx);
-                jy = gpu_wave_reduce_sum_f32(jy);
-                jz = gpu_wave_reduce_sum_f32(jz);
-                tx = gpu_wave_reduce_sum_f32(tx);
-                ty = gpu_wave_reduce_sum_f32(ty);
-                tz = gpu_wave_reduce_sum_f32(tz);
-                if (lane == 0u) {
-                    const size_t rb_w = static_cast<size_t>(b_first) * R + r;
-                    float* imp_s = rb_imp_sub + rb_w * 6u;
-                    float* imp_t = rb_imp_step + rb_w * 6u;
+            for (uint32_t r = 0u; r < R; ++r) {
+                float jx = 0.0f, jy = 0.0f, jz = 0.0f;
+                float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+                bool hit = false;
+
+                if (mobile) {
+                    const size_t rb_idx = static_cast<size_t>(b) * R + r;
+                    const float* rd = rb_data + rb_idx * CSOFT_RB_STRIDE;
+                    const float w_rb_lin = rd[17];
+                    if (!(static_only && w_rb_lin > 0.0f)) {
+                        const CSoftVec3 p_pred = csoft_ld3(rb_pos_pred, rb_idx);
+                        const int kind = static_cast<int>(rd[0] + 0.5f);
+                        const CSoftVec3 rsz = {rd[8], rd[9], rd[10]};
+                        const float r_bound = (kind == 0) ? GPU_FABSF(rsz.x)
+                            : ((kind == 1) ? GPU_SQRTF(rsz.x * rsz.x + rsz.y * rsz.y + rsz.z * rsz.z)
+                                           : (GPU_FABSF(rsz.x) + GPU_FABSF(rsz.y)));
+                        const float r_lim = r_bound + pad_h;
+                        const CSoftVec3 dp_b = csoft_sub(p, p_pred);
+                        if (csoft_dot(dp_b, dp_b) <= r_lim * r_lim) {
+                            const CSoftQuat rq = csoft_qnorm({rd[4], rd[5], rd[6], rd[7]});
+                            const CSoftVec3 p_prev = csoft_ld3(rb_pos_prev, rb_idx);
+                            csoft_eval_rigid_contact(
+                                rd, p_pred, p_prev, rq, xp, w_v,
+                                dt_sub, inv_dt, half_thick, mu_k, mu_s, stribeck_vs,
+                                p, jx, jy, jz, tx, ty, tz, hit);
+                        }
+                    }
+                }
+
+                if (single_env_warp) {
+                    if (csoft_wave_any(hit)) {
+                        jx = gpu_wave_reduce_sum_f32(jx);
+                        jy = gpu_wave_reduce_sum_f32(jy);
+                        jz = gpu_wave_reduce_sum_f32(jz);
+                        tx = gpu_wave_reduce_sum_f32(tx);
+                        ty = gpu_wave_reduce_sum_f32(ty);
+                        tz = gpu_wave_reduce_sum_f32(tz);
+                        if (lane == 0u) {
+                            const size_t rb_w = static_cast<size_t>(b_first) * R + r;
+                            float* imp_s = rb_imp_sub + rb_w * 6u;
+                            float* imp_t = rb_imp_step + rb_w * 6u;
+                            if (jx != 0.0f) { GPU_ATOMIC_ADD(&imp_s[0], jx); GPU_ATOMIC_ADD(&imp_t[0], jx); }
+                            if (jy != 0.0f) { GPU_ATOMIC_ADD(&imp_s[1], jy); GPU_ATOMIC_ADD(&imp_t[1], jy); }
+                            if (jz != 0.0f) { GPU_ATOMIC_ADD(&imp_s[2], jz); GPU_ATOMIC_ADD(&imp_t[2], jz); }
+                            if (tx != 0.0f) { GPU_ATOMIC_ADD(&imp_s[3], tx); GPU_ATOMIC_ADD(&imp_t[3], tx); }
+                            if (ty != 0.0f) { GPU_ATOMIC_ADD(&imp_s[4], ty); GPU_ATOMIC_ADD(&imp_t[4], ty); }
+                            if (tz != 0.0f) { GPU_ATOMIC_ADD(&imp_s[5], tz); GPU_ATOMIC_ADD(&imp_t[5], tz); }
+                        }
+                    }
+                } else if (hit) {
+                    const size_t rb_idx = static_cast<size_t>(b) * R + r;
+                    float* imp_s = rb_imp_sub + rb_idx * 6u;
+                    float* imp_t = rb_imp_step + rb_idx * 6u;
                     if (jx != 0.0f) { GPU_ATOMIC_ADD(&imp_s[0], jx); GPU_ATOMIC_ADD(&imp_t[0], jx); }
                     if (jy != 0.0f) { GPU_ATOMIC_ADD(&imp_s[1], jy); GPU_ATOMIC_ADD(&imp_t[1], jy); }
                     if (jz != 0.0f) { GPU_ATOMIC_ADD(&imp_s[2], jz); GPU_ATOMIC_ADD(&imp_t[2], jz); }
@@ -601,16 +910,6 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_soft_contact_f32(
                     if (tz != 0.0f) { GPU_ATOMIC_ADD(&imp_s[5], tz); GPU_ATOMIC_ADD(&imp_t[5], tz); }
                 }
             }
-        } else if (hit) {
-            const size_t rb_idx = static_cast<size_t>(b) * R + r;
-            float* imp_s = rb_imp_sub + rb_idx * 6u;
-            float* imp_t = rb_imp_step + rb_idx * 6u;
-            if (jx != 0.0f) { GPU_ATOMIC_ADD(&imp_s[0], jx); GPU_ATOMIC_ADD(&imp_t[0], jx); }
-            if (jy != 0.0f) { GPU_ATOMIC_ADD(&imp_s[1], jy); GPU_ATOMIC_ADD(&imp_t[1], jy); }
-            if (jz != 0.0f) { GPU_ATOMIC_ADD(&imp_s[2], jz); GPU_ATOMIC_ADD(&imp_t[2], jz); }
-            if (tx != 0.0f) { GPU_ATOMIC_ADD(&imp_s[3], tx); GPU_ATOMIC_ADD(&imp_t[3], tx); }
-            if (ty != 0.0f) { GPU_ATOMIC_ADD(&imp_s[4], ty); GPU_ATOMIC_ADD(&imp_t[4], ty); }
-            if (tz != 0.0f) { GPU_ATOMIC_ADD(&imp_s[5], tz); GPU_ATOMIC_ADD(&imp_t[5], tz); }
         }
     }
 
@@ -743,6 +1042,80 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_cloth_aero_f32(
     GPU_ATOMIC_ADD(&f_ext[ic * 3u + 0u], f_third.x);
     GPU_ATOMIC_ADD(&f_ext[ic * 3u + 1u], f_third.y);
     GPU_ATOMIC_ADD(&f_ext[ic * 3u + 2u], f_third.z);
+}
+
+// ============================================================================
+// 5b. chrono_cloth_aero_gather_f32 (Atomic-Free Deterministic Vertex-Gather)
+// ============================================================================
+// ABI "PPPPPPUUUUUUUUU", 0 B LDS, 0 atomics -> exact deterministic force gather
+// over CSR incident triangles `v2t_off[V+1], v2t_ids[3*Tr]` with coalesced store.
+GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_cloth_aero_gather_f32(
+    const float*   GPU_RESTRICT pos,
+    const float*   GPU_RESTRICT vel,
+    const int32_t* GPU_RESTRICT tris,
+    const int32_t* GPU_RESTRICT v2t_off,
+    const int32_t* GPU_RESTRICT v2t_ids,
+    float*         GPU_RESTRICT f_ext,
+    uint32_t B,
+    uint32_t V,
+    uint32_t Tr,
+    float rho_air,
+    float cd,
+    float cl,
+    float wx,
+    float wy,
+    float wz)
+{
+    const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
+    const uint32_t total = B * V;
+    if (gid >= total) return;
+
+    if (rho_air <= 0.0f || Tr == 0u) {
+        csoft_st3(f_ext, gid, {0.0f, 0.0f, 0.0f});
+        return;
+    }
+
+    const uint32_t b = gid / V;
+    const uint32_t v = gid - b * V;
+    const size_t v_base = static_cast<size_t>(b) * V;
+    const int32_t t_beg = v2t_off[v];
+    const int32_t t_end = v2t_off[v + 1u];
+
+    CSoftVec3 acc = {0.0f, 0.0f, 0.0f};
+    for (int32_t k = t_beg; k < t_end; ++k) {
+        const uint32_t ti = static_cast<uint32_t>(v2t_ids[k]);
+        const size_t ia = v_base + static_cast<size_t>(tris[ti * 3u + 0u]);
+        const size_t ib = v_base + static_cast<size_t>(tris[ti * 3u + 1u]);
+        const size_t ic = v_base + static_cast<size_t>(tris[ti * 3u + 2u]);
+
+        const CSoftVec3 va = csoft_ld3(vel, ia);
+        const CSoftVec3 vb = csoft_ld3(vel, ib);
+        const CSoftVec3 vc = csoft_ld3(vel, ic);
+        const CSoftVec3 v_rel = {
+            (va.x + vb.x + vc.x) * (1.0f / 3.0f) - wx,
+            (va.y + vb.y + vc.y) * (1.0f / 3.0f) - wy,
+            (va.z + vb.z + vc.z) * (1.0f / 3.0f) - wz
+        };
+        const float v_norm = GPU_SQRTF(csoft_dot(v_rel, v_rel));
+        if (v_norm < 1e-10f) continue;
+
+        const CSoftVec3 pa = csoft_ld3(pos, ia);
+        const CSoftVec3 pb = csoft_ld3(pos, ib);
+        const CSoftVec3 pc = csoft_ld3(pos, ic);
+        const CSoftVec3 n_vec = csoft_cross(csoft_sub(pb, pa), csoft_sub(pc, pa));
+        const float two_area = GPU_SQRTF(csoft_dot(n_vec, n_vec));
+        if (two_area < 1e-12f) continue;
+
+        const float area = 0.5f * two_area;
+        const CSoftVec3 n_hat = csoft_mul(n_vec, 1.0f / two_area);
+        const float v_n = csoft_dot(v_rel, n_hat);
+        const float drag_s = -0.5f * rho_air * area * cd * GPU_FABSF(v_n) * v_n;
+        const float tang_s = -0.5f * rho_air * area * cl * v_norm;
+        const CSoftVec3 v_tang = csoft_sub(v_rel, csoft_mul(n_hat, v_n));
+        const CSoftVec3 f_third = csoft_mul(csoft_add(csoft_mul(n_hat, drag_s), csoft_mul(v_tang, tang_s)), 1.0f / 3.0f);
+        acc = csoft_add(acc, f_third);
+    }
+    csoft_st3(f_ext, gid, acc);
 }
 
 // ============================================================================
@@ -975,6 +1348,21 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_cloth_bend_color_f32(
     if (w3 > 0.0f) csoft_st3(pos, v_base + static_cast<size_t>(i3), csoft_add(x3, csoft_mul(g3, w3 * dl)));
 }
 
+// Branchless O(log deg) binary search on sorted 1-ring CSR row `adj_ids[lo..hi)`
+GPU_DEVICE bool ccloth_is_adj_bsearch(
+    const int32_t* GPU_RESTRICT adj_ids, int32_t lo, int32_t hi, int32_t target)
+{
+    int32_t len = hi - lo;
+    if (len <= 0) return false;
+    while (len > 1) {
+        int32_t half = len >> 1;
+        int32_t mid = lo + half;
+        lo = (adj_ids[mid] <= target) ? mid : lo;
+        len -= half;
+    }
+    return adj_ids[lo] == target;
+}
+
 // ============================================================================
 // 9. chrono_cloth_self_contact_f32 (Jacobi Thickness Self-Collision, 1-Ring CSR)
 // ============================================================================
@@ -1019,13 +1407,8 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_cloth_self_contact_f32(
         const float d2 = csoft_dot(diff, diff);
         if (d2 >= h2) continue;
 
-        // Only check 1-ring mesh adjacency for the tiny handful of pairs within thickness
-        bool is_adj = false;
-        const int32_t ji = static_cast<int32_t>(j);
-        for (int32_t a = a_beg; a < a_end; ++a) {
-            if (adj_ids[a] == ji) { is_adj = true; break; }
-        }
-        if (is_adj) continue;
+        // Branchless O(log deg) 1-ring mesh adjacency check on sorted CSR row
+        if (ccloth_is_adj_bsearch(adj_ids, a_beg, a_end, static_cast<int32_t>(j))) continue;
 
         const float wj = inv_mass[j];
         const float w_sum = wi + wj;
@@ -1161,11 +1544,7 @@ GPU_GLOBAL GPU_LAUNCH_BOUNDS(128) void chrono_cloth_shash_contact_f32(
                     const float d2 = csoft_dot(diff, diff);
                     if (d2 >= h2) continue;
 
-                    bool is_adj = false;
-                    for (int32_t a = a_beg; a < a_end; ++a) {
-                        if (adj_ids[a] == j) { is_adj = true; break; }
-                    }
-                    if (is_adj) continue;
+                    if (ccloth_is_adj_bsearch(adj_ids, a_beg, a_end, j)) continue;
 
                     const float wj = inv_mass[j];
                     const float w_sum = wi + wj;

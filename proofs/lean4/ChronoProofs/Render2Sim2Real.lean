@@ -13,7 +13,7 @@ non-PPO policy adapters (VLAs, VLMs, Diffusion / Flow-Matching Policies, Off-Pol
   2. Physical PBR Radiance, Reinhard Tone Mapping & Depth Sensor Noise Bounds:
      - Non-negative & energy-bounded Lambertian irradiance (`0 ≤ L ≤ albedo`),
      - Reinhard tone mapping `L / (1 + L) ∈ [0, 1)` and monotonicity (zero RGB overflow),
-     - Clamped RealSense-style depth sensor safety (`0 ≤ d ≤ d_max`) and Visual DR exposure non-negativity.
+     - Clamped stereo-depth-style depth sensor safety (`0 ≤ d ≤ d_max`) and Visual DR exposure non-negativity.
   3. VLA / Diffusion / Flow-Matching Action Safety:
      - Arbitrary-length inductive proof that exponentially-weighted temporal ensembling
        `∑ w_i a_i / ∑ w_i` preserves actuator box limits `[lo, hi]`,
@@ -362,6 +362,88 @@ def safeActionClip (a aMin aMax : R) : R := rclamp a aMin aMax
 theorem safeActionClip_bounds {a aMin aMax : R} (h : aMin ≤ aMax) :
     aMin ≤ safeActionClip a aMin aMax ∧ safeActionClip a aMin aMax ≤ aMax :=
   ⟨r_lo_le_clamp h, r_clamp_le_hi a aMin aMax⟩
+
+/-! ### 4. Stackless Heap-BVH Refit Soundness & Exact Pinhole 3D Metric-Depth Lifting -/
+
+structure AABB3 (R : Type) where
+  minX : R
+  minY : R
+  minZ : R
+  maxX : R
+  maxY : R
+  maxZ : R
+deriving Repr
+
+def aabbContains (b : AABB3 R) (p : Vec3 R) : Prop :=
+  (b.minX ≤ p.x ∧ p.x ≤ b.maxX) ∧
+  (b.minY ≤ p.y ∧ p.y ≤ b.maxY) ∧
+  (b.minZ ≤ p.z ∧ p.z ≤ b.maxZ)
+
+def bvhMergeAABB (l r : AABB3 R) : AABB3 R :=
+  { minX := rmin l.minX r.minX
+    minY := rmin l.minY r.minY
+    minZ := rmin l.minZ r.minZ
+    maxX := rmax l.maxX r.maxX
+    maxY := rmax l.maxY r.maxY
+    maxZ := rmax l.maxZ r.maxZ }
+
+/-- **Chrono V4.3 BVH Soundness Theorem:** Bottom-up heap-BVH parent refit
+    (`chrono_render_bvh_refit_f32`) is conservative: every 3D point inside either
+    child AABB (`2*i` or `2*i + 1`) lies inside the merged parent AABB `i`, so
+    stackless BVH pruning never discards a valid ray-triangle intersection. -/
+theorem bvhChildBounds_sound {l r : AABB3 R} {p : Vec3 R}
+    (hp : aabbContains l p ∨ aabbContains r p) :
+    aabbContains (bvhMergeAABB l r) p := by
+  unfold aabbContains bvhMergeAABB at *
+  cases hp with
+  | inl hl =>
+    exact ⟨⟨r_le_trans (r_rmin_le_left l.minX r.minX) hl.1.1,
+            r_le_trans hl.1.2 (r_le_rmax_left l.maxX r.maxX)⟩,
+           ⟨r_le_trans (r_rmin_le_left l.minY r.minY) hl.2.1.1,
+            r_le_trans hl.2.1.2 (r_le_rmax_left l.maxY r.maxY)⟩,
+           ⟨r_le_trans (r_rmin_le_left l.minZ r.minZ) hl.2.2.1,
+            r_le_trans hl.2.2.2 (r_le_rmax_left l.maxZ r.maxZ)⟩⟩
+  | inr hr =>
+    exact ⟨⟨r_le_trans (r_rmin_le_right l.minX r.minX) hr.1.1,
+            r_le_trans hr.1.2 (r_le_rmax_right l.maxX r.maxX)⟩,
+           ⟨r_le_trans (r_rmin_le_right l.minY r.minY) hr.2.1.1,
+            r_le_trans hr.2.1.2 (r_le_rmax_right l.maxY r.maxY)⟩,
+           ⟨r_le_trans (r_rmin_le_right l.minZ r.minZ) hr.2.2.1,
+            r_le_trans hr.2.2.2 (r_le_rmax_right l.maxZ r.maxZ)⟩⟩
+
+def pinholeUnproject3D (o d : Vec3 R) (depth : R) : Vec3 R := rayAt o d depth
+
+/-- **Chrono V4.3 3D Lifting Exactness Theorem:** Unprojecting a pixel at metric ray
+    distance `depth` along unit pinhole ray direction `d` (`‖d‖² = 1`) recovers exact
+    displacement `depth · d`, exact ray-projection depth `depth`, and exact squared
+    Euclidean range `depth²` from the camera origin `o`. -/
+theorem pinholeUnproject3D_ray_exact {o d : Vec3 R} {depth : R}
+    (hd : v3NormSq d = (1 : R)) :
+    v3Sub (pinholeUnproject3D o d depth) o = v3Scale depth d ∧
+    v3Dot (v3Sub (pinholeUnproject3D o d depth) o) d = depth ∧
+    v3NormSq (v3Sub (pinholeUnproject3D o d depth) o) = rsq depth := by
+  have hsub_add : ∀ a b : R, (a + b) - a = b := by
+    intro a b
+    rw [r_sub_eq_add_neg, r_add_comm a b, r_add_assoc, r_add_right_neg, r_add_zero]
+  have hdisp : v3Sub (pinholeUnproject3D o d depth) o = v3Scale depth d := by
+    unfold pinholeUnproject3D rayAt v3Sub v3Scale
+    dsimp only
+    rw [hsub_add o.x (depth * d.x), hsub_add o.y (depth * d.y), hsub_add o.z (depth * d.z)]
+  refine ⟨hdisp, ?_, ?_⟩
+  · rw [hdisp]
+    unfold v3Dot v3Scale
+    dsimp only
+    rw [r_mul_assoc, r_mul_assoc, r_mul_assoc]
+    change depth * rsq d.x + depth * rsq d.y + depth * rsq d.z = depth
+    rw [← r_left_distrib, ← r_left_distrib]
+    change depth * v3NormSq d = depth
+    rw [hd, r_mul_one]
+  · rw [hdisp]
+    unfold v3NormSq v3Scale
+    dsimp only
+    rw [r_sq_mul, r_sq_mul, r_sq_mul, ← r_left_distrib, ← r_left_distrib]
+    change rsq depth * v3NormSq d = rsq depth
+    rw [hd, r_mul_one]
 
 end Render2Sim2Real
 end ChronoProofs

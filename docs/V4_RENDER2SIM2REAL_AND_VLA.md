@@ -1,6 +1,6 @@
 # Chrono V4 & V4.1: Headless GPU Render2Sim2Real, 6-Family Non-PPO Model Zoo & Photorealistic VLM Evaluation
 
-**Chrono V4 & V4.1** (upgraded in `v4.2.4`) extend Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a complete **Render2Sim2Real** visual simulation and **zero-copy GPU-accelerated embodied-AI** platform supporting **ACT**, **1-Step/2-Step Shortcut Consistency Flow & DDIM Diffusion**, **Vision-Language-Action (VLA)** models, **Latent World Models + GPU-Batched MPPI**, **FastTD3/SAC**, **Flash-SDPA Decision Transformers**, **live open-weights VLMs (`Qwen2.5-VL-7B-Instruct`)**, and **LeRobot** dataset export — backed by **`222` machine-checked Lean 4 theorems (`0 sorry`, `0 admit`)** and **`113/113` zero-spill GPU kernels** across all 7 NVIDIA generations (`sm_75..sm_120`) and AMD `gfx1032..1103`.
+**Chrono V4 & V4.3** (upgraded in `v4.3.0`) extend Chrono's single-source multi-vendor GPU simulation stack (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) into a complete **Render2Sim2Real** visual simulation (**`7.46×` stackless LBVH mesh raycast**, **`1.23×` fused 1-pass rigid+post**, **`111.9×` GPU 3D semantic bboxes**, **`40.3×` zero-copy `sync_geoms_to_ptr`**, **`0.30–0.73 ms` GPU RB-SOR anisotropic depth diffusion + `0.09 ms` outward pinhole normals**) and **zero-copy GPU-accelerated embodied-AI** platform (`18.3×–22.7×` `ActionChunkingWrapper`, `10.6×–14.3×` `O(1)` `DecisionTransformer`, `348×–420×` `ChronoReplayBuffer`, `85×–88×` streaming `LeRobotEpisodeWriter`, `21.4×–24.8×` VLM 3D waypoint lift) — backed by **`237` machine-checked Lean 4 theorems (`0 sorry`, `0 admit`)** and **`136/136` zero-spill GPU kernels** (`441/441` HSACOs = `0 B` spill across `gfx1032/1035/1103`).
 
 > **Try V4.1 in 1 Click on Google Colab:**
 > - [![Open In Colab: Non-PPO Fast Training](https://img.shields.io/badge/Colab-V4.1%20Non--PPO%20Fast%20Training-f9ab00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/phystools/Chrono/blob/main/examples/chrono_v4_non_ppo_fast_training.ipynb) — Build CUDA, benchmark Render2Sim2Real & 1-Step Consistency Flow, and train a visuomotor policy in seconds.
@@ -108,9 +108,9 @@ policy = ConsistencyFlowPolicyAdapter(fast_net, action_dim=7, chunk_horizon=8, n
 
 ---
 
-## 4. Machine-Checked Lean 4 Formal Proofs (`222` Total Theorems, `24` in V4)
+## 4. Machine-Checked Lean 4 Formal Proofs (`237` Total Theorems, `26` in V4)
 
-`proofs/lean4/ChronoProofs/Render2Sim2Real.lean` adds **24 zero-`sorry`, zero-external-dependency theorems** (`lake build` = `25/25` jobs, `0` warnings) verifying Chrono's optical, radiometric, and policy-safety invariants alongside the 198 rigid, MuJoCo contact-law & V3 deformable theorems (`222` total):
+`proofs/lean4/ChronoProofs/Render2Sim2Real.lean` adds **26 zero-`sorry`, zero-external-dependency theorems** (`lake build` = `25/25` jobs, `0` warnings) verifying Chrono's optical, BVH, pinhole 3D unprojection, radiometric, and policy-safety invariants (`237` total):
 
 1. **Pinhole Optics & Analytical Intersections (`9` theorems):** `pinholeFocal_pos`, `rayAt_zero`, `rayPlaneT_on_plane`, `rayPlaneT_pos`, `sphereNearT_le_sphereFarT`, `sphereNearT_on_quadratic`, `zBufMin_le_cur`, `zBufMin_le_new`, `zBufMin_nonneg`.
 2. **PBR Radiance, Reinhard Tone Mapping & Sensor Bounds (`8` theorems):** `lambertRadiance_nonneg`, `lambertRadiance_le_albedo`, `reinhardToneMap_denom_pos`, `reinhardToneMap_nonneg`, `reinhardToneMap_lt_one`, `reinhardToneMap_mono`, `clampDepthSensor_bounds`, `visualDR_exposure_nonneg`.
@@ -200,7 +200,7 @@ Two end-to-end **non-PPO** visuomotor policies were trained directly from headle
 ```bash
 python tests/audit_kernels.py                                                             # 87/87 CUDA/ROCm/Metal ABI, struct lockstep & LF check
 pytest tests/test_chrono_v3_soft_cloth.py tests/test_chrono_v4_render_vla.py tests/test_chrono_v41_models_and_opt.py -v  # 39/39 V3+V4+V4.1 tests
-cd proofs/lean4 && lake build                                                             # Build & verify all 222 zero-sorry Lean 4 theorems
+cd proofs/lean4 && lake build                                                             # Build & verify all 237 zero-sorry Lean 4 theorems
 python benchmarks/v4_render_and_vla_bench.py --backend auto                               # Batched GPU Render2Sim2Real FPS/GPix benchmark
 python benchmarks/v41_model_acceleration_bench.py --backend cuda --batches 64,256         # 6-Family Non-PPO Zero-Copy + BF16 + CUDA Graph bench
 python benchmarks/v41_photorealistic_vlm_eval.py                                          # Mitsuba 3 + Poly Haven CC0 + Qwen2.5-VL-7B eval suite

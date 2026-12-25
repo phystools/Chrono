@@ -1,10 +1,10 @@
-# Chrono v4.2.4 — Machine-Checked Lean 4 Physics Proofs
+# Chrono v4.3.0 — Machine-Checked Lean 4 Physics Proofs
 
-Self-contained, zero-dependency **Lean 4** formal verification suite (**`222` verified public theorems across 10 modules, `0 sorry`, `0 admit`**) verifying the mathematical and physical invariants of Chrono's `--accurate` contact solver, MuJoCo 4.1 `solref`/`solimp` & two-body Delassus Schur-complement laws, viscoelastic compliance, level-synchronous concurrent-branch Delassus tree elimination, atmosphere/aerodynamics, electromechanical motors, lossless 32-bit GPU contact bit-packing, V3 Stable Neo-Hookean hyperelasticity/XPBD/deformable contacts, and V4 pinhole optics/Reinhard/convex action chunking.
+Self-contained, zero-dependency **Lean 4** formal verification suite (**`237` verified public theorems across 10 modules, `0 sorry`, `0 admit`**) verifying the mathematical and physical invariants of Chrono's `--accurate` contact solver, MuJoCo 4.1 `solref`/`solimp` & two-body Delassus Schur-complement laws, viscoelastic compliance, level-synchronous concurrent-branch Delassus tree elimination, atmosphere/aerodynamics, electromechanical motors, lossless 32-bit GPU contact bit-packing, V3 Stable Neo-Hookean hyperelasticity/XPBD/deformable-contact/aero-gather, and V4 pinhole optics/BVH/Reinhard/convex action chunking.
 
 Because `ChronoProofs` builds purely on Lean 4's core `Init` and `Std.Tactic.BVDecide` (zero Mathlib download), `lake build` compiles from scratch in ~3 seconds locally and in GitHub Actions CI.
 
-## Verified Theorem Inventory (`222` Total Public Theorems Across 10 Modules, `0 sorry`)
+## Verified Theorem Inventory (`237` Total Public Theorems Across 10 Modules, `0 sorry`)
 
 *(Modules below highlight V2.0 rigid-body core; see also `Algebra.lean` (80), `Hyperelasticity.lean` (25), `XPBDConvergence.lean` (13), `DeformableContact.lean` (22), `Render2Sim2Real.lean` (24), and `MuJoCoContactLaw.lean` (9) for the complete `222`-theorem suite.)*
 

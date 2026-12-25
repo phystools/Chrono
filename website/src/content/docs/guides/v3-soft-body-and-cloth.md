@@ -3,7 +3,7 @@ title: V3 Soft Bodies & Cloth
 description: Lean-verified matrix-free batched GPU Stable Neo-Hookean soft bodies, ISA-aerodynamic cloth, two-way rigid coupling, and V2.1 many-contact scaling.
 ---
 
-Chrono V3 (upgraded in `v4.2.4`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies**, **ISA-aerodynamic dihedral cloth**, **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **222 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
+Chrono V3 (upgraded in `v4.3.0`) extends Chrono's single-source multi-vendor GPU architecture (**NVIDIA CUDA `sm_75..sm_120`**, **AMD ROCm `RDNA2/3/4` & `CDNA`**, **Apple Silicon Metal 3/4**) with **matrix-free batched tetrahedral soft bodies** (`32× R → 1.57×` SMEM soft-contact cull), **ISA-aerodynamic dihedral cloth** (`1.14×` deterministic aero gather), **exact $O(V)$ 27-neighbor spatial-hash cloth self-collision**, **exact $O(M \cdot K)$ bitmask constraint coloring**, **exact two-way rigid-deformable momentum coupling**, **PhysX Deformable USD & Newton importers**, and **237 machine-checked Lean 4 theorems (`0 sorry`, `0 admit`, zero external dependencies)**.
 
 ## Key Capabilities
 
@@ -60,7 +60,7 @@ cl.close()
 
 ## Verified Parity, Zero-Spill & Benchmarks (`1× Tesla T4`, 70W, CUDA Graph ON)
 
-- **Cross-Backend Lockstep:** **`113/113`** CUDA/ROCm ↔ Apple Metal ABI parity (`11` V3/V4.2 soft-body/cloth kernels), 100% explicit `GPU_LAUNCH_BOUNDS`, **`0B` spills** on `sm_75, sm_80, sm_89, sm_90, sm_100, sm_120` and `gfx1032..1103`.
+- **Cross-Backend Lockstep:** **`136/136`** CUDA/ROCm ↔ Apple Metal ABI parity (`441/441` HSACOs = **`0 B` spills** on `gfx1032/1035/1103`), 100% explicit `GPU_LAUNCH_BOUNDS`.
 - **GPU vs. FP64 CPU Parity (Interleaved XPBD Contact):** `0.0057 mm` soft-body drop + Stribeck, `0.0296 mm` cloth drape, `0.0016 mm` ISA wind billowing, `4.9 × 10⁻⁵` relative two-way linear momentum error.
 
 ## Visual Stress Tests (`40 → 8,640` Tets on `64` Rigid Obstacles, 80% Crush, 2-Way Bowling & Cloth)
@@ -101,6 +101,6 @@ In **`v4.2.2–v4.2.3`**, nonlinear bottlenecks in deformable mesh setup, GPU cl
 | **CPU `ClothReferenceSolver.min_nonadjacent_clearance()`** | $O(V^2) \to O(V)$ adaptive 27-neighbor spatial hash w/ exact `min_d2 <= h^2` certificate | `10×10`: `27.08 → 1.40 ms` (`19.4×`); `20×20`: `414.82 → 10.25 ms` (`40.5×`); **`32×32` (`V=1,089`): `2,705.0 → 20.82 ms` (`129.9×` faster!)** | **`abs_err = 0.0`** (bit-exact) |
 | **Greedy Constraint Graph Coloring (`color_constraints_greedy`)** | $O(M \cdot K \cdot \Delta^2) \to O(M \cdot K)$ bitmask OR + `(~used) & (used + 1)` | `2,560` tets `13.65 → 4.48 ms` (`3.05×`); `8,640` tets `49.71 → 15.67 ms` (`3.17×`); **`20,480` tets `166.71 → 45.74 ms` (`3.64×` faster!)** | **`exact_color_match = True`** |
 
-## Shipped in V4.1 & V4.2.4: Render2Sim2Real, 6-Family Non-PPO Zoo & `ChronoEngine v0.1.4`
+## Shipped in V4.3.0: Stackless LBVH Render2Sim2Real, `ChronoBLAS` & `ChronoEngine v0.2.0`
 
-Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.1 & V4.2.4 stack: **[V4 & V4.1 Render2Sim2Real & 6-Family Model Zoo](/Chrono/guides/v4-render2sim2real/)** (`1,350,315 FPS` `+512`-tri deformable mesh rendering on RTX PRO 6000 Blackwell via non-blocking GPU-event D2D sync + live `Qwen2.5-VL-7B` deformable physics QA) and **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)** (`24/24` zero-spill ML/VM/CUDA-SASS/PTX→RDNA2 compute core).
+Deformable soft bodies and cloth integrate directly with Chrono's shipped V4.3.0 stack: **[Render2Sim2Real & 6-Family Model Zoo](/Chrono/guides/v4-render2sim2real/)** (`7.46×` stackless LBVH mesh raycasting, `111.9×` GPU 3D bboxes, `40.3×` zero-copy `sync_geoms_to_ptr`, `0.30–0.73 ms` RB-SOR depth diffusion) and **[`phystools/ChronoEngine`](https://github.com/phystools/ChronoEngine)** (`v0.2.0`, `40/40` zero-spill kernels, `9`-kernel `ChronoBLAS`, `317/317` pytest PASS).
